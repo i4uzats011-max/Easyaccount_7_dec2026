@@ -257,7 +257,20 @@ interface ParsedVoucher {
   exchangeRate: number;
   forexAmount: number;
   irnNo: string;
+  irnAckNo: string;
+  irnAckDate: string;
   ewayBillNo: string;
+  ewayDate: string;
+  ewayValidUntil: string;
+  ewayPartBUpdated: boolean;
+  vehicleNo: string;
+  transporterName: string;
+  transporterId: string;
+  fromPincode: string;
+  toPincode: string;
+  distanceKm: number | null;
+  billOfLadingNo: string;
+  billOfLadingDate: string;
   isGstUncertain: boolean;
   guid: string;
   remoteId: string;
@@ -1792,13 +1805,26 @@ export async function parseTallyXmlModel(
         bill_of_entry_no: pv.billOfEntryNo,
         bill_of_entry_date: pv.billOfEntryDate,
         port_code: pv.portCode,
+        bill_of_lading_no: pv.billOfLadingNo,
+        bill_of_lading_date: pv.billOfLadingDate,
         assessable_value: effectiveAssessable.toFixed(2),
         currency_code: pv.currencyCode,
         exchange_rate: pv.exchangeRate.toFixed(6),
         forex_amount: pv.forexAmount.toFixed(4),
         gst_recon_status: pv.isGstUncertain ? "UNCERTAIN" : "PENDING",
         irn_no: pv.irnNo,
+        irn_ack_no: pv.irnAckNo,
+        irn_ack_date: pv.irnAckDate,
         eway_bill_no: pv.ewayBillNo,
+        eway_date: pv.ewayDate,
+        eway_valid_until: pv.ewayValidUntil,
+        eway_part_b_updated: pv.ewayPartBUpdated,
+        vehicle_no: pv.vehicleNo,
+        transporter_name: pv.transporterName,
+        transporter_id: pv.transporterId,
+        from_pincode: pv.fromPincode,
+        to_pincode: pv.toPincode,
+        distance_km: pv.distanceKm,
         status: pv.status,
         tally_guid: pv.guid,
         tally_remote_id: pv.remoteId,
@@ -2506,6 +2532,21 @@ export async function parseTallyXmlModel(
       if (!opts.dryRun && !discoverOnlyMode) {
         const parsedEntryMode =
           extractTag(vTop, "VCHENTRYMODE") || (parsedInvLines.length > 0 ? "Item Invoice" : "Accounting Invoice");
+        // Parse nested EWAYBILLDETAILS.LIST + TRANSPORTDETAILS.LIST (stripped from vTop!)
+        const ewbBlock = (block.match(/<EWAYBILLDETAILS\.LIST(?:\s[^>]*)?>[\s\S]*?<\/EWAYBILLDETAILS\.LIST>/i) || [""])[0];
+        const trBlock = (ewbBlock.match(/<TRANSPORTDETAILS\.LIST(?:\s[^>]*)?>[\s\S]*?<\/TRANSPORTDETAILS\.LIST>/i) || [""])[0];
+        const ewbCancelled = /^yes$/i.test(extractTag(ewbBlock, "ISCANCELLED"));
+        const rawEwbNo = (extractTag(ewbBlock, "BILLNUMBER") || extractTag(vTop, "EWAYBILLNO")).replace(/\s+/g, "");
+        const parsedVehNo = (extractTag(trBlock, "VEHICLENUMBER") || extractTag(trBlock, "VEHICLENO") || extractTag(vTop, "VEHICLENO"))
+          .replace(/\s+/g, "")
+          .toUpperCase();
+        const rawValidDigits = extractTag(ewbBlock, "VALIDUPTO").replace(/\D/g, "");
+        const parsedValidUntil =
+          rawValidDigits.length >= 12
+            ? `${rawValidDigits.slice(0, 4)}-${rawValidDigits.slice(4, 6)}-${rawValidDigits.slice(6, 8)} ${rawValidDigits.slice(8, 10)}:${rawValidDigits.slice(10, 12)}`
+            : tallyDateToIso(rawValidDigits);
+        const rawDist = parseInt((extractTag(trBlock, "DISTANCE") || extractTag(ewbBlock, "DISTANCE")).replace(/\D/g, ""), 10);
+        const parsedDistKm = Number.isFinite(rawDist) && rawDist > 0 && rawDist <= 10000 ? rawDist : null;
         voucherBatch.push({
           voucherNumber: extractTag(vTop, "VOUCHERNUMBER") || `TALLY-${vouchersTotalCount}`,
           voucherTypeRaw: vTypeRaw,
@@ -2536,7 +2577,20 @@ export async function parseTallyXmlModel(
           exchangeRate: derivedHdrRate,
           forexAmount: derivedHdrForex,
           irnNo: extractTag(vTop, "IRN"),
-          ewayBillNo: extractTag(vTop, "EWAYBILLNO"),
+          irnAckNo: extractTag(vTop, "IRNACKNO"),
+          irnAckDate: tallyDateToIso(extractTag(vTop, "IRNACKDATE")),
+          ewayBillNo: ewbCancelled ? "" : rawEwbNo,
+          ewayDate: tallyDateToIso(extractTag(ewbBlock, "BILLDATE")),
+          ewayValidUntil: parsedValidUntil,
+          ewayPartBUpdated: /^yes$/i.test(extractTag(trBlock, "ISPARTBUPDATED")) || Boolean(parsedVehNo),
+          vehicleNo: parsedVehNo,
+          transporterName: (extractTag(trBlock, "TRANSPORTERNAME") || extractTag(vTop, "TRANSPORTERNAME")).trim(),
+          transporterId: (extractTag(trBlock, "TRANSPORTERID") || extractTag(vTop, "TRANSPORTERID")).trim().toUpperCase(),
+          fromPincode: extractTag(ewbBlock, "CONSIGNORPINCODE").replace(/\D/g, "").slice(0, 6),
+          toPincode: extractTag(ewbBlock, "CONSIGNEEPINCODE").replace(/\D/g, "").slice(0, 6),
+          distanceKm: parsedDistKm,
+          billOfLadingNo: extractTag(vTop, "BILLOFLADINGNO"),
+          billOfLadingDate: tallyDateToIso(extractTag(vTop, "BILLOFLADINGDATE")),
           isGstUncertain: extractTag(vTop, "VCHGSTSTATUSISUNCERTAIN").toLowerCase() === "yes",
           guid: extractTag(vTop, "GUID"),
           remoteId: extractTag(vTop, "REMOTEID"),

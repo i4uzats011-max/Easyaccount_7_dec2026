@@ -257,8 +257,8 @@ export function parseCommercialInvoiceText(layoutText: string): ParsedInvoicePdf
       }
       inExporter = true;
       inConsignee = false;
-      // Ignore pure non-ASCII company title if English name follows on next line
-      if (rawNm && /[A-Za-z]{3,}/.test(rawNm)) exporterName = rawNm;
+      // Ignore pure non-ASCII company title or garbage/acronym lines if a full English legal name follows on next line
+      if (rawNm && /[A-Za-z]{3,}/.test(rawNm) && !isGarbagePartyName(rawNm) && rawNm.length > 5) exporterName = rawNm;
       continue;
     }
     if (/^(CONSIGNEE|BILL\s*TO|BUYER)\s*:/i.test(t)) {
@@ -286,7 +286,7 @@ export function parseCommercialInvoiceText(layoutText: string): ParsedInvoicePdf
         .replace(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g, " ")
         .replace(/\s+/g, " ")
         .trim();
-      if (!exporterName && cleanedSeg && !/^ADD\s*:/i.test(cleanedSeg) && /[A-Za-z]{3,}/.test(cleanedSeg)) {
+      if (!exporterName && cleanedSeg && !/^ADD\s*:/i.test(cleanedSeg) && /[A-Za-z]{3,}/.test(cleanedSeg) && !isGarbagePartyName(cleanedSeg)) {
         exporterName = cleanedSeg;
       } else {
         const cleanAddr = seg.replace(/^ADD\s*:\s*/i, "").trim();
@@ -1155,6 +1155,43 @@ function matchBestHsnForItem(
   return null;
 }
 
+function isGarbagePartyName(raw: string): boolean {
+  const s = (raw || "").trim();
+  if (!s || s.length < 2) return true;
+  // Reject vehicle registration numbers (e.g. DL01LAM8247, HR58F5018, MH12AB1234)
+  if (/^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{3,4}$/i.test(s.replace(/[\s\-]/g, ""))) return true;
+  // Reject state code / GSTIN / header / invoice labels
+  if (/^(?:state\s*code|gstin|gst\s*no|uin|pan\s*:|place\s*of\s*supply|pos\s*:|e-?way|ack\s*no|irn\s*:|invoice\s*no|bill\s*no|date\s*:|tax\s*invoice|commercial\s*invoice|packing\s*list|bill\s*of\s*entry|page\s+\d|hsn|sr\.?\s*no|description)/i.test(s)) return true;
+  // Reject pure numbers / punctuation
+  if (!/[A-Za-z]{2,}/.test(s)) return true;
+  // Reject obvious GSTIN-only strings
+  if (/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/i.test(s.replace(/\s/g, ""))) return true;
+  return false;
+}
+
+function chooseBestSupplierName(invExporter?: string, boeSupplier?: string, sheetParty?: string): string {
+  const clean = (x?: string) => (x || "").replace(/,\s*$/, "").replace(/\s+/g, " ").trim();
+  const inv = clean(invExporter);
+  const boe = clean(boeSupplier);
+  const sh = clean(sheetParty);
+  const validInv = inv && inv.toLowerCase() !== "overseas supplier" && !isGarbagePartyName(inv) ? inv : "";
+  const validBoe = boe && boe.toLowerCase() !== "overseas supplier" && !isGarbagePartyName(boe) ? boe : "";
+  const validSh = sh && sh.toLowerCase() !== "overseas supplier" && !isGarbagePartyName(sh) ? sh : "";
+  const hasLegalSuffix = (s: string) => /\b(?:LTD|LIMITED|CO\.?|CORP|CORPORATION|INC|LLC|LLP|GMBH|PTE|TRADING|LOGISTICS|ENTERPRISE|IMPEX|EXPORT|IMPORT|INTERNATIONAL|INDUSTRIAL|GROUP|OVERSEAS|SUPPLIES|ELECTRONICS|AUTOPARTS)\b/i.test(s);
+
+  // ICEGATE BOE Supplier Name is legally authoritative whenever Invoice gave a short logo/acronym (e.g. "KQS" vs "HONGKONG KQS INTERNATIONAL TRADE LIMITED")
+  if (validBoe && validInv) {
+    const invTokens = validInv.toUpperCase().split(/\s+/).filter(Boolean);
+    const boeUpper = validBoe.toUpperCase();
+    const invIsAcronymSubset = validInv.length <= 10 && invTokens.every((t) => boeUpper.includes(t));
+    if (invIsAcronymSubset && validBoe.length > validInv.length + 4) return validBoe;
+    if (!hasLegalSuffix(validInv) && hasLegalSuffix(validBoe)) return validBoe;
+    if (validInv.length <= 6 && validBoe.length >= 10) return validBoe;
+    return validBoe; // Prefer legal Customs BOE Supplier Name when both exist and BOE is clean
+  }
+  return validBoe || validInv || validSh || "Overseas Supplier";
+}
+
 export function buildContainerBundleDraft(params: {
   invoice?: ParsedInvoicePdfData | null;
   packing?: ParsedPackingListPdfData | null;
@@ -1167,11 +1204,7 @@ export function buildContainerBundleDraft(params: {
 
   const exRate = boe?.exchangeRate || baseSheet?.exchangeRate || 0;
   const currencyCode = invoice?.currencyCode || boe?.invoiceCurrency || baseSheet?.currencyCode || "USD";
-  const partyName =
-    (invoice?.exporterName && invoice.exporterName !== "Overseas Supplier" ? invoice.exporterName : "") ||
-    boe?.supplierName ||
-    baseSheet?.partyName ||
-    "Overseas Supplier";
+  const partyName = chooseBestSupplierName(invoice?.exporterName, boe?.supplierName, baseSheet?.partyName);
   const invoiceNo = invoice?.invoiceNo || boe?.invoiceNo || baseSheet?.invoiceNo || "";
   const boeNo = boe?.boeNo || baseSheet?.boeOrShippingBillNo || ewayDraft?.boeOrShippingBillNo || "";
   const boeDate = boe?.boeDate || baseSheet?.boeOrShippingBillDate || "";
