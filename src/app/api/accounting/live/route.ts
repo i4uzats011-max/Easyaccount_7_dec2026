@@ -37,7 +37,7 @@ export async function GET(request: Request) {
       (SELECT COUNT(*)::text || ':' || COALESCE(MAX(created_at)::text,'') FROM unit_masters WHERE tenant_id = ${tenantId}::uuid) || '|' ||
       (SELECT COUNT(*)::text || ':' || COALESCE(MAX(created_at)::text,'') FROM stock_groups WHERE tenant_id = ${tenantId}::uuid) || '|' ||
       (SELECT COUNT(*)::text || ':' || COALESCE(MAX(created_at)::text,'') FROM stock_categories WHERE tenant_id = ${tenantId}::uuid) || '|' ||
-      (SELECT COUNT(*)::text || ':' || COALESCE(MAX(created_at)::text,'') || ':' || COUNT(*) FILTER (WHERE status = 'CANCELLED')::text FROM vouchers WHERE tenant_id = ${tenantId}::uuid) AS sig
+      (SELECT COUNT(*)::text || ':' || COALESCE(MAX(created_at)::text,'') || ':' || COUNT(*) FILTER (WHERE status = 'CANCELLED')::text || ':' || COALESCE(SUM(hashtext(COALESCE(total_amount::text,'') || '|' || COALESCE(eway_bill_no,'') || '|' || COALESCE(irn_no,'') || '|' || COALESCE(narration,'') || '|' || COALESCE(party_name,''))::bigint),0)::text FROM vouchers WHERE tenant_id = ${tenantId}::uuid) AS sig
   `);
   const sig = String((res.rows?.[0] as { sig?: string } | undefined)?.sig || "");
   return NextResponse.json({ ok: true, sig }, { headers: { "Cache-Control": "no-store" } });

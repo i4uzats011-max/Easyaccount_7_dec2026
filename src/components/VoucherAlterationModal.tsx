@@ -19,6 +19,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { downloadEwayBillPdf } from "@/lib/eway-pdf";
+import { parseApiFieldErrors } from "@/lib/format-error";
 
 interface VoucherHeader {
   id: string;
@@ -191,7 +192,45 @@ export function VoucherAlterationModal({
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [errorFixHint, setErrorFixHint] = useState<string>("");
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
+  function errInputCls(keys: string | string[], base: string): string {
+    const arr = Array.isArray(keys) ? keys : [keys];
+    return arr.some((k) => Boolean(fieldErrors[k]))
+      ? `${base} !border-rose-500 !bg-rose-50 ring-2 ring-rose-300`
+      : base;
+  }
+
+  function clearFieldError(...keys: string[]) {
+    setFieldErrors((prev) => {
+      if (keys.every((k) => !prev[k])) return prev;
+      const next = { ...prev };
+      for (const k of keys) delete next[k];
+      return next;
+    });
+  }
+
+  function applyStructuredError(raw: unknown, fallback: string) {
+    const parsed = parseApiFieldErrors(raw, fallback);
+    setError(parsed.message);
+    setFieldErrors(parsed.fields);
+    setErrorFixHint(parsed.fixHint);
+    const fl = parsed.fieldList;
+    if (fl.some((f) => ["billOfEntryNo", "billOfEntryDate", "portCode", "exchangeRate", "currencyCode", "assessableValue"].includes(f))) {
+      setExpandForexBoe(true);
+    }
+    if (fl.some((f) => ["placeOfSupply", "gstReturnSection", "isRcm", "isEligibleForItc"].includes(f))) {
+      setExpandGstMeta(true);
+    }
+    if (fl.some((f) => ["ewayBillNo", "vehicleNo", "transporterId", "transporterName", "irnNo", "irnAckNo"].includes(f))) {
+      setExpandEwayIrn(true);
+    }
+    if (fl.some((f) => f === "hsnCode" || f === "inventoryLines")) {
+      setExpandStockItems(true);
+    }
+  }
 
   // Editable Header Fields
   const [partyName, setPartyName] = useState("");
@@ -511,6 +550,8 @@ export function VoucherAlterationModal({
   async function runAction(payload: Record<string, unknown>, msg: string, closeAfter = false) {
     setBusy(true);
     setError(null);
+    setFieldErrors({});
+    setErrorFixHint("");
     try {
       const res = await fetch("/api/accounting/display-reports", {
         method: "POST",
@@ -518,34 +559,45 @@ export function VoucherAlterationModal({
         body: JSON.stringify({ tenantId, voucherId, ...payload }),
       });
       const raw = await res.text();
-      let json: { error?: string } = {};
+      let json: Record<string, unknown> = {};
       try {
-        json = raw ? (JSON.parse(raw) as { error?: string }) : {};
+        json = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
       } catch {
         json = {};
       }
-      if (!res.ok) throw new Error(json.error || `Update failed (${res.status})`);
-      onMutated?.(msg);
+      if (!res.ok) {
+        applyStructuredError(json, `Update failed (${res.status})`);
+        return;
+      }
+      onMutated?.(`Successful: ${msg}`);
       if (closeAfter) onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Action failed");
+      applyStructuredError(err, "Action failed");
     } finally {
       setBusy(false);
     }
   }
 
-  async function handleSaveFullAlteration() {
+  async function handleSaveFullAlteration(allowDuplicateBillDiffDate = false) {
     if (!data?.voucher) return;
     if (jlDirty && jLines.length < 2) {
-      setError("A double-entry voucher requires at least 2 accounting ledger lines.");
+      applyStructuredError(
+        { error: "A double-entry voucher requires at least 2 accounting ledger lines.", field: "lines" },
+        "Insufficient ledger lines"
+      );
       return;
     }
     if (jlDirty && !isBalanced) {
-      setError(`Cannot save unbalanced journal: Debit ₹${fmt(totalDr)} vs Credit ₹${fmt(totalCr)}. Balance lines first.`);
+      applyStructuredError(
+        { error: `Cannot save unbalanced journal: Debit ₹${fmt(totalDr)} vs Credit ₹${fmt(totalCr)}. Balance lines first.`, field: "lines" },
+        "Unbalanced journal"
+      );
       return;
     }
     setBusy(true);
     setError(null);
+    setFieldErrors({});
+    setErrorFixHint("");
     setInfoMsg(null);
     try {
       const effectiveAssess = totalInvAssessSum > 0 ? totalInvAssessSum : assessableValue;
@@ -590,6 +642,7 @@ export function VoucherAlterationModal({
         exchangeRate,
         forexAmount: totalForexSum,
         assessableValue: effectiveAssess,
+        ...(allowDuplicateBillDiffDate ? { allowDuplicateBillDiffDate: true } : {}),
       };
       if (invDirty) {
         patchPayload.taxableAmount = totalInvInrSum;
@@ -698,13 +751,33 @@ export function VoucherAlterationModal({
         body: JSON.stringify(patchPayload),
       });
       const patchRaw = await patchRes.text();
-      let patchJson: { error?: string } = {};
+      let patchJson: Record<string, unknown> = {};
       try {
-        patchJson = patchRaw ? (JSON.parse(patchRaw) as { error?: string }) : {};
+        patchJson = patchRaw ? (JSON.parse(patchRaw) as Record<string, unknown>) : {};
       } catch {
         patchJson = {};
       }
-      if (!patchRes.ok) throw new Error(patchJson.error || `Voucher alteration save failed (${patchRes.status}).`);
+      if (
+        patchRes.status === 409 &&
+        patchJson.code === "DUPLICATE_PARTY_BILL_DIFF_DATE" &&
+        patchJson.allowOverride === true &&
+        !allowDuplicateBillDiffDate
+      ) {
+        const proceed = window.confirm(
+          `${String(patchJson.error || "Already entered!")}\n\nClick OK / Yes to save this alteration anyway, or Cancel to review.`
+        );
+        if (proceed) {
+          setBusy(false);
+          await handleSaveFullAlteration(true);
+          return;
+        }
+        applyStructuredError(patchJson, "Save cancelled due to duplicate Party Invoice No.");
+        return;
+      }
+      if (!patchRes.ok) {
+        applyStructuredError(patchJson, `Voucher alteration save failed (${patchRes.status}).`);
+        return;
+      }
 
       // PATCH /api/accounting/vouchers already persisted status, effectiveDate, ewayBillNo, ewayPartBUpdated, vehicleNo, transporterId atomically.
       // Only call display-reports when audit verification metadata changed.
@@ -731,10 +804,10 @@ export function VoucherAlterationModal({
 
       setInvDirty(false);
       setJlDirty(false);
-      onMutated?.("Full voucher alteration saved (header, dual-currency, items & ledgers).");
+      onMutated?.("Successful: Full voucher alteration saved (header, dual-currency, items & ledgers).");
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed saving alteration.");
+      applyStructuredError(err, "Failed saving alteration.");
     } finally {
       setBusy(false);
     }
@@ -744,17 +817,22 @@ export function VoucherAlterationModal({
     if (!window.confirm("Delete this voucher permanently?")) return;
     setBusy(true);
     setError(null);
+    setFieldErrors({});
+    setErrorFixHint("");
     try {
       const res = await fetch(
         `/api/accounting/vouchers?tenantId=${encodeURIComponent(tenantId)}&voucherId=${encodeURIComponent(voucherId)}`,
         { method: "DELETE" }
       );
       const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(json.error || "Delete failed");
-      onMutated?.("Voucher deleted.");
+      if (!res.ok) {
+        applyStructuredError(json, "Delete failed");
+        return;
+      }
+      onMutated?.("Successful: Voucher deleted.");
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Delete failed");
+      applyStructuredError(err, "Delete failed");
     } finally {
       setBusy(false);
     }
@@ -835,8 +913,21 @@ export function VoucherAlterationModal({
         )}
 
         {error && (
-          <div className="mx-5 mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700 font-medium">
-            {error}
+          <div className="mx-5 mt-3 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-rose-800 space-y-1">
+            <div className="font-bold text-[11px]">Unsuccessful — Reason &amp; Affected Field(s)</div>
+            <div className="font-medium text-[11px]">{error}</div>
+            {Object.keys(fieldErrors).length > 0 && (
+              <div className="flex flex-wrap gap-1 pt-0.5">
+                {Object.keys(fieldErrors).map((f) => (
+                  <span key={f} className="rounded bg-rose-200/80 border border-rose-300 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-950">
+                    Field: {f}
+                  </span>
+                ))}
+              </div>
+            )}
+            {errorFixHint && (
+              <div className="text-[10.5px] font-semibold text-rose-900">Fix: {errorFixHint}</div>
+            )}
           </div>
         )}
         {infoMsg && (
@@ -1067,8 +1158,11 @@ export function VoucherAlterationModal({
                         type="number"
                         step="0.0001"
                         value={exchangeRate}
-                        onChange={(e) => setExchangeRate(Number(e.target.value) || 1)}
-                        className="w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 font-mono font-bold text-amber-950"
+                        onChange={(e) => {
+                          setExchangeRate(Number(e.target.value) || 1);
+                          clearFieldError("exchangeRate");
+                        }}
+                        className={errInputCls("exchangeRate", "w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 font-mono font-bold text-amber-950")}
                       />
                       {currencyCode !== "INR" && (
                         <button
@@ -1102,9 +1196,12 @@ export function VoucherAlterationModal({
                     <span className="text-[10px] font-semibold text-slate-600">Bill of Entry No</span>
                     <input
                       value={billOfEntryNo}
-                      onChange={(e) => setBillOfEntryNo(e.target.value)}
+                      onChange={(e) => {
+                        setBillOfEntryNo(e.target.value);
+                        clearFieldError("billOfEntryNo");
+                      }}
                       placeholder="BOE No"
-                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                      className={errInputCls("billOfEntryNo", "w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono")}
                     />
                   </label>
                   <label className="space-y-0.5">
@@ -1112,17 +1209,23 @@ export function VoucherAlterationModal({
                     <input
                       type="date"
                       value={billOfEntryDate}
-                      onChange={(e) => setBillOfEntryDate(e.target.value)}
-                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                      onChange={(e) => {
+                        setBillOfEntryDate(e.target.value);
+                        clearFieldError("billOfEntryDate");
+                      }}
+                      className={errInputCls("billOfEntryDate", "w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono")}
                     />
                   </label>
                   <label className="space-y-0.5">
                     <span className="text-[10px] font-semibold text-slate-600">Port Code</span>
                     <input
                       value={portCode}
-                      onChange={(e) => setPortCode(e.target.value.toUpperCase())}
+                      onChange={(e) => {
+                        setPortCode(e.target.value.toUpperCase());
+                        clearFieldError("portCode");
+                      }}
                       placeholder="e.g. INCML6"
-                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono uppercase"
+                      className={errInputCls("portCode", "w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono uppercase")}
                     />
                   </label>
                   <label className="space-y-0.5">
@@ -1148,23 +1251,23 @@ export function VoucherAlterationModal({
             >
               <label className="sm:col-span-2 space-y-0.5">
                 <span className="text-[10px] font-semibold text-slate-700">Party Name</span>
-                <input value={partyName} onChange={(e) => setPartyName(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-semibold" />
+                <input value={partyName} onChange={(e) => { setPartyName(e.target.value); clearFieldError("partyName"); }} className={errInputCls("partyName", "w-full rounded border border-slate-300 bg-white px-2 py-1 font-semibold")} />
               </label>
               <label className="space-y-0.5">
                 <span className="text-[10px] font-semibold text-slate-700">Party GSTIN</span>
-                <input value={partyGstin} onChange={(e) => setPartyGstin(e.target.value.toUpperCase())} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono uppercase" />
+                <input value={partyGstin} onChange={(e) => { setPartyGstin(e.target.value.toUpperCase()); clearFieldError("partyGstin"); }} className={errInputCls("partyGstin", "w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono uppercase")} />
               </label>
               <label className="space-y-0.5">
                 <span className="text-[10px] font-semibold text-slate-700">Posting Date</span>
-                <input type="date" value={postingDate} onChange={(e) => setPostingDate(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                <input type="date" value={postingDate} onChange={(e) => { setPostingDate(e.target.value); clearFieldError("postingDate"); }} className={errInputCls("postingDate", "w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono")} />
               </label>
               <label className="space-y-0.5">
                 <span className="text-[10px] font-semibold text-slate-700">Invoice / Bill Ref No</span>
-                <input value={supplierInvoiceNo} onChange={(e) => setSupplierInvoiceNo(e.target.value)} placeholder="Optional ref no." className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                <input value={supplierInvoiceNo} onChange={(e) => { setSupplierInvoiceNo(e.target.value); clearFieldError("supplierInvoiceNo"); }} placeholder="Optional ref no." className={errInputCls("supplierInvoiceNo", "w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono")} />
               </label>
               <label className="space-y-0.5">
                 <span className="text-[10px] font-semibold text-slate-700">Ref / Inv Date</span>
-                <input type="date" value={supplierInvoiceDate} onChange={(e) => setSupplierInvoiceDate(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                <input type="date" value={supplierInvoiceDate} onChange={(e) => { setSupplierInvoiceDate(e.target.value); clearFieldError("supplierInvoiceDate"); }} className={errInputCls("supplierInvoiceDate", "w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono")} />
               </label>
               <label className="space-y-0.5">
                 <span className="text-[10px] font-semibold text-slate-700">Effective Date</span>
@@ -1203,7 +1306,7 @@ export function VoucherAlterationModal({
                   </label>
                   <label className="space-y-0.5">
                     <span className="text-[10px] font-semibold text-indigo-800">Place of Supply</span>
-                    <input value={placeOfSupply} onChange={(e) => setPlaceOfSupply(e.target.value)} placeholder="e.g. 07-Delhi" className="w-full rounded border border-indigo-300 bg-white px-2 py-1" />
+                    <input value={placeOfSupply} onChange={(e) => { setPlaceOfSupply(e.target.value); clearFieldError("placeOfSupply"); }} placeholder="e.g. 07-Delhi" className={errInputCls("placeOfSupply", "w-full rounded border border-indigo-300 bg-white px-2 py-1")} />
                   </label>
                   <div className="sm:col-span-2 flex items-center gap-4 pt-3 text-[11px] font-semibold text-slate-800">
                     <label className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -1221,15 +1324,15 @@ export function VoucherAlterationModal({
                 <>
                   <label className="space-y-0.5">
                     <span className="text-[10px] font-semibold text-slate-700">e-Way Bill No</span>
-                    <input value={ewayBillNo} onChange={(e) => setEwayBillNo(e.target.value)} placeholder="12-digit EWB" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                    <input value={ewayBillNo} onChange={(e) => { setEwayBillNo(e.target.value); clearFieldError("ewayBillNo"); }} placeholder="12-digit EWB" className={errInputCls("ewayBillNo", "w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono")} />
                   </label>
                   <label className="space-y-0.5">
                     <span className="text-[10px] font-semibold text-slate-700">Vehicle No (Part B)</span>
-                    <input value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value)} placeholder="DL01AB1234" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                    <input value={vehicleNo} onChange={(e) => { setVehicleNo(e.target.value); clearFieldError("vehicleNo"); }} placeholder="DL01AB1234" className={errInputCls("vehicleNo", "w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono")} />
                   </label>
                   <label className="space-y-0.5">
                     <span className="text-[10px] font-semibold text-slate-700">Transporter ID</span>
-                    <input value={transporterId} onChange={(e) => setTransporterId(e.target.value)} placeholder="GSTIN of transporter" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                    <input value={transporterId} onChange={(e) => { setTransporterId(e.target.value); clearFieldError("transporterId"); }} placeholder="GSTIN of transporter" className={errInputCls("transporterId", "w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono")} />
                   </label>
                   <label className="space-y-0.5">
                     <span className="text-[10px] font-semibold text-slate-700">Transporter Name</span>
@@ -1652,7 +1755,7 @@ export function VoucherAlterationModal({
             )}
 
             {/* Double-Entry Accounting Ledger Lines */}
-            <div className="rounded-xl border border-slate-200 overflow-hidden">
+            <div className={`rounded-xl border overflow-hidden ${fieldErrors.lines ? "border-rose-500 ring-2 ring-rose-300" : "border-slate-200"}`}>
               <div className="px-3 py-2 bg-slate-100 font-bold text-slate-700 flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5">
                   <FileText className="h-3.5 w-3.5 text-[#4c3cce]" />

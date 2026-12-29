@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowLeftRight, ArrowDownLeft, ArrowUpRight, CheckCircle2, Landmark, Loader2, Search, X } from "lucide-react";
 import type { Entity, GlAccount } from "@/db/schema";
 import { pickBestTaxLedgerId } from "@/lib/tax-ledger-selector";
+import { parseApiFieldErrors } from "@/lib/format-error";
 
 type BankEntryMode = "PAYMENT" | "RECEIPT" | "CONTRA";
 
@@ -273,7 +274,7 @@ export function QuickBankEntryModal({
     }
   }
 
-  async function submitEntry(keepOpen: boolean) {
+  async function submitEntry(keepOpen: boolean, allowDuplicateBillDiffDate = false) {
     setErrMsg(null);
     setLastSavedMsg(null);
     if (!entityId) return setErrMsg("Please select a company.");
@@ -521,6 +522,7 @@ export function QuickBankEntryModal({
           currencyCode,
           exchangeRate: fxRate,
           forexAmount: currencyCode !== "INR" ? toFx(inrTotal) : 0,
+          ...(allowDuplicateBillDiffDate ? { allowDuplicateBillDiffDate: true } : {}),
           lines: linesPayload,
           bankAllocations: [
             {
@@ -538,8 +540,27 @@ export function QuickBankEntryModal({
         }),
       });
       const json = await res.json().catch(() => ({}));
+      if (
+        res.status === 409 &&
+        json.code === "DUPLICATE_PARTY_BILL_DIFF_DATE" &&
+        json.allowOverride === true &&
+        !allowDuplicateBillDiffDate
+      ) {
+        const proceed = window.confirm(
+          `${String(json.error || "Already entered!")}\n\nClick OK / Yes to save this entry anyway, or Cancel to review.`
+        );
+        if (proceed) {
+          setSaving(false);
+          await submitEntry(keepOpen, true);
+          return;
+        }
+        const parsed = parseApiFieldErrors(json, "Save cancelled due to duplicate bill reference.");
+        setErrMsg(`${parsed.message}${parsed.fixHint ? ` | Fix: ${parsed.fixHint}` : ""}`);
+        return;
+      }
       if (!res.ok) {
-        throw new Error(typeof json.error === "string" ? json.error : "Failed to save bank entry");
+        const parsed = parseApiFieldErrors(json, "Failed to save bank entry");
+        throw new Error(`${parsed.message}${parsed.fieldList.length ? ` [Fields: ${parsed.fieldList.join(", ")}]` : ""}${parsed.fixHint ? ` | Fix: ${parsed.fixHint}` : ""}`);
       }
       const vNo = json.voucher?.voucher_number || entryMode;
       const fxSuffix = currencyCode !== "INR" ? ` (${currencyCode} ${fxAmount.toFixed(2)} @ ₹${fxRate.toFixed(2)})` : "";

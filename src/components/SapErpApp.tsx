@@ -80,7 +80,7 @@ import { generateEasySheetTemplateCsv, type NormalizedVoucherDraft } from "@/lib
 import { pickBestTaxLedgerId } from "@/lib/tax-ledger-selector";
 import { extractPanFromGstin } from "@/lib/gstin-utils";
 import { fuzzyScoreText } from "@/lib/fuzzy-ledger-search";
-import { formatApiError } from "@/lib/format-error";
+import { formatApiError, parseApiFieldErrors } from "@/lib/format-error";
 import {
   COMPLIANCE_SERVICE_CATALOG,
   DEFAULT_COMPLIANCE_PROFILE,
@@ -8612,7 +8612,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       )}
 
       {/* Global Floating Error Banner (never hidden behind E-Way / Alter / Recon modals!) */}
-      {errorBanner && (
+      {errorBanner && (() => {
+        const parsed = parseApiFieldErrors(errorBanner);
+        return (
         <div
           role="alert"
           aria-live="assertive"
@@ -8620,13 +8622,30 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         >
           <div className="flex items-start gap-2.5 min-w-0">
             <AlertTriangle className="h-5 w-5 text-rose-100 shrink-0 mt-0.5" />
-            <div className="min-w-0">
+            <div className="min-w-0 space-y-1">
               <div className="text-xs font-extrabold tracking-wide uppercase text-rose-100">
-                Action Could Not Complete — Error
+                Unsuccessful — Reason &amp; How to Fix
               </div>
               <div className="text-xs font-semibold leading-snug break-words">
-                {errorBanner}
+                {parsed.message}
               </div>
+              {parsed.fieldList.length > 0 && (
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {parsed.fieldList.slice(0, 5).map((f) => (
+                    <span
+                      key={f}
+                      className="rounded bg-white/20 border border-rose-200/50 px-1.5 py-0.5 font-mono text-[10px] font-bold"
+                    >
+                      Field: {f}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {parsed.fixHint && (
+                <div className="text-[10.5px] text-rose-100/95">
+                  Fix: {parsed.fixHint}
+                </div>
+              )}
             </div>
           </div>
           <button
@@ -8637,7 +8656,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             Close
           </button>
         </div>
-      )}
+        );
+      })()}
 
       {recentInspectModal && data.activeTenant && (
         <VoucherAlterationModal

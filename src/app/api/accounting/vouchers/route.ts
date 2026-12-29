@@ -166,6 +166,7 @@ const createVoucherSchema = z.object({
   dueDate: z.string().max(32).optional().default(""),
   voucherPrefix: z.string().max(24).optional(),
   voucherNumber: z.string().max(80).optional(),
+  allowDuplicateBillDiffDate: z.boolean().optional().default(false),
   // Customs / Import BOE & Multi-Currency Forex
   isImport: z.boolean().optional().default(false),
   billOfEntryNo: z.string().max(64).optional().default(""),
@@ -1051,20 +1052,43 @@ export async function POST(request: Request) {
           return { start: `${yr}-04-01`, end: `${yr + 1}-03-31` };
         })();
 
+  const cleanPrefix = (d.voucherPrefix ?? "").replace(/[^A-Za-z0-9/_-]/g, "").toUpperCase();
+  const manualNo = (d.voucherNumber ?? "").trim().replace(/[^A-Za-z0-9/_-]/g, "");
+  const voucherNumber =
+    manualNo ||
+    `${cleanPrefix || `${entity.company_code}-${d.voucherType.slice(0, 3)}`}-${Date.now()
+      .toString()
+      .slice(-6)}`;
+  const resolvedSupplierDate =
+    d.supplierInvoiceDate && /^\d{4}-\d{2}-\d{2}$/.test(d.supplierInvoiceDate)
+      ? d.supplierInvoiceDate
+      : d.voucherType === "PURCHASE" ||
+          d.voucherType === "EXPENSE" ||
+          d.voucherType === "DEBIT_NOTE" ||
+          d.voucherType === "JOURNAL" ||
+          d.voucherType === "PAYMENT"
+        ? d.postingDate
+        : "";
+
   const cleanSupplierBillNo = (d.supplierInvoiceNo ?? "").trim();
-  if (
-    !isNonPosting &&
-    (d.voucherType === "PURCHASE" || d.voucherType === "EXPENSE" || d.voucherType === "DEBIT_NOTE") &&
-    cleanSupplierBillNo &&
-    d.partyName.trim()
-  ) {
-    const fyPurchaseRows = await db
+  const isOutwardUniqueNoType =
+    d.voucherType === "SALES" || d.voucherType === "CREDIT_NOTE" || d.voucherType === "DEBIT_NOTE";
+  const isInwardBillFamilyType =
+    d.voucherType === "PURCHASE" ||
+    d.voucherType === "EXPENSE" ||
+    d.voucherType === "DEBIT_NOTE" ||
+    d.voucherType === "JOURNAL" ||
+    d.voucherType === "PAYMENT";
+
+  if (!isNonPosting && d.status !== "CANCELLED" && (isOutwardUniqueNoType || (isInwardBillFamilyType && cleanSupplierBillNo && d.partyName.trim()))) {
+    const fyRows = await db
       .select({
         id: vouchers.id,
         voucher_number: vouchers.voucher_number,
         voucher_type: vouchers.voucher_type,
         party_name: vouchers.party_name,
         supplier_invoice_no: vouchers.supplier_invoice_no,
+        supplier_invoice_date: vouchers.supplier_invoice_date,
         posting_date: vouchers.posting_date,
       })
       .from(vouchers)
@@ -1077,46 +1101,97 @@ export async function POST(request: Request) {
           lte(vouchers.posting_date, inFyWindow.end)
         )
       );
-    const normalizedBill = cleanSupplierBillNo.toLowerCase();
-    const normalizedParty = d.partyName.trim().toLowerCase();
-    const isSameBillFamily = (peerType: string) =>
-      d.voucherType === "DEBIT_NOTE"
-        ? peerType === "DEBIT_NOTE"
-        : peerType === "PURCHASE" || peerType === "EXPENSE";
-    const dupBill = fyPurchaseRows.find(
-      (r) =>
-        isSameBillFamily(r.voucher_type) &&
-        (r.party_name || "").trim().toLowerCase() === normalizedParty &&
-        (r.supplier_invoice_no || "").trim().toLowerCase() === normalizedBill
-    );
-    if (dupBill) {
-      return NextResponse.json(
-        {
-          error: `Duplicate Party Bill Number "${cleanSupplierBillNo}" for "${d.partyName.trim()}" in FY (${inFyWindow.start} to ${inFyWindow.end}). Already entered on ${dupBill.voucher_number} (${dupBill.posting_date}).`,
-        },
-        { status: 409 }
+
+    // Rule A: SALES, CREDIT_NOTE, DEBIT_NOTE — NEVER allow duplicate voucher_number in same entity & FY
+    if (isOutwardUniqueNoType && voucherNumber.trim()) {
+      const normVchNo = voucherNumber.trim().toLowerCase();
+      const dupVch = fyRows.find(
+        (r) => r.voucher_type === d.voucherType && (r.voucher_number || "").trim().toLowerCase() === normVchNo
       );
+      if (dupVch) {
+        return NextResponse.json(
+          {
+            error: `Duplicate ${d.voucherType.replace(/_/g, " ")} Number "${voucherNumber}" in FY (${inFyWindow.start} to ${inFyWindow.end}). Two ${d.voucherType.replace(/_/g, " ")} bills cannot share the same invoice number (already exists on ${dupVch.posting_date}${dupVch.party_name ? ` — ${dupVch.party_name}` : ""}).`,
+            code: "DUPLICATE_VOUCHER_NUMBER",
+            field: "voucherNumber",
+            fields: ["voucherNumber"],
+            existingVoucher: {
+              voucherNumber: dupVch.voucher_number,
+              voucherType: dupVch.voucher_type,
+              postingDate: dupVch.posting_date,
+              partyName: dupVch.party_name,
+            },
+          },
+          { status: 409 }
+        );
+      }
+    }
+
+    // Rule B: PURCHASE / EXPENSE / JOURNAL / PAYMENT (shared inward bill family) + DEBIT_NOTE
+    if (isInwardBillFamilyType && cleanSupplierBillNo && d.partyName.trim()) {
+      const normalizedBill = cleanSupplierBillNo.toLowerCase();
+      const normalizedParty = d.partyName.trim().toLowerCase();
+      const isSameBillFamily = (peerType: string) =>
+        d.voucherType === "DEBIT_NOTE"
+          ? peerType === "DEBIT_NOTE"
+          : peerType === "PURCHASE" ||
+            peerType === "EXPENSE" ||
+            peerType === "JOURNAL" ||
+            peerType === "PAYMENT";
+      const targetBillDate = (resolvedSupplierDate || d.postingDate).slice(0, 10);
+      const matchingPeers = fyRows.filter(
+        (r) =>
+          isSameBillFamily(r.voucher_type) &&
+          (r.party_name || "").trim().toLowerCase() === normalizedParty &&
+          (r.supplier_invoice_no || "").trim().toLowerCase() === normalizedBill
+      );
+      const exactDateDup = matchingPeers.find(
+        (r) => ((r.supplier_invoice_date || r.posting_date || "").slice(0, 10)) === targetBillDate
+      );
+      if (exactDateDup) {
+        return NextResponse.json(
+          {
+            error: `Duplicate Entry Blocked: Same Party "${d.partyName.trim()}", Invoice/Bill No. "${cleanSupplierBillNo}", and Date (${targetBillDate}) already entered on ${exactDateDup.voucher_type} ${exactDateDup.voucher_number}.`,
+            code: "DUPLICATE_PARTY_BILL_EXACT",
+            field: "supplierInvoiceNo",
+            fields: ["partyName", "supplierInvoiceNo", "supplierInvoiceDate"],
+            existingVoucher: {
+              voucherNumber: exactDateDup.voucher_number,
+              voucherType: exactDateDup.voucher_type,
+              postingDate: exactDateDup.posting_date,
+              supplierInvoiceDate: exactDateDup.supplier_invoice_date || exactDateDup.posting_date,
+            },
+          },
+          { status: 409 }
+        );
+      }
+      const diffDateDup = matchingPeers[0];
+      if (diffDateDup && !d.allowDuplicateBillDiffDate) {
+        const prevDate = (diffDateDup.supplier_invoice_date || diffDateDup.posting_date || "").slice(0, 10);
+        return NextResponse.json(
+          {
+            error: `Already Entered! Party "${d.partyName.trim()}" + Invoice/Bill No. "${cleanSupplierBillNo}" already exists on ${diffDateDup.voucher_type} ${diffDateDup.voucher_number} (Date: ${prevDate}; current Date: ${targetBillDate}). Confirm OK/Yes to save anyway.`,
+            code: "DUPLICATE_PARTY_BILL_DIFF_DATE",
+            allowOverride: true,
+            field: "supplierInvoiceNo",
+            fields: ["partyName", "supplierInvoiceNo"],
+            existingVoucher: {
+              voucherNumber: diffDateDup.voucher_number,
+              voucherType: diffDateDup.voucher_type,
+              postingDate: diffDateDup.posting_date,
+              supplierInvoiceDate: prevDate,
+            },
+          },
+          { status: 409 }
+        );
+      }
     }
   }
-
-  const cleanPrefix = (d.voucherPrefix ?? "").replace(/[^A-Za-z0-9/_-]/g, "").toUpperCase();
-  const manualNo = (d.voucherNumber ?? "").trim().replace(/[^A-Za-z0-9/_-]/g, "");
-  const voucherNumber =
-    manualNo ||
-    `${cleanPrefix || `${entity.company_code}-${d.voucherType.slice(0, 3)}`}-${Date.now()
-      .toString()
-      .slice(-6)}`;
   // Never fabricate fake statutory E-Way Bill or IRN numbers — persist ONLY genuine GSP/IRP or user-supplied values
   const ewayNo = "";
   const irnNo = "";
 
   const postingMs = new Date(d.postingDate).getTime();
-  const resolvedSupplierDate =
-    d.supplierInvoiceDate && /^\d{4}-\d{2}-\d{2}$/.test(d.supplierInvoiceDate)
-      ? d.supplierInvoiceDate
-      : d.voucherType === "PURCHASE" || d.voucherType === "EXPENSE" || d.voucherType === "DEBIT_NOTE"
-        ? d.postingDate
-        : "";
   const termsDays = d.paymentTermsDays ?? 0;
   const explicitDue = (d.dueDate || "").trim();
   const dueDate =
@@ -2513,6 +2588,7 @@ export async function PATCH(request: Request) {
     gstReconStatus?: string;
     gstUncertainReason?: string;
     gstPortalPeriod?: string;
+    allowDuplicateBillDiffDate?: boolean;
     customsMeta?: Record<string, unknown>;
     salesOrderMeta?: Record<string, unknown>;
     lines?: Array<{
@@ -2702,60 +2778,125 @@ export async function PATCH(request: Request) {
   }
 
   // Prevent duplicate Supplier Bill Number per party within Financial Year on PATCH too
-  if (updates.supplier_invoice_no && updates.supplier_invoice_no.trim()) {
+  // (Shared family: PURCHASE / EXPENSE / JOURNAL / PAYMENT; separate DEBIT_NOTE; skip when cancelling or not touching bill identity)
+  const effSuppBillNo = (updates.supplier_invoice_no ?? existingV.supplier_invoice_no ?? "").trim();
+  const touchesBillIdentity =
+    typeof body.supplierInvoiceNo === "string" ||
+    typeof body.supplierInvoiceDate === "string" ||
+    typeof body.partyName === "string" ||
+    typeof body.postingDate === "string";
+  if (
+    touchesBillIdentity &&
+    effSuppBillNo &&
+    body.status !== "CANCELLED" &&
+    existingV.status !== "CANCELLED"
+  ) {
     if (
       existingV.voucher_type === "PURCHASE" ||
       existingV.voucher_type === "EXPENSE" ||
-      existingV.voucher_type === "DEBIT_NOTE"
+      existingV.voucher_type === "DEBIT_NOTE" ||
+      existingV.voucher_type === "JOURNAL" ||
+      existingV.voucher_type === "PAYMENT"
     ) {
-      const checkParty = (typeof body.partyName === "string" ? body.partyName : existingV.party_name ?? "")
-        .trim()
-        .toLowerCase();
-      const checkDate = updates.posting_date ?? existingV.posting_date;
-      const entFy = entRow ? await db.select({ financial_year_start: entities.financial_year_start, financial_year_end: entities.financial_year_end }).from(entities).where(and(eq(entities.id, existingV.entity_id), eq(entities.tenant_id, body.tenantId!))).limit(1) : [];
-      const cfgFyS = entFy[0]?.financial_year_start || "";
-      const cfgFyE = entFy[0]?.financial_year_end || "";
-      const dt = new Date(`${checkDate}T00:00:00Z`);
-      const yr = dt.getUTCMonth() >= 3 ? dt.getUTCFullYear() : dt.getUTCFullYear() - 1;
-      const fyS = cfgFyS && cfgFyE && checkDate >= cfgFyS && checkDate <= cfgFyE ? cfgFyS : `${yr}-04-01`;
-      const fyE = cfgFyS && cfgFyE && checkDate >= cfgFyS && checkDate <= cfgFyE ? cfgFyE : `${yr + 1}-03-31`;
-      const peerRows = await db
-        .select({
-          id: vouchers.id,
-          voucher_number: vouchers.voucher_number,
-          voucher_type: vouchers.voucher_type,
-          party_name: vouchers.party_name,
-          supplier_invoice_no: vouchers.supplier_invoice_no,
-          posting_date: vouchers.posting_date,
-        })
-        .from(vouchers)
-        .where(
-          and(
-            eq(vouchers.tenant_id, body.tenantId!),
-            eq(vouchers.entity_id, existingV.entity_id),
-            ne(vouchers.id, existingV.id),
-            ne(vouchers.status, "CANCELLED"),
-            gte(vouchers.posting_date, fyS),
-            lte(vouchers.posting_date, fyE)
-          )
+      const checkPartyRaw = (typeof body.partyName === "string" ? body.partyName : existingV.party_name ?? "").trim();
+      const checkParty = checkPartyRaw.toLowerCase();
+      if (checkParty) {
+        const checkDate = updates.posting_date ?? existingV.posting_date;
+        const targetBillDate = (
+          updates.supplier_invoice_date ||
+          existingV.supplier_invoice_date ||
+          checkDate
+        ).slice(0, 10);
+        const entFy = entRow
+          ? await db
+              .select({
+                financial_year_start: entities.financial_year_start,
+                financial_year_end: entities.financial_year_end,
+              })
+              .from(entities)
+              .where(and(eq(entities.id, existingV.entity_id), eq(entities.tenant_id, body.tenantId!)))
+              .limit(1)
+          : [];
+        const cfgFyS = entFy[0]?.financial_year_start || "";
+        const cfgFyE = entFy[0]?.financial_year_end || "";
+        const dt = new Date(`${checkDate}T00:00:00Z`);
+        const yr = dt.getUTCMonth() >= 3 ? dt.getUTCFullYear() : dt.getUTCFullYear() - 1;
+        const fyS = cfgFyS && cfgFyE && checkDate >= cfgFyS && checkDate <= cfgFyE ? cfgFyS : `${yr}-04-01`;
+        const fyE = cfgFyS && cfgFyE && checkDate >= cfgFyS && checkDate <= cfgFyE ? cfgFyE : `${yr + 1}-03-31`;
+        const peerRows = await db
+          .select({
+            id: vouchers.id,
+            voucher_number: vouchers.voucher_number,
+            voucher_type: vouchers.voucher_type,
+            party_name: vouchers.party_name,
+            supplier_invoice_no: vouchers.supplier_invoice_no,
+            supplier_invoice_date: vouchers.supplier_invoice_date,
+            posting_date: vouchers.posting_date,
+          })
+          .from(vouchers)
+          .where(
+            and(
+              eq(vouchers.tenant_id, body.tenantId!),
+              eq(vouchers.entity_id, existingV.entity_id),
+              ne(vouchers.id, existingV.id),
+              ne(vouchers.status, "CANCELLED"),
+              gte(vouchers.posting_date, fyS),
+              lte(vouchers.posting_date, fyE)
+            )
+          );
+        const isSameBillFamily = (peerType: string) =>
+          existingV.voucher_type === "DEBIT_NOTE"
+            ? peerType === "DEBIT_NOTE"
+            : peerType === "PURCHASE" ||
+              peerType === "EXPENSE" ||
+              peerType === "JOURNAL" ||
+              peerType === "PAYMENT";
+        const matchingPeers = peerRows.filter(
+          (r) =>
+            isSameBillFamily(r.voucher_type) &&
+            (r.party_name || "").trim().toLowerCase() === checkParty &&
+            (r.supplier_invoice_no || "").trim().toLowerCase() === effSuppBillNo.toLowerCase()
         );
-      const isSameBillFamily = (peerType: string) =>
-        existingV.voucher_type === "DEBIT_NOTE"
-          ? peerType === "DEBIT_NOTE"
-          : peerType === "PURCHASE" || peerType === "EXPENSE";
-      const dup = peerRows.find(
-        (r) =>
-          isSameBillFamily(r.voucher_type) &&
-          (r.party_name || "").trim().toLowerCase() === checkParty &&
-          (r.supplier_invoice_no || "").trim().toLowerCase() === updates.supplier_invoice_no!.toLowerCase()
-      );
-      if (dup) {
-        return NextResponse.json(
-          {
-            error: `Duplicate Party Bill Number "${updates.supplier_invoice_no}" for "${typeof body.partyName === "string" ? body.partyName : existingV.party_name}" in FY (${fyS} to ${fyE}).`,
-          },
-          { status: 409 }
+        const exactDup = matchingPeers.find(
+          (r) => ((r.supplier_invoice_date || r.posting_date || "").slice(0, 10)) === targetBillDate
         );
+        if (exactDup) {
+          return NextResponse.json(
+            {
+              error: `Duplicate Entry Blocked: Same Party "${checkPartyRaw}", Invoice/Bill No. "${effSuppBillNo}", and Date (${targetBillDate}) already entered on ${exactDup.voucher_type} ${exactDup.voucher_number}.`,
+              code: "DUPLICATE_PARTY_BILL_EXACT",
+              field: "supplierInvoiceNo",
+              fields: ["partyName", "supplierInvoiceNo", "supplierInvoiceDate"],
+              existingVoucher: {
+                voucherNumber: exactDup.voucher_number,
+                voucherType: exactDup.voucher_type,
+                postingDate: exactDup.posting_date,
+                supplierInvoiceDate: exactDup.supplier_invoice_date || exactDup.posting_date,
+              },
+            },
+            { status: 409 }
+          );
+        }
+        const diffDup = matchingPeers[0];
+        if (diffDup && !body.allowDuplicateBillDiffDate) {
+          const prevDate = (diffDup.supplier_invoice_date || diffDup.posting_date || "").slice(0, 10);
+          return NextResponse.json(
+            {
+              error: `Already Entered! Party "${checkPartyRaw}" + Invoice/Bill No. "${effSuppBillNo}" already exists on ${diffDup.voucher_type} ${diffDup.voucher_number} (Date: ${prevDate}; current Date: ${targetBillDate}). Confirm OK/Yes to save anyway.`,
+              code: "DUPLICATE_PARTY_BILL_DIFF_DATE",
+              allowOverride: true,
+              field: "supplierInvoiceNo",
+              fields: ["partyName", "supplierInvoiceNo"],
+              existingVoucher: {
+                voucherNumber: diffDup.voucher_number,
+                voucherType: diffDup.voucher_type,
+                postingDate: diffDup.posting_date,
+                supplierInvoiceDate: prevDate,
+              },
+            },
+            { status: 409 }
+          );
+        }
       }
     }
   }

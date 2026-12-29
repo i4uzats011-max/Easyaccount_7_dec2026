@@ -99,7 +99,7 @@ import {
 } from "@/lib/packing-list";
 import { decodeUniversalQrFromFile, extractNanoIdFromQrOrUrl, type ParsedUniversalQrInvoice } from "@/lib/invoice-qr";
 import { filterAndRankFuzzy, filterAndRankFuzzyWithScores } from "@/lib/fuzzy-match";
-import { formatApiError } from "@/lib/format-error";
+import { formatApiError, parseApiFieldErrors } from "@/lib/format-error";
 import { detectServiceBillFromContent } from "@/lib/service-bill-detector";
 import { matchEntityByDocument } from "@/lib/entity-matcher";
 import {
@@ -4209,6 +4209,33 @@ export function SalesInvoiceStudio({
     ]);
   }
 
+  const duplicateVoucherNoMatch = useMemo(() => {
+    if (alteringVoucher || savedInvoice) return null;
+    if (!(voucherType === "SALES" || voucherType === "CREDIT_NOTE" || voucherType === "DEBIT_NOTE")) return null;
+    const normNo = customVoucherNo.trim().toLowerCase();
+    if (!normNo) return null;
+    const fyStart = currentEntity?.financial_year_start || `${postingDate.slice(0, 4)}-04-01`;
+    const fyEnd = currentEntity?.financial_year_end || `${Number(postingDate.slice(0, 4)) + 1}-03-31`;
+    const fyRange =
+      postingDate >= fyStart && postingDate <= fyEnd
+        ? { s: fyStart, e: fyEnd }
+        : (() => {
+            const dt = new Date(`${postingDate}T00:00:00Z`);
+            const yr = dt.getUTCMonth() >= 3 ? dt.getUTCFullYear() : dt.getUTCFullYear() - 1;
+            return { s: `${yr}-04-01`, e: `${yr + 1}-03-31` };
+          })();
+    return (
+      allVouchers.find(
+        (v) =>
+          v.status !== "CANCELLED" &&
+          v.voucher_type === voucherType &&
+          v.posting_date >= fyRange.s &&
+          v.posting_date <= fyRange.e &&
+          (v.voucher_number || "").trim().toLowerCase() === normNo
+      ) ?? null
+    );
+  }, [alteringVoucher, savedInvoice, voucherType, customVoucherNo, currentEntity, postingDate, allVouchers]);
+
   const duplicatePartyBillVoucher = useMemo(() => {
     if (isSales || !supplierInvoiceNo.trim() || !partyName.trim()) return null;
     const normBill = supplierInvoiceNo.trim().toLowerCase();
@@ -4223,18 +4250,34 @@ export function SalesInvoiceStudio({
             const yr = dt.getUTCMonth() >= 3 ? dt.getUTCFullYear() : dt.getUTCFullYear() - 1;
             return { s: `${yr}-04-01`, e: `${yr + 1}-03-31` };
           })();
-    return (
-      allVouchers.find(
-        (v) =>
-          v.id !== alteringVoucher?.id &&
-          (v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE") &&
-          v.posting_date >= fyRange.s &&
-          v.posting_date <= fyRange.e &&
-          (v.party_name || "").trim().toLowerCase() === normParty &&
-          (v.supplier_invoice_no || "").trim().toLowerCase() === normBill
-      ) ?? null
+    const matches = allVouchers.filter(
+      (v) =>
+        v.id !== alteringVoucher?.id &&
+        v.status !== "CANCELLED" &&
+        (voucherType === "DEBIT_NOTE"
+          ? v.voucher_type === "DEBIT_NOTE"
+          : v.voucher_type === "PURCHASE" ||
+            v.voucher_type === "EXPENSE" ||
+            v.voucher_type === "JOURNAL" ||
+            v.voucher_type === "PAYMENT") &&
+        v.posting_date >= fyRange.s &&
+        v.posting_date <= fyRange.e &&
+        (v.party_name || "").trim().toLowerCase() === normParty &&
+        (v.supplier_invoice_no || "").trim().toLowerCase() === normBill
     );
-  }, [isSales, supplierInvoiceNo, partyName, currentEntity, postingDate, allVouchers, alteringVoucher?.id]);
+    if (matches.length === 0) return null;
+    const targetDate = (supplierInvoiceDate || postingDate).slice(0, 10);
+    const exactMatch = matches.find(
+      (v) => (v.supplier_invoice_date || v.posting_date || "").slice(0, 10) === targetDate
+    );
+    return exactMatch ?? matches[0];
+  }, [isSales, voucherType, supplierInvoiceNo, supplierInvoiceDate, partyName, currentEntity, postingDate, allVouchers, alteringVoucher?.id]);
+
+  const duplicatePartyBillIsExactDate = useMemo(() => {
+    if (!duplicatePartyBillVoucher) return false;
+    const targetDate = (supplierInvoiceDate || postingDate).slice(0, 10);
+    return (duplicatePartyBillVoucher.supplier_invoice_date || duplicatePartyBillVoucher.posting_date || "").slice(0, 10) === targetDate;
+  }, [duplicatePartyBillVoucher, supplierInvoiceDate, postingDate]);
 
   function openCreateLedgerModal(
     target: "MAIN" | "ADD_ROW" | "JV" | "TAX",
@@ -5443,7 +5486,7 @@ export function SalesInvoiceStudio({
     }
   }
 
-  async function handlePostJournal() {
+  async function handlePostJournal(allowDuplicateBillDiffDate = false) {
     if (!currentEntity) return;
     if (!jvTotals.balanced) {
       onError(`Total Debit (₹${jvTotals.dr}) must equal Total Credit (₹${jvTotals.cr}).`);
@@ -5537,6 +5580,7 @@ export function SalesInvoiceStudio({
           forexAmount: activeCurrency.isSecondary ? Number((jvTotals.dr / computed.fxRate).toFixed(4)) : 0,
           importArchiveId: importArchiveId || undefined,
           autoCreateMasters: true,
+          ...(allowDuplicateBillDiffDate ? { allowDuplicateBillDiffDate: true } : {}),
           serviceFromDate: serviceFromDate || undefined,
           serviceToDate: serviceToDate || undefined,
           lines: lines.map((jl) => ({
@@ -5550,7 +5594,28 @@ export function SalesInvoiceStudio({
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "Failed to post Journal");
+      if (
+        res.status === 409 &&
+        json.code === "DUPLICATE_PARTY_BILL_DIFF_DATE" &&
+        json.allowOverride === true &&
+        !allowDuplicateBillDiffDate
+      ) {
+        const proceed = window.confirm(
+          `${String(json.error || "Already entered!")}\n\nClick OK / Yes to save this Journal anyway, or Cancel to review.`
+        );
+        if (proceed) {
+          setBusy(false);
+          await handlePostJournal(true);
+          return;
+        }
+        const parsed = parseApiFieldErrors(json, "Journal save cancelled due to duplicate bill reference.");
+        onError(`${parsed.message}${parsed.fixHint ? ` | Fix: ${parsed.fixHint}` : ""}`);
+        return;
+      }
+      if (!res.ok) {
+        const parsed = parseApiFieldErrors(json, "Failed to post Journal");
+        throw new Error(`${parsed.message}${parsed.fieldList.length ? ` [Fields: ${parsed.fieldList.join(", ")}]` : ""}${parsed.fixHint ? ` | Fix: ${parsed.fixHint}` : ""}`);
+      }
       await postFilesToByos(json.voucher.id);
       setSavedInvoice({ id: json.voucher.id, voucher_number: json.voucher.voucher_number, public_share_id: json.voucher.public_share_id || undefined });
       setJvGstApplied(null);
@@ -5580,7 +5645,7 @@ export function SalesInvoiceStudio({
     }
   }
 
-  async function handleSaveInvoice(resetAfter = false) {
+  async function handleSaveInvoice(resetAfter = false, allowDuplicateBillDiffDate = false) {
     if (isJournal) {
       await handlePostJournal();
       return;
@@ -5960,6 +6025,7 @@ export function SalesInvoiceStudio({
                 ...(isOptionalPipelineDoc ? { status: "OPTIONAL" as const } : {}),
                 generateEwayBill: false,
               }),
+          ...(allowDuplicateBillDiffDate ? { allowDuplicateBillDiffDate: true } : {}),
           tenantId,
           entityId: currentEntity.id,
           postingDate,
@@ -6189,7 +6255,28 @@ export function SalesInvoiceStudio({
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(formatApiError(json.error, "Failed to save invoice"));
+      if (
+        res.status === 409 &&
+        json.code === "DUPLICATE_PARTY_BILL_DIFF_DATE" &&
+        json.allowOverride === true &&
+        !allowDuplicateBillDiffDate
+      ) {
+        const proceed = window.confirm(
+          `${String(json.error || "Already entered!")}\n\nClick OK / Yes to save anyway, or Cancel to review.`
+        );
+        if (proceed) {
+          setBusy(false);
+          await handleSaveInvoice(resetAfter, true);
+          return;
+        }
+        const parsed = parseApiFieldErrors(json, "Save cancelled due to duplicate Party Invoice No.");
+        onError(`${parsed.message}${parsed.fixHint ? ` | Fix: ${parsed.fixHint}` : ""}`);
+        return;
+      }
+      if (!res.ok) {
+        const parsed = parseApiFieldErrors(json, "Failed to save invoice");
+        throw new Error(`${parsed.message}${parsed.fieldList.length ? ` [Fields: ${parsed.fieldList.join(", ")}]` : ""}${parsed.fixHint ? ` | Fix: ${parsed.fixHint}` : ""}`);
+      }
 
       const createdVoucher = json.voucher as { id: string; voucher_number: string };
       const attachedMeta = await postFilesToByos(createdVoucher.id);
@@ -13048,8 +13135,17 @@ export function SalesInvoiceStudio({
                       }
                     }}
                     placeholder={`${activeSeries.prefix}-001`}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono font-bold text-slate-900"
+                    className={`w-full rounded-lg border px-3 py-1.5 font-mono font-bold text-slate-900 ${
+                      duplicateVoucherNoMatch
+                        ? "border-rose-500 bg-rose-50 ring-2 ring-rose-300"
+                        : "border-slate-300 bg-white"
+                    }`}
                   />
+                  {duplicateVoucherNoMatch && (
+                    <div className="mt-0.5 text-[10px] font-bold text-rose-700">
+                      Blocked Duplicate! {voucherType.replace(/_/g, " ")} #{duplicateVoucherNoMatch.voucher_number} already exists on {duplicateVoucherNoMatch.posting_date}.
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -13133,13 +13229,17 @@ export function SalesInvoiceStudio({
                       placeholder="Supplier Bill / Inv No."
                       className={`w-full rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-900 ${
                         duplicatePartyBillVoucher
-                          ? "border-rose-500 bg-rose-50"
+                          ? duplicatePartyBillIsExactDate
+                            ? "border-rose-500 bg-rose-50 ring-2 ring-rose-300"
+                            : "border-amber-500 bg-amber-50 ring-2 ring-amber-300"
                           : "border-indigo-300 bg-white"
                       }`}
                     />
                     {duplicatePartyBillVoucher && (
-                      <div className="mt-0.5 text-[10px] font-semibold text-rose-600">
-                        Duplicate! Already on {duplicatePartyBillVoucher.voucher_number} ({duplicatePartyBillVoucher.posting_date}) in this FY.
+                      <div className={`mt-0.5 text-[10px] font-semibold ${duplicatePartyBillIsExactDate ? "text-rose-700" : "text-amber-800"}`}>
+                        {duplicatePartyBillIsExactDate
+                          ? `Blocked! Same Party + Invoice No. + Date already on ${duplicatePartyBillVoucher.voucher_type} ${duplicatePartyBillVoucher.voucher_number} (${duplicatePartyBillVoucher.supplier_invoice_date || duplicatePartyBillVoucher.posting_date}).`
+                          : `Already Entered! Same Party + Invoice No. exists on ${duplicatePartyBillVoucher.voucher_type} ${duplicatePartyBillVoucher.voucher_number} (${duplicatePartyBillVoucher.supplier_invoice_date || duplicatePartyBillVoucher.posting_date}). Save will ask confirmation.`}
                       </div>
                     )}
                     {!duplicatePartyBillVoucher && partyBillFormatHint && (
