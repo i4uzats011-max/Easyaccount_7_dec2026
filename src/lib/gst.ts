@@ -487,9 +487,8 @@ export function buildNicEwayBillPayload(input: {
     ...(cleanTransId ? { transporterId: cleanTransId } : {}),
     ...(cleanTransName ? { transporterName: cleanTransName } : {}),
     ...(cleanTransDocNo ? { transDocNo: cleanTransDocNo } : {}),
-    ...(cleanTransDocDate ? { transDocDate: cleanTransDocDate } : {}),
-    vehicleNo: cleanVehicle,
-    vehicleType: input.vehicleType || "R",
+    ...(cleanTransDocNo && cleanTransDocDate ? { transDocDate: cleanTransDocDate } : {}),
+    ...(cleanVehicle ? { vehicleNo: cleanVehicle, vehicleType: input.vehicleType || "R" } : {}),
     mainHsnCode: items[0]?.hsnCode || 0,
     itemList: items,
   };

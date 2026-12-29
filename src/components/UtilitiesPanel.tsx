@@ -2892,7 +2892,9 @@ export function UtilitiesPanel({
                     </label>
                     <div className="grid grid-cols-2 gap-2">
                       <label className="space-y-1">
-                        <span className="font-bold text-slate-700">Vehicle No.</span>
+                        <span className="font-bold text-slate-700">
+                        {transporterId.trim() ? "Vehicle No. (Optional — Trans ID given ✓)" : "Vehicle No. (Optional if Trans ID given)"}
+                      </span>
                         <input
                           value={vehicleNo}
                           placeholder="e.g. DL1GC1234"

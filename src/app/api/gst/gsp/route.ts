@@ -230,11 +230,13 @@ export async function POST(request: Request) {
       const resolvedTransMode = (["1", "2", "3", "4"].includes(String(body.transMode))
         ? String(body.transMode)
         : "1") as "1" | "2" | "3" | "4";
-      const cleanVeh = sanitizeNicVehicleNo(String(body.vehicleNo ?? (testMode ? "MH01AB1234" : "")));
       const cleanTransId = String(body.transporterId ?? "").trim().toUpperCase();
+      const cleanVeh = sanitizeNicVehicleNo(
+        String(body.vehicleNo ?? (testMode && !cleanTransId ? "MH01AB1234" : ""))
+      );
       const cleanTransName = String(body.transporterName ?? "").trim();
       const cleanTransDocNo = String(body.transDocNo ?? "").trim();
-      const cleanTransDocDate = body.transDocDate ? String(body.transDocDate) : undefined;
+      const cleanTransDocDate = cleanTransDocNo && body.transDocDate ? String(body.transDocDate) : undefined;
       const rawSubSupplyDesc = typeof body.subSupplyDesc === "string" ? body.subSupplyDesc.trim() : undefined;
 
       if (!testMode && (!effectiveGstin || !effectiveUser || !effectivePass)) {

@@ -8726,9 +8726,9 @@ export function SalesInvoiceStudio({
           transporterId: ewbTransporterId.trim().toUpperCase(),
           transporterName: ewbTransporterName.trim(),
           transDocNo: lrNo.trim(),
-          transDocDate: docDate,
+          ...(lrNo.trim() ? { transDocDate: docDate } : {}),
           vehicleNo: sanitizeNicVehicleNo(ewbVehicleNo),
-          vehicleType: ewbVehicleType,
+          ...(sanitizeNicVehicleNo(ewbVehicleNo) ? { vehicleType: ewbVehicleType } : {}),
           salesHeadName,
           itemList: isImpBoe
             ? impItemList

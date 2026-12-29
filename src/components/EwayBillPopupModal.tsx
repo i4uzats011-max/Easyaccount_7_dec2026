@@ -881,11 +881,15 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
-                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Vehicle No.</label>
+                <label className={`block text-[10px] font-bold mb-0.5 ${transIdTrim && transIdValid ? "text-emerald-700" : "text-slate-500"}`}>
+                  {transIdTrim && transIdValid
+                    ? "Vehicle No. (Optional — Transporter ID entered ✓)"
+                    : "Vehicle No. (Optional if Transporter ID given)"}
+                </label>
                 <input
                   value={props.vehicleNo}
                   onChange={(e) => props.onChangeVehicleNo(e.target.value.toUpperCase())}
-                  placeholder="e.g. DL01AB1234"
+                  placeholder={transIdTrim && transIdValid ? "Optional — leave blank for Part-A only" : "e.g. DL01AB1234 (optional w/ Trans ID)"}
                   className={`w-full rounded-lg border px-2.5 py-1.5 font-mono text-xs font-bold uppercase ${
                     vehFormatValid ? "border-slate-300 bg-white" : "border-rose-400 bg-rose-50"
                   }`}
