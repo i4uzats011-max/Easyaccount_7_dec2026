@@ -1436,6 +1436,44 @@ export async function POST(request: Request) {
       }
     }
 
+    // Auto-derive canonical GST return section whenever caller leaves gstReturnSection blank
+    const explicitGstSection = d.gstReturnSection.trim().toUpperCase();
+    let derivedGstSection = explicitGstSection;
+    if (!derivedGstSection && entity.is_gst_registered) {
+      const cleanPartyGstin = (d.partyGstin || "").trim().toUpperCase();
+      const hasValidGstin = /^[0-9A-Z]{15}$/.test(cleanPartyGstin);
+      const isImpEntry = Boolean(d.isImport || d.billOfEntryNo.trim());
+      const hasGstAmt = resolvedGstAmount > 0.005 || d.igstAmount > 0 || d.cgstAmount > 0 || d.sgstAmount > 0;
+      const ownStateCode = (entity.state_code || entity.gstin?.slice(0, 2) || "").trim();
+      const posMatch = (d.placeOfSupply || "").trim().match(/^(\d{2})/);
+      const isInterPos = Boolean(ownStateCode && posMatch && posMatch[1] !== ownStateCode);
+
+      if (d.voucherType === "PURCHASE" && isImpEntry) {
+        derivedGstSection = "IMPG";
+      } else if (d.voucherType === "CREDIT_NOTE" || d.voucherType === "DEBIT_NOTE") {
+        derivedGstSection = d.isRcm ? "CDNR_RCM" : hasValidGstin ? "CDNR" : "CDNUR";
+      } else if (d.voucherType === "SALES") {
+        if (/export|overseas/i.test(`${d.gstRegistrationType} ${d.voucherSubType}`) || (d.countryOfResidence && d.countryOfResidence.trim().toLowerCase() !== "india" && !hasValidGstin)) {
+          derivedGstSection = hasGstAmt ? "EXPWP" : "EXPWOP";
+        } else if (hasValidGstin) {
+          derivedGstSection = "B2B";
+        } else if (!hasGstAmt) {
+          derivedGstSection = "NIL";
+        } else if (isInterPos && voucherTotalAmount > 250000) {
+          derivedGstSection = "B2CL";
+        } else {
+          derivedGstSection = "B2CS";
+        }
+      } else if (d.voucherType === "PURCHASE") {
+        derivedGstSection = d.isRcm ? "B2B_RCM" : hasValidGstin ? "B2B" : hasGstAmt ? "B2B" : "NIL";
+      } else if (
+        (d.voucherType === "JOURNAL" || d.voucherType === "EXPENSE" || d.voucherType === "PAYMENT") &&
+        (hasGstAmt || d.isRcm)
+      ) {
+        derivedGstSection = d.isRcm ? "B2B_RCM" : hasValidGstin ? "B2B" : "";
+      }
+    }
+
     const [created] = await tx
       .insert(vouchers)
       .values({
@@ -1484,7 +1522,7 @@ export async function POST(request: Request) {
         forex_amount: d.forexAmount.toFixed(4),
         is_rcm: d.isRcm,
         is_eligible_for_itc: d.isEligibleForItc,
-        gst_return_section: d.gstReturnSection.trim(),
+        gst_return_section: derivedGstSection,
         eway_bill_no: ewayNo || d.ewayBillNo.trim(),
         eway_date: d.ewayDate.trim(),
         eway_valid_until: d.ewayValidUntil.trim(),

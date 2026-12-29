@@ -70,6 +70,7 @@ export function QuickBankEntryModal({
   const [amountInput, setAmountInput] = useState<string>("");
   const [currencyCode, setCurrencyCode] = useState<string>("INR");
   const [exchangeRateInput, setExchangeRateInput] = useState<string>("1");
+  const [fxLoading, setFxLoading] = useState(false);
   const [paymentMode, setPaymentMode] = useState<string>("NEFT");
   const [refNo, setRefNo] = useState<string>("");
   const [narration, setNarration] = useState<string>("");
@@ -150,6 +151,26 @@ export function QuickBankEntryModal({
     window.addEventListener("keydown", onKey, { capture: true });
     return () => window.removeEventListener("keydown", onKey, { capture: true });
   }, [open, onClose]);
+
+  async function fetchAs11Rate(code: string) {
+    if (!code || code === "INR") {
+      setExchangeRateInput("1");
+      return;
+    }
+    setFxLoading(true);
+    try {
+      const qs = new URLSearchParams({ from: code, to: "INR", date: postingDate, tenantId });
+      const res = await fetch(`/api/forex/as11-rate?${qs.toString()}`);
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && Number(json.rate) > 0) {
+        setExchangeRateInput(Number(json.rate).toFixed(4));
+      }
+    } catch {
+      // keep manual rate
+    } finally {
+      setFxLoading(false);
+    }
+  }
 
   async function submitEntry(keepOpen: boolean) {
     setErrMsg(null);
@@ -391,6 +412,7 @@ export function QuickBankEntryModal({
                   setCurrencyCode(code);
                   const spec = CURRENCIES.find((c) => c.code === code);
                   setExchangeRateInput(String(spec?.defaultRate ?? 1));
+                  if (code !== "INR") void fetchAs11Rate(code);
                 }}
                 className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-semibold"
               >
@@ -420,14 +442,25 @@ export function QuickBankEntryModal({
                   ₹{fmtInr(inrTotal)}
                 </div>
               ) : (
-                <input
-                  type="number"
-                  step="0.0001"
-                  min="0.0001"
-                  value={exchangeRateInput}
-                  onChange={(e) => setExchangeRateInput(e.target.value)}
-                  className="w-full rounded-lg border border-amber-400 bg-amber-50/40 px-2.5 py-2 font-mono font-bold"
-                />
+                <div className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    step="0.0001"
+                    min="0.0001"
+                    value={exchangeRateInput}
+                    onChange={(e) => setExchangeRateInput(e.target.value)}
+                    className="w-full min-w-0 rounded-lg border border-amber-400 bg-amber-50/40 px-2 py-2 font-mono font-bold"
+                  />
+                  <button
+                    type="button"
+                    disabled={fxLoading}
+                    onClick={() => void fetchAs11Rate(currencyCode)}
+                    className="shrink-0 rounded-lg border border-amber-400 bg-amber-100 hover:bg-amber-200 px-2 py-2 text-[10px] font-bold text-amber-950 disabled:opacity-50"
+                    title="Fetch AS-11 spot rate for posting date"
+                  >
+                    {fxLoading ? "..." : "AS-11"}
+                  </button>
+                </div>
               )}
             </div>
           </div>

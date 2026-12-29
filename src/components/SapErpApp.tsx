@@ -679,6 +679,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [payGstConfig, setPayGstConfig] = useState<GstEntryConfig | null>(null);
   const [payGstApplied, setPayGstApplied] = useState<GstComputedEntry | null>(null);
   const [payPartyDropdownOpen, setPayPartyDropdownOpen] = useState(false);
+  const [payCurrencyCode, setPayCurrencyCode] = useState("INR");
+  const [payExchangeRate, setPayExchangeRate] = useState("1");
+  const [payForexAmount, setPayForexAmount] = useState("");
+  const [payFxLoading, setPayFxLoading] = useState(false);
   const [alteringVoucher, setAlteringVoucher] = useState<Voucher | null>(null);
   const [fetchedAlterInvLines, setFetchedAlterInvLines] = useState<VoucherInventoryLine[]>([]);
   const [fetchedAlterJournalLines, setFetchedAlterJournalLines] = useState<JournalLine[]>([]);
@@ -1746,6 +1750,37 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     setPayGstModalOpen(true);
   }
 
+  async function fetchPayAs11Rate(targetCurr: string, targetDate: string) {
+    if (!targetCurr || targetCurr === "INR") {
+      setPayExchangeRate("1");
+      return;
+    }
+    setPayFxLoading(true);
+    try {
+      const qs = new URLSearchParams({
+        from: targetCurr,
+        to: "INR",
+        date: targetDate || postingDate,
+      });
+      if (data.activeTenant?.id) qs.set("tenantId", data.activeTenant.id);
+      const res = await fetch(`/api/forex/as11-rate?${qs.toString()}`);
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && Number(json.rate) > 0) {
+        const rateStr = Number(json.rate).toFixed(4);
+        setPayExchangeRate(rateStr);
+        const fxAmt = Number(payForexAmount);
+        if (fxAmt > 0 && !(payGstMode === "GST" && payGstApplied)) {
+          setTaxableAmount((fxAmt * Number(json.rate)).toFixed(2));
+        }
+        setStatusBanner(`AS-11 spot rate fetched: 1 ${targetCurr} = ₹${rateStr} (${json.effectiveRateDate || targetDate})`);
+      }
+    } catch {
+      // keep manual rate
+    } finally {
+      setPayFxLoading(false);
+    }
+  }
+
   async function handleQuickVoucherPost(e: React.FormEvent) {
     e.preventDefault();
     if (!data.activeTenant || !currentVoucherEntity) return;
@@ -1753,7 +1788,17 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     if (!gstMeta && (!debitAccountId || !creditAccountId)) return;
     setBusy(true);
     setErrorBanner(null);
-    const total = gstMeta ? gstMeta.totalDebit : Math.max(0, Number(taxableAmount) || 0);
+    const fxCurr = payCurrencyCode.trim().toUpperCase() || "INR";
+    const isFx = fxCurr !== "INR";
+    const fxRate = isFx ? Math.max(0.0001, Number(payExchangeRate) || 1) : 1;
+    const enteredFxAmt = isFx ? Math.max(0, Number(payForexAmount) || 0) : 0;
+    const total = gstMeta
+      ? gstMeta.totalDebit
+      : isFx && enteredFxAmt > 0
+        ? Number((enteredFxAmt * fxRate).toFixed(2))
+        : Math.max(0, Number(taxableAmount) || 0);
+    const resolvedFxAmt = isFx ? (enteredFxAmt > 0 ? enteredFxAmt : Number((total / fxRate).toFixed(4))) : 0;
+    const fxTag = isFx ? ` [${fxCurr} ${resolvedFxAmt.toFixed(2)} @ ₹${fxRate.toFixed(4)}]` : "";
     const effectiveVoucherType = gstMeta ? "PAYMENT" : voucherType;
     try {
       const res = await fetch("/api/accounting/vouchers", {
@@ -1767,7 +1812,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           voucherType: effectiveVoucherType,
           postingDate,
           paymentTermsDays: 30,
-          narration: narration || gstMeta?.autoNarration || "",
+          currencyCode: fxCurr,
+          exchangeRate: fxRate,
+          forexAmount: resolvedFxAmt,
+          narration: `${narration || gstMeta?.autoNarration || ""}${fxTag}`.trim(),
           partyName: (gstMeta ? payGstConfig?.partyName?.trim() : "") || partyName || effectiveVoucherType,
           ...(gstMeta
             ? {
@@ -1806,6 +1854,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   gstRate: l.gstRate,
                   isRcm: l.isRcm,
                   isPartyLedger: l.isPartyLedger,
+                  currencyCode: fxCurr,
+                  exchangeRate: fxRate,
+                  forexAmount: isFx ? Number(((Math.max(l.debit, l.credit)) / fxRate).toFixed(4)) : 0,
                   itemDescription: l.itemDescription,
                   description: l.description,
                 })),
@@ -1831,8 +1882,24 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   taxableAmount: total,
                   gstAmount: 0,
                   lines: [
-                    { accountId: debitAccountId, debit: total, credit: 0, description: `${effectiveVoucherType}: ${narration || partyName}` },
-                    { accountId: creditAccountId, debit: 0, credit: total, description: `Offset (${effectiveVoucherType})` },
+                    {
+                      accountId: debitAccountId,
+                      debit: total,
+                      credit: 0,
+                      currencyCode: fxCurr,
+                      exchangeRate: fxRate,
+                      forexAmount: resolvedFxAmt,
+                      description: `${effectiveVoucherType}: ${narration || partyName}${fxTag}`,
+                    },
+                    {
+                      accountId: creditAccountId,
+                      debit: 0,
+                      credit: total,
+                      currencyCode: fxCurr,
+                      exchangeRate: fxRate,
+                      forexAmount: resolvedFxAmt,
+                      description: `Offset (${effectiveVoucherType})${fxTag}`,
+                    },
                   ],
                 };
               })()),
@@ -1845,7 +1912,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       setPayGstApplied(null);
       setPayGstConfig(null);
       setPayGstMode("NON_GST");
-      setStatusBanner(`Your entry has been saved successfully ✓ — ${gstMeta ? (gstMeta.isImport ? "Import GST " : "GST ") : ""}${json.voucher.voucher_number} (₹${fmt(total)})`);
+      setPayForexAmount("");
+      setStatusBanner(`Your entry has been saved successfully ✓ — ${gstMeta ? (gstMeta.isImport ? "Import GST " : "GST ") : ""}${json.voucher.voucher_number} (₹${fmt(total)}${fxTag})`);
       await reloadWorkspace();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Voucher error");
@@ -5526,7 +5594,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   </div>
                   <div>
                     <label className="block font-semibold text-slate-600 mb-1">
-                      {payGstMode === "GST" && payGstApplied ? "Total Payable (₹)" : "Amount (₹)"}
+                      {payGstMode === "GST" && payGstApplied ? "Total Payable (₹)" : "Amount (₹ INR)"}
                     </label>
                     <input
                       required
@@ -5534,13 +5602,136 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       step="0.01"
                       value={payGstMode === "GST" && payGstApplied ? String(payGstApplied.totalDebit) : taxableAmount}
                       readOnly={Boolean(payGstMode === "GST" && payGstApplied)}
-                      onChange={(e) => setTaxableAmount(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setTaxableAmount(val);
+                        if (payCurrencyCode !== "INR") {
+                          const r = Math.max(0.0001, Number(payExchangeRate) || 1);
+                          const num = Number(val) || 0;
+                          setPayForexAmount(num > 0 ? (num / r).toFixed(2) : "");
+                        }
+                      }}
                       className={`w-full rounded-lg border px-3 py-2 text-right font-mono font-bold ${
                         payGstMode === "GST" && payGstApplied
                           ? "border-indigo-300 bg-indigo-50/50 text-[#4c3cce]"
                           : "border-slate-300"
                       }`}
                     />
+                  </div>
+                  {/* Dual Currency Payment Strip (USD / EUR / GBP / AED / CNY / SGD / JPY ↔ INR) */}
+                  <div className="sm:col-span-3 rounded-lg border border-amber-200 bg-amber-50/50 px-3 py-2 flex flex-wrap items-end gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-amber-900 mb-0.5">Currency</label>
+                      <select
+                        value={payCurrencyCode}
+                        onChange={(e) => {
+                          const code = e.target.value;
+                          setPayCurrencyCode(code);
+                          const defaults: Record<string, number> = {
+                            INR: 1,
+                            USD: 87.5,
+                            EUR: 93.0,
+                            GBP: 109.0,
+                            AED: 23.8,
+                            CNY: 12.0,
+                            SGD: 64.5,
+                            JPY: 0.58,
+                          };
+                          const r = defaults[code] ?? 1;
+                          setPayExchangeRate(String(r));
+                          if (code === "INR") {
+                            setPayForexAmount("");
+                          } else {
+                            const fx = Number(payForexAmount);
+                            if (fx > 0 && !(payGstMode === "GST" && payGstApplied)) {
+                              setTaxableAmount((fx * r).toFixed(2));
+                            } else {
+                              const curInr = Number(taxableAmount) || 0;
+                              if (curInr > 0) setPayForexAmount((curInr / r).toFixed(2));
+                            }
+                            void fetchPayAs11Rate(code, postingDate);
+                          }
+                        }}
+                        className="rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-xs font-bold text-slate-900"
+                      >
+                        <option value="INR">₹ INR (Local)</option>
+                        <option value="USD">$ USD</option>
+                        <option value="EUR">€ EUR</option>
+                        <option value="GBP">£ GBP</option>
+                        <option value="AED">AED</option>
+                        <option value="CNY">¥ CNY</option>
+                        <option value="SGD">S$ SGD</option>
+                        <option value="JPY">¥ JPY</option>
+                      </select>
+                    </div>
+                    {payCurrencyCode !== "INR" && (
+                      <>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-amber-900 mb-0.5">
+                            Amount ({payCurrencyCode})
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            placeholder="0.00"
+                            value={payForexAmount}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setPayForexAmount(v);
+                              const fx = Number(v) || 0;
+                              const r = Math.max(0.0001, Number(payExchangeRate) || 1);
+                              if (!(payGstMode === "GST" && payGstApplied) && fx >= 0) {
+                                setTaxableAmount((fx * r).toFixed(2));
+                              }
+                            }}
+                            className="w-32 rounded-lg border border-amber-400 bg-white px-2 py-1.5 text-right font-mono text-xs font-bold text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-amber-900 mb-0.5">
+                            Exch Rate (1 {payCurrencyCode} = ₹)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.0001"
+                            min="0.0001"
+                            value={payExchangeRate}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setPayExchangeRate(v);
+                              const r = Math.max(0.0001, Number(v) || 1);
+                              const fx = Number(payForexAmount) || 0;
+                              if (!(payGstMode === "GST" && payGstApplied) && fx > 0) {
+                                setTaxableAmount((fx * r).toFixed(2));
+                              }
+                            }}
+                            className="w-28 rounded-lg border border-amber-400 bg-white px-2 py-1.5 text-right font-mono text-xs font-bold text-slate-900"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          disabled={payFxLoading}
+                          onClick={() => void fetchPayAs11Rate(payCurrencyCode, postingDate)}
+                          className="rounded-lg border border-amber-400 bg-amber-100 hover:bg-amber-200 px-2.5 py-1.5 text-[11px] font-bold text-amber-950 disabled:opacity-50"
+                        >
+                          {payFxLoading ? "Fetching..." : "Fetch AS-11"}
+                        </button>
+                        <div className="ml-auto text-[11px] font-mono font-bold text-indigo-900">
+                          {payCurrencyCode} {(Number(payForexAmount) || 0).toFixed(2)} × ₹{(Number(payExchangeRate) || 1).toFixed(4)} = ₹
+                          {fmt(
+                            payGstMode === "GST" && payGstApplied
+                              ? payGstApplied.totalDebit
+                              : (Number(payForexAmount) || 0) * (Number(payExchangeRate) || 1)
+                          )}
+                        </div>
+                      </>
+                    )}
+                    {payCurrencyCode === "INR" && (
+                      <div className="text-[10.5px] text-amber-900/80 pb-1.5">
+                        Paying an overseas party in USD / EUR / GBP? Switch Currency to enable Dual Currency (Forex + INR + AS-11 rate).
+                      </div>
+                    )}
                   </div>
                   <div className="sm:col-span-2 relative flex items-center gap-1.5">
                     <div className="relative flex-1 min-w-0">
@@ -5587,6 +5778,15 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                                         preferredRole: "CREDITOR",
                                       });
                                       if (matchedId && payGstMode !== "GST") setDebitAccountId(matchedId);
+                                      if (
+                                        p.country_of_residence &&
+                                        p.country_of_residence.trim().toLowerCase() !== "india" &&
+                                        payCurrencyCode === "INR"
+                                      ) {
+                                        setPayCurrencyCode("USD");
+                                        setPayExchangeRate("87.5");
+                                        void fetchPayAs11Rate("USD", postingDate);
+                                      }
                                       setPayGstConfig((prev) =>
                                         prev
                                           ? applyPartyToGstConfig({
