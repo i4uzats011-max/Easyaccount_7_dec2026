@@ -16,6 +16,7 @@ import {
   Eye,
   FileDown,
   FileSpreadsheet,
+  FileText,
   History,
   Landmark,
   Lock,
@@ -988,6 +989,21 @@ export function SalesInvoiceStudio({
   >([]);
   const [containerMissingSignals, setContainerMissingSignals] = useState<string[]>([]);
   const [containerStagedFiles, setContainerStagedFiles] = useState<File[]>([]);
+  const [showInlineStagedPreview, setShowInlineStagedPreview] = useState(false);
+  const [stagedFilePreviewUrls, setStagedFilePreviewUrls] = useState<Array<{ name: string; type: string; size: number; url: string }>>([]);
+  const [parsedBillHasGstWhileUnregistered, setParsedBillHasGstWhileUnregistered] = useState<{ gstAmount: number; invoiceNo: string } | null>(null);
+  useEffect(() => {
+    const entries = containerStagedFiles.map((f) => ({
+      name: f.name,
+      type: f.type || "",
+      size: f.size,
+      url: URL.createObjectURL(f),
+    }));
+    queueMicrotask(() => setStagedFilePreviewUrls(entries));
+    return () => {
+      for (const e of entries) URL.revokeObjectURL(e.url);
+    };
+  }, [containerStagedFiles]);
   const [containerAutoAttach, setContainerAutoAttach] = useState(true);
   const [containerDutyMode, setContainerDutyMode] = useState<"TALLY_XML_SEPARATE" | "AS2_CAPITALIZED">("TALLY_XML_SEPARATE");
   const [containerMasterAutoMap, setContainerMasterAutoMap] = useState(true);
@@ -6917,6 +6933,13 @@ export function SalesInvoiceStudio({
       mappedRows = [single];
     }
     if (mappedRows.length > 0) setRows([...mappedRows, makeEmptyItemRow()]);
+    const billHasGst = Number(inv.gstAmount || 0) > 0 || inv.items.some((it) => Number(it.gstRate || 0) > 0);
+    if (billHasGst && !isGstActive) {
+      setParsedBillHasGstWhileUnregistered({ gstAmount: Number(inv.gstAmount || 0), invoiceNo: inv.invoiceNo || inv.sourceFileName });
+      onStatus(`⚠ GST bill detected (GST ₹${Number(inv.gstAmount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}), but active company "${currentEntity?.name || ""}" is UNREGISTERED (GSTIN blank). Enable GST Registration in Company Profile to calculate GST & create GST ledgers!`);
+    } else {
+      setParsedBillHasGstWhileUnregistered(null);
+    }
     const cnDnNote = inv.voucherType === "CREDIT_NOTE" || inv.voucherType === "DEBIT_NOTE" ? `[${inv.voucherType.replace("_", " ")}] ` : "";
     setNarration(`${cnDnNote}Imported ${inv.invoiceNo ? `#${inv.invoiceNo} ` : ""}from ${inv.sourceFileName} (${inv.pageRange})${inv.vehicleNo ? ` • Veh ${inv.vehicleNo}` : ""}`);
 
@@ -13809,9 +13832,21 @@ export function SalesInvoiceStudio({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     {containerStagedFiles.length > 0 && (
                       <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-950">
-                        <span>
-                          <strong>✓ {containerStagedFiles.length} Container Doc(s) Staged for Auto-Attach on Save:</strong>{" "}
-                          {containerStagedFiles.map((f) => f.name).join(", ")}
+                        <span className="flex flex-wrap items-center gap-2">
+                          <strong>✓ {containerStagedFiles.length} Source Doc(s) Attached on Save:</strong>
+                          {stagedFilePreviewUrls.length > 0
+                            ? stagedFilePreviewUrls.map((sf, idx) => (
+                                <a
+                                  key={`${sf.name}_${idx}`}
+                                  href={sf.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="underline font-bold text-indigo-700 hover:text-indigo-900"
+                                >
+                                  {sf.name} ↗
+                                </a>
+                              ))
+                            : containerStagedFiles.map((f) => f.name).join(", ")}
                         </span>
                         <button
                           type="button"
@@ -14217,6 +14252,74 @@ export function SalesInvoiceStudio({
               </button>
             </div>
           </div>
+
+          {parsedBillHasGstWhileUnregistered && !isGstActive && (
+            <div className="mt-2 rounded-lg border-2 border-amber-400 bg-amber-50 px-3 py-2 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <strong>⚠ GST Disabled on Active Company:</strong> Bill <strong>{parsedBillHasGstWhileUnregistered.invoiceNo}</strong> has GST
+                {parsedBillHasGstWhileUnregistered.gstAmount > 0 ? ` (₹${formatInr(parsedBillHasGstWhileUnregistered.gstAmount)})` : ""}, but{" "}
+                <strong>{currentEntity?.name || "this company"}</strong> has <strong>GST Registration OFF / blank GSTIN</strong> — so GST calculation &amp; GST ledgers will be ₹0! Enable GST Registration &amp; enter GSTIN in Company Profile.
+              </span>
+              <button
+                type="button"
+                onClick={() => setParsedBillHasGstWhileUnregistered(null)}
+                className="text-[11px] font-bold text-amber-800 hover:underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {stagedFilePreviewUrls.length > 0 && (
+            <div className="mt-2 rounded-xl border border-indigo-200 bg-indigo-50/60 px-3 py-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-900">
+                  <span className="font-bold text-indigo-900">Attached Bill / Source File(s):</span>
+                  {stagedFilePreviewUrls.map((sf, idx) => (
+                    <a
+                      key={`bar_${sf.name}_${idx}`}
+                      href={sf.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-100 shadow-sm"
+                      title={`Open ${sf.name} in a new tab to match every line item, HSN, GST & Invoice No.`}
+                    >
+                      <FileText className="h-3.5 w-3.5" />
+                      {sf.name} ({Math.max(1, Math.round(sf.size / 1024))} KB) ↗
+                    </a>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowInlineStagedPreview((v) => !v)}
+                  className="rounded-md border border-indigo-400 bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100"
+                >
+                  {showInlineStagedPreview ? "Hide Inline Preview" : "Show Inline Preview"}
+                </button>
+              </div>
+              {showInlineStagedPreview && (
+                <div className="space-y-2 pt-1">
+                  {stagedFilePreviewUrls.map((sf, idx) =>
+                    sf.type.startsWith("image/") || /\.(?:jpe?g|png|webp|gif)$/i.test(sf.name) ? (
+                      <img
+                        key={`img_${sf.name}_${idx}`}
+                        src={sf.url}
+                        alt={sf.name}
+                        className="max-h-[560px] w-full rounded-lg border border-slate-300 bg-white object-contain"
+                      />
+                    ) : sf.type === "application/pdf" || /\.pdf$/i.test(sf.name) ? (
+                      <iframe
+                        key={`pdf_${sf.name}_${idx}`}
+                        src={sf.url}
+                        title={sf.name}
+                        className="h-[520px] w-full rounded-lg border border-slate-300 bg-white"
+                      />
+                    ) : null
+                  )}
+                </div>
+              )}
+            </div>
+          )}
             </>
           )}
         </div>

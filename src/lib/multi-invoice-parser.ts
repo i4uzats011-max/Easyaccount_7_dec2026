@@ -638,6 +638,14 @@ function quickExtractInvoiceNo(text: string): string {
     }
   }
 
+  // 0f. Explicit inline "Invoice No.: VALUE" anywhere BEFORE sanitizing lines that share a row with GSTIN/Phone/State!
+  const explicitInlineInvM = text.match(
+    /(?<!shipping\s+)(?<!e-?way\s+)(?<!original\s+)\b(?:Tax\s+)?Invo(?:ice|ke|lce)\s*(?:No\.?|Num\.?|Number|#)\s*[:\-]\s*([A-Z0-9][A-Z0-9/\-_.]{0,31})(?=\s|$|\r?\n|,|\|)/i
+  );
+  if (explicitInlineInvM && isPlausibleInvoiceNo(explicitInlineInvM[1]) && !/^(?:date|dated|dt|ack|irn|eway)$/i.test(explicitInlineInvM[1])) {
+    return explicitInlineInvM[1].trim();
+  }
+
   // Strip e-Way Bill No. / Ack No. / IRN / State Code / Type of Invoice lines before generic invoice-no regexes
   const sanitized = text.replace(
     /^.*(?:type\s*of\s*invoice|e-?\s*w\s*a\s*y\s*bill\s*no|ack\s*no|acknowledgement\s*no|irn\s*[:\-]|shipping\s*bill|state\s*name|phone|mob(?:ile)?|tel|gstin|cin|pan\s*no|cb\s*code|iec\/br|original\s+invoice\s+no).*$/gim,
