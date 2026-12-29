@@ -1305,6 +1305,8 @@ export function SalesInvoiceStudio({
   const [supplierBillNoCustomized, setSupplierBillNoCustomized] = useState(false);
   const [partyBillSyncedToVoucherNo, setPartyBillSyncedToVoucherNo] = useState(true);
   const lastAutoLearnedPartyRef = useRef("");
+  const preserveParsedBillNoRef = useRef(false);
+  const activeQueueEntryIdRef = useRef<string | null>(null);
   const [suggestedPartyBillNo, setSuggestedPartyBillNo] = useState<string | null>(null);
   const [showEffectivePopover, setShowEffectivePopover] = useState(false);
   const [postingDate, setPostingDate] = useState(() =>
@@ -2771,8 +2773,12 @@ export function SalesInvoiceStudio({
     // Reset manual invoice-number lock & sync default packing direction when company or voucher type changes
   useEffect(() => {
     queueMicrotask(() => {
-      setVoucherNoCustomized(false);
-      setPartyBillSyncedToVoucherNo(true);
+      if (preserveParsedBillNoRef.current) {
+        preserveParsedBillNoRef.current = false;
+      } else {
+        setVoucherNoCustomized(false);
+        setPartyBillSyncedToVoucherNo(true);
+      }
       lastAutoLearnedPartyRef.current = "";
       if (!alteringVoucher && !pendingContainerBundle) {
         setSyncShipWithReg(true);
@@ -5526,6 +5532,17 @@ export function SalesInvoiceStudio({
         );
       }
 
+      // Automatically remove the saved bill from the Batch Queue list
+      const savedQueueId = activeQueueEntryIdRef.current;
+      if (savedQueueId || importArchiveId) {
+        setMultiQueue((prev) =>
+          prev.filter(
+            (q) => q.invoice.id !== savedQueueId && (!importArchiveId || q.invoice.archiveId !== importArchiveId)
+          )
+        );
+        activeQueueEntryIdRef.current = null;
+      }
+
       if (isAlter) onCancelAlter?.();
       if (resetAfter) {
         const nextNo = computeNextSeriesVoucherNumber(
@@ -5604,20 +5621,26 @@ export function SalesInvoiceStudio({
           ? ` + Prepaid Asset ₹${Number(json.prepaidSchedule.prepaidTotal).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`
           : "";
         const vchLabel = isServiceJvPost ? "Service JV" : "Voucher";
-        onStatus(`Your data has been properly saved and secured. ${vchLabel} ${createdVoucher.voucher_number}${mappedSuffix}${autoPartyMsg}${autoItemsMsg}${prepaidMsg} • Next: ${nextNo}`);
+        const [py, pm, pd] = (postingDate || "").split("-");
+        const dmyPosted = py && pm && pd ? `${pd}-${pm}-${py}` : postingDate;
+        const savedLoc = `${currentEntity?.name || "Active Company"} • ${effectiveVoucherType} • Date: ${dmyPosted}`;
+        onStatus(`Your data has been properly saved and secured. ${vchLabel} ${createdVoucher.voucher_number} (${savedLoc})${mappedSuffix}${autoPartyMsg}${autoItemsMsg}${prepaidMsg} • Next: ${nextNo}`);
         dispatch(setRecentSavedIds({ voucherId: createdVoucher.id }));
         dispatch(
           notifySaveSuccess({
             kind: "VOUCHER",
             title: `Your data has been properly saved and secured (${createdVoucher.voucher_number}) ✓`,
-            subtitle: `${isServiceJvPost ? "Service Bill JV (No stock impact) • " : ""}${
+            subtitle: `Saved in: ${savedLoc} • ${isServiceJvPost ? "Service Bill JV (No stock impact) • " : ""}${
               attachedMeta.savedCount > 0 ? `Mapped ${attachedMeta.names.join(", ")} • ` : ""
-            }${autoPartyMsg ? `${autoPartyMsg.replace(" + ", "")} • ` : ""}${autoItemsMsg ? `${autoItemsMsg.replace(" + ", "")} • ` : ""}${prepaidMsg ? `${prepaidMsg.replace(" + ", "")} • ` : ""}Next ready: ${nextNo}`,
+            }${autoPartyMsg ? `${autoPartyMsg.replace(" + ", "")} • ` : ""}${autoItemsMsg ? `${autoItemsMsg.replace(" + ", "")} • ` : ""}${prepaidMsg ? `${prepaidMsg.replace(" + ", "")} • ` : ""}Check Daybook/Register with Date ${dmyPosted}`,
             nextStepLabel: "Ready for Next Entry",
           })
         );
       } else {
         const cv = createdVoucher as Record<string, unknown>;
+        const [py2, pm2, pd2] = (postingDate || "").split("-");
+        const dmyPosted2 = py2 && pm2 && pd2 ? `${pd2}-${pm2}-${py2}` : postingDate;
+        const savedLoc2 = `${currentEntity?.name || "Active Company"} • ${effectiveVoucherType} • Date: ${dmyPosted2}`;
         setSavedInvoice({
           id: createdVoucher.id,
           voucher_number: createdVoucher.voucher_number,
@@ -5639,17 +5662,17 @@ export function SalesInvoiceStudio({
             ? ` + PDF mapped (${attachedMeta.names.join(", ")}) ✓`
             : "";
         onStatus(
-          `Saved ${isServiceJvPost ? "Service JV " : ""}${createdVoucher.voucher_number} (₹${formatInr(computed.grandTotal)})${mappedSuffix}!`
+          `Your data has been properly saved and secured. ${isServiceJvPost ? "Service JV " : ""}${createdVoucher.voucher_number} (${savedLoc2} • ₹${formatInr(computed.grandTotal)})${mappedSuffix}`
         );
         dispatch(setRecentSavedIds({ voucherId: createdVoucher.id }));
         dispatch(
           notifySaveSuccess({
             kind: "VOUCHER",
-            title: `${createdVoucher.voucher_number} Saved Successfully ✓`,
-            subtitle: `${isServiceJvPost ? "Service Bill JV (No stock impact) • " : ""}${partyName || "Walk-in Party"} • Total: ${activeCurrency.symbol}${formatInr(computed.grandTotal)}${
+            title: `Your data has been properly saved and secured (${createdVoucher.voucher_number}) ✓`,
+            subtitle: `Saved in: ${savedLoc2} • ${partyName || "Walk-in Party"} • Total: ${activeCurrency.symbol}${formatInr(computed.grandTotal)}${
               attachedMeta.savedCount > 0 ? ` • PDF: ${attachedMeta.names.join(", ")}` : ""
             }`,
-            nextStepLabel: "Print PDF or Create E-Way Bill",
+            nextStepLabel: "Open Daybook/Register or Print PDF",
           })
         );
         setNextWindowCard({
@@ -6741,9 +6764,12 @@ export function SalesInvoiceStudio({
 
   function applyParsedInvoiceToStudio(inv: ParsedBatchInvoice, sourceFile?: File | null) {
     setImportArchiveId(inv.archiveId || null);
-    // Open uploaded bill directly as an editable visual invoice
+    activeQueueEntryIdRef.current = inv.id || null;
+    // Keep user's current entry mode (Detailed Voucher Entry by default); user can open Visual Invoice Preview manually
     setSavedInvoice(null);
-    setInvoiceUiMode("VISUAL");
+    if (inv.invoiceNo && (inv.voucherType === "PURCHASE" || inv.voucherType === "DEBIT_NOTE") && inv.voucherType !== voucherType) {
+      preserveParsedBillNoRef.current = true;
+    }
     if (inv.voucherType === "SALES") {
       if (voucherType !== "SALES") onSwitchVoucherType("SALES");
     } else if (inv.voucherType === "CREDIT_NOTE") {
@@ -9236,6 +9262,7 @@ export function SalesInvoiceStudio({
             setMultiQueue((prev) => prev.map((q) => (q.invoice.id === id ? { ...q, status: "DONE" } : q)))
           }
           onOpenInStudio={(entry) => {
+            activeQueueEntryIdRef.current = entry.invoice.id;
             applyParsedInvoiceToStudio(entry.invoice, entry.sourceFile);
             setMultiQueue((prev) =>
               prev.map((q) => (q.invoice.id === entry.invoice.id ? { ...q, status: "OPENED" } : q))

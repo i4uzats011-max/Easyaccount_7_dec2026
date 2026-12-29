@@ -1100,6 +1100,12 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
       desc.trim()
     );
 
+  const cleanItemDesc = (s: string) =>
+    s
+      .replace(/\(\s*(?:HSN|SAC)(?:\s*CODE)?\s*[:\-]?\s*$/i, "")
+      .replace(/\s*\(\s*$/, "")
+      .trim();
+
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i].replace(/\s*\|\s*/g, "   ").trim();
     if (isOcr) {
@@ -1126,10 +1132,10 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
     //   "1  Tin shed remove and reinstall  40410386  798.0000 sqf  118.00  100.00  sqf  79,800.00"
     //   "1  Chain Block  84312010  1.00 Pcs  10,500.00  Pcs  10,500.00"
     const mTallyPer = line.match(
-      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{4,8})\s+([\d,.]+)\s*(PCS|NOS|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE)['’"]?\.?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+))?\s+(PCS|NOS|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE)['’"]?\.?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\/-)?$/i
+      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{3,8})\)?\s+([\d,.]+)\s*(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|RUN|RUN_?FT|R_?FT|FOOT_RUN|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE)['’"]?\.?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+))?\s+(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|RUN|RUN_?FT|R_?FT|FOOT_RUN|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE)['’"]?\.?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\/-)?$/i
     );
     if (mTallyPer) {
-      const desc = mTallyPer[1].trim();
+      const desc = cleanItemDesc(mTallyPer[1]);
       if (!isHeaderOrTotalLine(desc)) {
         const qty = numFn(mTallyPer[3]) || 1;
         const rate1 = numFn(mTallyPer[5]);
@@ -1171,10 +1177,10 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
 
     // Pattern 1: myBillBook / Vyapar / Busy row (supports "1 ." spacing, inch quotes `"`, ₹ before rate/amount & trailing unit dot "Pcs."):
     const mMyBill = line.match(
-      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{4,8})\s+([\d,.]+)\s*(PCS|NOS|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|CBM|CFT|CUM|GMS|QTL|TON|MT|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN)\.?\s+(?:₹|Rs\.?\s*)?([\d,.]+)(?:\s+([\d,.]+)(?:\s*\(?(\d{1,2}(?:\.\d{1,2})?)%?\)?)?)?\s+(?:₹|Rs\.?\s*)?([\d,.]+)(?:\/-)?$/i
+      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{3,8})\)?\s+([\d,.]+)\s*(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|RUN|CBM|CFT|CUM|GMS|QTL|TON|MT|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN)\.?\s+(?:₹|Rs\.?\s*)?([\d,.]+)(?:\s+([\d,.]+)(?:\s*\(?(\d{1,2}(?:\.\d{1,2})?)%?\)?)?)?\s+(?:₹|Rs\.?\s*)?([\d,.]+)(?:\/-)?$/i
     );
     if (mMyBill) {
-      const desc = mMyBill[1].trim();
+      const desc = cleanItemDesc(mMyBill[1]);
       if (isHeaderOrTotalLine(desc)) continue;
       const qty = numFn(mMyBill[3]) || 1;
       const rate = numFn(mMyBill[5]);
@@ -1263,10 +1269,10 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
 
     // Pattern 1e: Indian GST "S.N. | Description | HSN | Qty | Rate | per(Unit) | Amount" ("1 MS Pipe 3x1.5 11 length   7306   201.4   69.5   kg   13,997.30")
     const mRatePerAmt = line.match(
-      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{4,8})\s+([\d,.]+)\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)\s+(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\/-)?$/i
+      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{3,8})\)?\s+([\d,.]+)\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)\s+(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|RUN|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\/-)?$/i
     );
     if (mRatePerAmt) {
-      const desc = mRatePerAmt[1].trim();
+      const desc = cleanItemDesc(mRatePerAmt[1]);
       if (!isHeaderOrTotalLine(desc)) {
         const qty = numFn(mRatePerAmt[3]) || 1;
         const rate = numFn(mRatePerAmt[4]);
@@ -1357,10 +1363,10 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
     // "1  Iron metal sheet installation with  73082022  14,000.0000 SQFT  42.14  35.71  SQFT  5,00,000.00"
     // "2  Watter Gutter  9988  66.0000 foot_run  590.00  500.00  foot_run  33,000.00"
     const mTally = line.match(
-      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{4,8})\s+(?:(\d{1,2}(?:\.\d{1,2})?)\s*%\s+)?([\d,.]+)\s*(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?\s+(?:[\d,.]+\s+)?([\d,.]+)\s+(?:PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?(?:\s+([\d.]+)\s*%)?\s+(?:₹|Rs\.?\s*)?([\d,.]+)(?:\/-)?$/i
+      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{3,8})\)?\s+(?:(\d{1,2}(?:\.\d{1,2})?)\s*%\s+)?([\d,.]+)\s*(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|RUN|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?\s+(?:[\d,.]+\s+)?([\d,.]+)\s+(?:PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|RUN|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?(?:\s+([\d.]+)\s*%)?\s+(?:₹|Rs\.?\s*)?([\d,.]+)(?:\/-)?$/i
     );
     if (mTally) {
-      let desc = mTally[1].trim();
+      let desc = cleanItemDesc(mTally[1]);
       if (isHeaderOrTotalLine(desc)) continue;
       // Absorb wrapped sub-description line directly below item row ("Size 19'x42'", "3 Ton 6mtr", "10 No", "26mm", "1.5mmx3 Core", "With Dhaga")
       const nextLn = (lines[i + 1] || "").trim();
@@ -2233,7 +2239,7 @@ export function parseInvoiceTextSegment(opts: {
   const vatAmount = round2(grabAmt(/\bVAT(?:\s*(?:\(\s*@?\s*\d+(?:\.\d+)?\s*%\s*\)|@?\s*\d+(?:\.\d+)?\s*%))?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|[₹£$])\s*[:\-()]*\s*)?([\d,]+\.\d{1,2})(?!\s*%)(?:\/-)?/i));
   const extraAddChargesSum = (() => {
     let total = 0;
-    const addRe = /^\s*(?:Add\s*[:\-]?\s*)?(?:Freight|Loading|Unloading|Packing(?:\s*(?:&|and)\s*Forwarding)?|P\s*&\s*F|Forwarding|Cartage|Handling|Labour|Coolie|Delivery\s*Charges?|Other\s*Charges?)(?:\s*Charges?)?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?\s*$/i;
+    const addRe = /^\s*(?:Add\s*[:\-]?\s*)?(?:Freight(?:\s+on\s+(?:Sales|Purchase))?|Loading|Unloading|Packing(?:\s*(?:&|and)\s*Forwarding)?|P\s*&\s*F|Forwarding|Cartage|Handling|Labour|Coolie|Delivery\s*Charges?|Other\s*Charges?)(?:\s*Charges?)?(?:\s+\d{1,2}(?:\.\d{1,2})?\s*%)?\s*[:\-()]*\s*(?:(?:Rs\.?|INR|₹)\s*[:\-()]*\s*)?([\d,]+(?:\.\d{1,2})?)(?:\/-)?\s*$/i;
     for (const ln of bodyLines) {
       const m = ln.match(addRe);
       if (m) total += numParse(m[1]);
@@ -2804,14 +2810,31 @@ export function mergeMultiPageImageInvoices(invoices: ParsedBatchInvoice[]): Par
 
     if (existingIdx !== undefined) {
       const target = out[existingIdx];
-      const isContinuationMerge = Boolean(
-        inv.isContinuationPage ||
-          target.isContinuationPage ||
-          (inv.items.length === 0 && inv.grandTotal > 0 && target.items.length > 0) ||
-          (target.items.length === 0 && target.grandTotal > 0 && inv.items.length > 0)
+      const sameSourceFile = Boolean(
+        target.sourceFileName &&
+          inv.sourceFileName &&
+          target.sourceFileName.toLowerCase() === inv.sourceFileName.toLowerCase()
       );
+      const bothImages =
+        /\.(?:jpe?g|png|webp|bmp|tiff?)$/i.test(target.sourceFileName || "") &&
+        /\.(?:jpe?g|png|webp|bmp|tiff?)$/i.test(inv.sourceFileName || "");
+      const isContinuationMerge =
+        (sameSourceFile || bothImages) &&
+        Boolean(
+          inv.isContinuationPage ||
+            target.isContinuationPage ||
+            (inv.items.length === 0 && inv.grandTotal > 0 && target.items.length > 0) ||
+            (target.items.length === 0 && target.grandTotal > 0 && inv.items.length > 0)
+        );
       if (isContinuationMerge) {
-        const mergedItems = [...target.items, ...inv.items];
+        const seenItemKeys = new Set<string>();
+        const mergedItems: ParsedInvoiceItem[] = [];
+        for (const it of [...target.items, ...inv.items]) {
+          const ik = `${(it.description || "").trim().toLowerCase()}|${it.qty}|${it.taxableAmount ?? round2(it.qty * it.rate)}`;
+          if (seenItemKeys.has(ik)) continue;
+          seenItemKeys.add(ik);
+          mergedItems.push(it);
+        }
         const mergedTaxable = Math.max(target.taxableAmount, inv.taxableAmount);
         const mergedCgst = Math.max(target.cgstAmount, inv.cgstAmount);
         const mergedSgst = Math.max(target.sgstAmount, inv.sgstAmount);
