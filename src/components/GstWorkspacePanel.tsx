@@ -2778,9 +2778,25 @@ export function GstWorkspacePanel({
               <h3 className="text-sm font-bold text-slate-900">E-Way Bill Workspace (gstinapi.in) — {resolvedRange.from} to {resolvedRange.to}</h3>
               <p className="text-slate-500">Outward &amp; Inward Supplies • All 4 Dispatch Combinations • Manage Active EWBs &amp; Rule 138 Consignment Queue.</p>
             </div>
-            <button type="button" onClick={() => { setNicUsername(currentEntity?.eway_username ?? ""); setShowNicModal(true); }} className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">
-              E-Way API Profile ({currentEntity?.eway_username ? `${currentEntity.eway_username} • ${testMode ? "Sandbox" : "Live"} ✓` : "Setup ID/Pass"})
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <a
+                href={`/api/gst/eway-period-json?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}&from=${encodeURIComponent(resolvedRange.from)}&to=${encodeURIComponent(resolvedRange.to)}&scope=ALL`}
+                className="rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1.5 font-semibold text-emerald-900"
+                title="Download period-wise NIC E-Way Bill JSON (v1.0.0621) for all Sales/Purchase/Import entries"
+              >
+                Period E-Way JSON (All)
+              </a>
+              <a
+                href={`/api/gst/eway-period-json?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}&from=${encodeURIComponent(resolvedRange.from)}&to=${encodeURIComponent(resolvedRange.to)}&scope=IMPORT`}
+                className="rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 px-2.5 py-1.5 font-semibold text-amber-950"
+                title="Download period-wise Import BOE E-Way Bill JSON (v1.0.0621) with ERP Item Name + BOE Description"
+              >
+                Import BOE E-Way JSON
+              </a>
+              <button type="button" onClick={() => { setNicUsername(currentEntity?.eway_username ?? ""); setShowNicModal(true); }} className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-semibold text-[#4c3cce]">
+                E-Way API Profile ({currentEntity?.eway_username ? `${currentEntity.eway_username} • ${testMode ? "Sandbox" : "Live"} ✓` : "Setup ID/Pass"})
+              </button>
+            </div>
           </div>
           <div className="flex flex-wrap gap-2 bg-slate-100 p-1 rounded-lg w-fit">
             {(

@@ -1883,6 +1883,27 @@ export function FinancialsAndRegistersPanel({
                     <Plus className="h-3.5 w-3.5" /> New {regTab === "credit_note" ? "Credit Note" : "Debit Note"}
                   </button>
                 )}
+                {tenantId && ["all", "purchase", "sales", "credit_note", "debit_note"].includes(regTab) && (
+                  <a
+                    href={`/api/gst/eway-period-json?tenantId=${encodeURIComponent(tenantId)}${
+                      selectedEntityId && selectedEntityId !== "ALL"
+                        ? `&entityId=${encodeURIComponent(selectedEntityId)}`
+                        : ""
+                    }&from=${encodeURIComponent(periodFrom || "")}&to=${encodeURIComponent(periodTo || "")}&scope=${encodeURIComponent(
+                      regSubFilter === "IMPORT_BOE"
+                        ? "IMPORT"
+                        : regTab === "purchase" || regTab === "debit_note"
+                          ? "PURCHASE"
+                          : regTab === "sales" || regTab === "credit_note"
+                            ? "SALES"
+                            : "ALL"
+                    )}`}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 px-3 py-1.5 font-bold text-amber-950"
+                    title="Download period-wise NIC E-Way Bill Bulk Upload JSON (v1.0.0621) with ERP Item Name + BOE Description"
+                  >
+                    <Download className="h-3.5 w-3.5" /> E-Way JSON
+                  </a>
+                )}
                 {tenantId && regTab !== "stock" && (
                   <a
                     href={`/api/accounting/xml-export?tenantId=${encodeURIComponent(tenantId)}${

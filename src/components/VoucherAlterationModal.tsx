@@ -1560,6 +1560,15 @@ export function VoucherAlterationModal({
             </span>
           )}
           <div className="flex items-center gap-2">
+            {v && ["SALES", "PURCHASE", "CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && (
+              <a
+                href={`/api/gst/eway-period-json?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(v.entity_id)}&voucherId=${encodeURIComponent(v.id)}`}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-400 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 font-semibold text-emerald-900"
+                title="Download NIC E-Way Bill Bulk Upload JSON (v1.0.0621) with ERP Item Name + BOE Description"
+              >
+                <Download className="h-3.5 w-3.5" /> E-Way JSON
+              </a>
+            )}
             {ewayBillNo && (
               <button
                 type="button"

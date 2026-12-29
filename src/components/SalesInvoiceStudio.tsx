@@ -76,6 +76,9 @@ import {
   type InvoiceTemplateSpec,
 } from "@/lib/invoice-pdf";
 import { downloadEwayBillPdf } from "@/lib/eway-pdf";
+import { buildNicBoeEwayBillJson, ICD_PORT_DIRECTORY, validateNicBoeEwayJson } from "@/lib/eway-boe-json";
+import { buildUniversalNicEwayBillJson } from "@/lib/eway-bill-catalog";
+import { downloadNicEwayJsonBlob, stripBoeDescPrefix } from "@/lib/eway-period-json";
 import { InvoiceLivePreview } from "./InvoiceLivePreview";
 import { MyBillBookInvoiceCanvas } from "./MyBillBookInvoiceCanvas";
 import { EwayBillPopupModal } from "./EwayBillPopupModal";
@@ -8213,6 +8216,207 @@ export function SalesInvoiceStudio({
     onStatus(`Downloaded Tally XML (${a.download}) — Ready to import into Tally Prime! ✓`);
   }
 
+  function handleDownloadEwayBillJson() {
+    const validRows = computed.rowDetails.filter((r) => Boolean(r.description?.trim()) && r.qtyNum > 0);
+    if (validRows.length === 0) {
+      onError("Add at least 1 item before downloading E-Way Bill JSON.");
+      return;
+    }
+    const isImpBoe = !isSales && (isImportExportContext || Boolean(boeNumber.trim()));
+    if (isImpBoe) {
+      const portCode = boePortCode.trim().toUpperCase();
+      const portMeta = ICD_PORT_DIRECTORY[portCode];
+      const effFromPin = normalizePincode(fromPincode || dispatchFromPincode) || (portMeta ? String(portMeta.pincode) : "");
+      const effToPin = normalizePincode(toPincode || consigneePincode || currentEntity?.pincode || extractPincodeFromText(currentEntity?.address || "") || "");
+      const lineTaxableSum = Number(validRows.reduce((s, r) => s + Number(r.taxableValueInr || 0), 0).toFixed(2));
+      const lineBcdSum = Number(validRows.reduce((s, r) => s + Number(r.boeBcdAmt || 0), 0).toFixed(2));
+      const lineSwsSum = Number(validRows.reduce((s, r) => s + Number(r.boeSwsAmt || 0), 0).toFixed(2));
+      const lineCaidcSum = Number(validRows.reduce((s, r) => s + Number(r.boeCaidcAmt || 0), 0).toFixed(2));
+      const lineIgstSum = Number(
+        validRows
+          .reduce(
+            (s, r) => s + (Number(r.boeIgstAmt || 0) > 0 ? Number(r.boeIgstAmt) : Number(((r.taxableValueInr * (r.gstPct || 0)) / 100).toFixed(2))),
+            0
+          )
+          .toFixed(2)
+      );
+      const docNo = sanitizeNicDocNo(boeNumber.trim() || supplierInvoiceNo.trim() || savedInvoice?.voucher_number || customVoucherNo.trim());
+      const itemPairs = validRows.map((r) => {
+        // NIC E-Way Rule: productName = ERP stock item name, productDesc = exact BOE / GST item description
+        const erpItemName = r.description.trim();
+        const boeItemDesc = stripBoeDescPrefix(r.extraDescription) || erpItemName;
+        return {
+          productName: erpItemName,
+          productDesc: boeItemDesc,
+          hsnCode: extractCleanHsCode(r.hsnCode),
+          quantity: r.qtyNum || 1,
+          qtyUnit: normalizeNicUqc(r.unit || "PCS"),
+          taxableAmount: Number((r.taxableValueInr || 0).toFixed(2)),
+          igstRate: Number(r.gstPct || 0),
+        };
+      });
+      const payload = buildNicBoeEwayBillJson({
+        draft: {
+          sourceFormat: "PDF_CONTAINER_BUNDLE",
+          entryMode: "IMPORT_PURCHASE",
+          voucherType: "PURCHASE",
+          invoiceNo: supplierInvoiceNo.trim() || docNo,
+          invoiceDate: supplierInvoiceDate || postingDate,
+          boeOrShippingBillNo: boeNumber.trim() || docNo,
+          boeOrShippingBillDate: postingDate,
+          postingDate,
+          portCode,
+          portPlace: portMeta?.place || "",
+          portHeaderAddress: portMeta?.addr1 || "",
+          fromPincode: effFromPin,
+          toPincode: effToPin,
+          distanceKm: Number(ewbDistanceKm) > 0 ? Math.round(Number(ewbDistanceKm)) : 0,
+          partyName: (dispatchFromName || partyName || "OVERSEAS SUPPLIER").trim(),
+          partyGstinOrLut: "",
+          consigneeName: (consigneeName || currentEntity?.name || "").trim(),
+          consigneeGstin: (consigneeGstin || currentEntity?.gstin || "").trim().toUpperCase(),
+          consigneeAddress: (consigneeAddress || currentEntity?.address || "").trim(),
+          currencyCode: activeCurrency.code,
+          exchangeRate: computed.fxRate,
+          cbicRate: Number(boeCbicRate) || computed.fxRate,
+          totalForex: computed.itemsSubtotal,
+          totalBasicInr: Number((computed.itemsSubtotal * computed.fxRate).toFixed(2)),
+          totalAssessableInr: lineTaxableSum,
+          freightInr: computed.freightInsInr,
+          insuranceInr: 0,
+          bcdInr: lineBcdSum,
+          swsInr: lineSwsSum,
+          caidcOrOtherDutyInr: lineCaidcSum,
+          fineInr: computed.fineAmt,
+          totalCustomDutyInr: Number((lineBcdSum + lineSwsSum + lineCaidcSum).toFixed(2)),
+          totalIgstInr: computed.boeIgstItcAmt > 0 ? computed.boeIgstItcAmt : lineIgstSum,
+          igstBreakdownByRate: [],
+          warnings: [],
+          challanNo: boeChallanNo.trim(),
+          rawBoeDescriptions: itemPairs.map((x) => x.productDesc),
+          lines: validRows.map((r, idx) => ({
+            itemName: itemPairs[idx].productName,
+            hsnCode: itemPairs[idx].hsnCode,
+            qty: itemPairs[idx].quantity,
+            unit: itemPairs[idx].qtyUnit,
+            altQty: r.altQtyNum || 0,
+            altUnit: r.altUnit || "",
+            rateUnitCode: r.rateUnitCode || r.unit || "PCS",
+            rateForex: r.rateNum,
+            rateInr: Number((r.rateNum * computed.fxRate).toFixed(4)),
+            amountForex: r.txValue,
+            basicAmountInr: Number((r.txValue * computed.fxRate).toFixed(2)),
+            assessableValueInr: itemPairs[idx].taxableAmount,
+            customDutyPct: 0,
+            bcdAmountInr: 0,
+            swsAmountInr: 0,
+            caidcAmountInr: 0,
+            hasExplicitBoeDuties: true,
+            gstRate: itemPairs[idx].igstRate,
+            gstAmountInr: Number(((itemPairs[idx].taxableAmount * itemPairs[idx].igstRate) / 100).toFixed(2)),
+            godownName: r.godowns?.[0]?.godown || "Main Location",
+          })),
+        },
+        itemNamesAndDescs: itemPairs,
+        userGstinOverride: (consigneeGstin || currentEntity?.gstin || "").trim().toUpperCase(),
+        entityNameOverride: (consigneeName || currentEntity?.name || "").trim(),
+        entityAddressOverride: (consigneeAddress || currentEntity?.address || "").trim(),
+        entityPincodeOverride: effToPin,
+        fromTrdNameOverride: (dispatchFromName || partyName || "OVERSEAS SUPPLIER").trim(),
+        fromAddr1Override: (dispatchFromAddress || portMeta?.addr1 || "").trim(),
+        fromPlaceOverride: (pinDistanceMeta?.fromPlace || portMeta?.place || dispatchFromState || "").trim(),
+        fromPincodeOverride: effFromPin,
+        transMode: Number(ewbTransMode) || 1,
+        transporterId: ewbTransporterId.trim().toUpperCase(),
+        transporterName: ewbTransporterName.trim(),
+        transDocNo: lrNo.trim(),
+        vehicleNo: sanitizeNicVehicleNo(ewbVehicleNo),
+        vehicleType: ewbVehicleType,
+        transDistanceKm: Number(ewbDistanceKm) > 0 ? Math.round(Number(ewbDistanceKm)) : 0,
+      });
+      const validation = validateNicBoeEwayJson(payload);
+      const slug = (docNo || "boe").replace(/[^A-Za-z0-9_-]/g, "_");
+      const filename = `EWAY_BOE_${slug}.json`;
+      downloadNicEwayJsonBlob(payload, filename);
+      if (validation.ok) {
+        onStatus(`Downloaded NIC E-Way Bill JSON (${filename}) — ALL ${validation.checks.length}/${validation.checks.length} checks PASSED ✓`);
+      } else {
+        const fails = validation.checks.filter((c) => !c.ok).map((c) => c.label).join(", ");
+        onStatus(`Downloaded ${filename} — Fill before NIC portal upload: ${fails}. Click 'E-Way Bill (Part-A/B)' to complete.`);
+      }
+      return;
+    }
+
+    const effFromPin = normalizePincode(fromPincode || dispatchFromPincode || (isSales ? currentEntity?.pincode : partyPincode) || "");
+    const effToPin = normalizePincode(toPincode || consigneePincode || (isSales ? partyPincode : currentEntity?.pincode) || "");
+    const fromStateNum =
+      Number(((isSales ? currentEntity?.gstin : partyGstin) || "").slice(0, 2)) ||
+      indianPincodeToState(effFromPin)?.stateCode ||
+      0;
+    const toStateNum =
+      Number(((isSales ? consigneeGstin || partyGstin : currentEntity?.gstin) || "").slice(0, 2)) ||
+      indianPincodeToState(effToPin)?.stateCode ||
+      0;
+    const docNo = sanitizeNicDocNo(
+      isSales
+        ? savedInvoice?.voucher_number || customVoucherNo.trim()
+        : supplierInvoiceNo.trim() || savedInvoice?.voucher_number || customVoucherNo.trim()
+    );
+    const ewbSubHint = `${alteringVoucher?.voucher_type || ""} ${activeSeries?.name || ""} ${activeSeries?.docType || ""}`;
+    const docType = computed.isBillOfSupply
+      ? "BIL"
+      : /credit[_\s]*note/i.test(ewbSubHint)
+        ? "CNT"
+        : /challan/i.test(ewbSubHint)
+          ? "CHL"
+          : "INV";
+    const payload = buildUniversalNicEwayBillJson({
+      userGstin: ((isSales ? currentEntity?.gstin : consigneeGstin || currentEntity?.gstin) || "URP").trim().toUpperCase(),
+      supplyType: isSales ? "O" : "I",
+      subSupplyType: isSales && isImportExportContext ? 3 : 1,
+      docType,
+      docNo: docNo || "DOC-1",
+      docDateIso: isSales ? postingDate : supplierInvoiceDate || postingDate,
+      transType: showShipTo && consigneeAddress ? 2 : 1,
+      fromGstin: (isSales ? dispatchFromGstin || currentEntity?.gstin : dispatchFromGstin || partyGstin) || "URP",
+      fromName: (dispatchFromName || (isSales ? currentEntity?.name : partyName) || "Supplier").trim(),
+      fromAddr1: (dispatchFromAddress || (isSales ? currentEntity?.address : buyerAddress) || "Registered Office").trim(),
+      fromPlace: (pinDistanceMeta?.fromPlace || dispatchFromState || (isSales ? currentEntity?.branch_name : buyerState) || "").trim(),
+      fromPincode: Number(effFromPin || 0),
+      fromStateCode: fromStateNum,
+      toGstin: (isSales ? consigneeGstin || partyGstin : consigneeGstin || currentEntity?.gstin) || "URP",
+      toName: (consigneeName || (isSales ? partyName : currentEntity?.name) || "Recipient").trim(),
+      toAddr1: (consigneeAddress || (isSales ? buyerAddress : currentEntity?.address) || "Address").trim(),
+      toPlace: (pinDistanceMeta?.toPlace || consigneeState || (isSales ? placeOfSupplyLabel : currentEntity?.branch_name) || "").trim(),
+      toPincode: Number(effToPin || 0),
+      toStateCode: toStateNum,
+      transMode: Number(ewbTransMode) || 1,
+      transDistanceKm: Number(ewbDistanceKm) > 0 ? Math.round(Number(ewbDistanceKm)) : 0,
+      transporterId: ewbTransporterId.trim().toUpperCase(),
+      transporterName: ewbTransporterName.trim(),
+      transDocNo: lrNo.trim(),
+      vehicleNo: sanitizeNicVehicleNo(ewbVehicleNo),
+      vehicleType: ewbVehicleType,
+      otherValue: computed.roundVal,
+      items: validRows.map((r) => ({
+        name: r.description.trim(),
+        desc: stripBoeDescPrefix(r.extraDescription) || r.description.trim(),
+        hsnCode: extractCleanHsCode(r.hsnCode),
+        qty: r.qtyNum || 1,
+        unit: normalizeNicUqc(r.unit || "PCS"),
+        taxableAmount: Number((r.taxableValueInr || 0).toFixed(2)),
+        cgstRate: isInterState ? 0 : (r.gstPct || 0) / 2,
+        sgstRate: isInterState ? 0 : (r.gstPct || 0) / 2,
+        igstRate: isInterState ? r.gstPct || 0 : 0,
+        cessRate: r.cessPct || 0,
+      })),
+    });
+    const slug = (docNo || "eway").replace(/[^A-Za-z0-9_-]/g, "_");
+    const filename = `EWAY_${slug}.json`;
+    downloadNicEwayJsonBlob(payload, filename);
+    onStatus(`Downloaded NIC E-Way Bill JSON (${filename}) — v1.0.0621 ✓`);
+  }
+
   function handleDirectJsonDownload() {
     if (importArchiveId && tenantId) {
       const url = `/api/accounting/import-archives?tenantId=${encodeURIComponent(tenantId)}&id=${encodeURIComponent(importArchiveId)}&download=1`;
@@ -14703,11 +14907,19 @@ export function SalesInvoiceStudio({
                 </button>
                 <button
                   type="button"
+                  onClick={handleDownloadEwayBillJson}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500 bg-amber-50 px-3.5 py-1.5 text-xs font-bold text-amber-950 hover:bg-amber-100"
+                  title="Download NIC E-Way Bill Bulk Upload JSON (v1.0.0621) — ERP Item Name + BOE Description"
+                >
+                  <FileDown className="h-3.5 w-3.5" /> E-Way JSON
+                </button>
+                <button
+                  type="button"
                   onClick={handleDirectJsonDownload}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
                   title="Download Reference-Only JSON + Vector Archive"
                 >
-                  <FileDown className="h-3.5 w-3.5" /> Download JSON
+                  Ref JSON
                 </button>
                 {isGstActive && (
                   <button
@@ -14750,11 +14962,11 @@ export function SalesInvoiceStudio({
               </button>
               <button
                 type="button"
-                onClick={handleDirectJsonDownload}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap"
-                title="Download Reference-Only JSON + Vector Archive"
+                onClick={handleDownloadEwayBillJson}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-500 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-950 hover:bg-amber-100 whitespace-nowrap"
+                title="Download NIC E-Way Bill Bulk Upload JSON (v1.0.0621) — ERP Item Name + BOE Description"
               >
-                <FileDown className="h-3.5 w-3.5" /> JSON
+                <FileDown className="h-3.5 w-3.5" /> E-Way JSON
               </button>
               <button
                 type="button"
@@ -15665,11 +15877,19 @@ export function SalesInvoiceStudio({
                 </button>
                 <button
                   type="button"
+                  onClick={handleDownloadEwayBillJson}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500 bg-amber-50 px-3.5 py-1.5 text-xs font-bold text-amber-950 hover:bg-amber-100"
+                  title="Download NIC E-Way Bill Bulk Upload JSON (v1.0.0621) — ERP Item Name + BOE Description"
+                >
+                  <FileDown className="h-3.5 w-3.5" /> E-Way JSON
+                </button>
+                <button
+                  type="button"
                   onClick={handleDirectJsonDownload}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
                   title="Download Reference-Only JSON + Vector Archive"
                 >
-                  <FileDown className="h-3.5 w-3.5" /> Download JSON
+                  Ref JSON
                 </button>
                 <button
                   type="button"
@@ -21224,12 +21444,19 @@ export function SalesInvoiceStudio({
         irnNo={savedInvoice?.irn_no || (alteringVoucher as { irn_no?: string } | null)?.irn_no || ""}
         irnAckNo={savedInvoice?.irn_ack_no || (alteringVoucher as { irn_ack_no?: string } | null)?.irn_ack_no || ""}
         irnAckDate={savedInvoice?.irn_ack_date || (alteringVoucher as { irn_ack_date?: string } | null)?.irn_ack_date || ""}
+        isImportBoe={!isSales && (isImportExportContext || Boolean(boeNumber.trim()))}
+        boeDocNo={boeNumber.trim() || supplierInvoiceNo.trim()}
+        boeDate={postingDate}
+        boePortCode={boePortCode.trim().toUpperCase()}
+        boeFineInr={computed.fineAmt}
+        boeTotalIgstInr={computed.boeIgstItcAmt}
         items={computed.rowDetails.map((r) => ({
           name: r.description || "Supply",
-          hsnCode: r.hsnCode || "",
+          desc: stripBoeDescPrefix(r.extraDescription) || r.description || "Supply",
+          hsnCode: extractCleanHsCode(r.hsnCode),
           qty: r.qtyNum || 1,
-          unit: r.unit || "PCS",
-          taxableAmount: r.taxableValue,
+          unit: normalizeNicUqc(r.unit || "PCS"),
+          taxableAmount: r.taxableValueInr,
           cgstRate: isInterState ? 0 : r.gstPct / 2,
           sgstRate: isInterState ? 0 : r.gstPct / 2,
           igstRate: isInterState ? r.gstPct : 0,

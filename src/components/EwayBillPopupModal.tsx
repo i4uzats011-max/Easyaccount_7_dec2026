@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 import { evaluateVehicleCapacityAndInsurance } from "@/lib/domain-knowledge-model";
 import { buildUniversalNicEwayBillJson } from "@/lib/eway-bill-catalog";
+import { buildNicBoeEwayBillJson, ICD_PORT_DIRECTORY } from "@/lib/eway-boe-json";
+import { downloadNicEwayJsonBlob } from "@/lib/eway-period-json";
 import {
   hasRequiredEwayCreds,
   isValidNicTransporterId,
@@ -114,6 +116,13 @@ export interface EwayBillPopupModalProps {
   onDownloadNicPdf: () => void;
   onDownloadDetailedPdf: () => void;
   onClose: () => void;
+  // Import BOE E-Way JSON Overrides
+  isImportBoe?: boolean;
+  boeDocNo?: string;
+  boeDate?: string;
+  boePortCode?: string;
+  boeFineInr?: number;
+  boeTotalIgstInr?: number;
   // Saved API Credentials (auto-reused across future E-Way Bills & E-Invoices)
   savedEwayUsername?: string;
   hasSavedEwayPassword?: boolean;
@@ -285,8 +294,105 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
     }
   }
 
-  function handleCopyNicJson() {
-    const payload = buildUniversalNicEwayBillJson({
+  function buildCurrentNicPayload() {
+    if (props.isImportBoe) {
+      const portCode = (props.boePortCode || "").trim().toUpperCase();
+      const portMeta = ICD_PORT_DIRECTORY[portCode];
+      const lineItems =
+        props.items && props.items.length > 0
+          ? props.items
+          : [{ name: "IMPORTED GOODS", desc: "IMPORTED GOODS", hsnCode: "", qty: 1, unit: "PCS", taxableAmount: props.taxableTotal, igstRate: 18 }];
+      const lineTaxableSum = Number(lineItems.reduce((s, it) => s + Number(it.taxableAmount || 0), 0).toFixed(2));
+      const lineIgstSum = Number(
+        lineItems.reduce((s, it) => s + Number(((it.taxableAmount * Number(it.igstRate || 0)) / 100).toFixed(2)), 0).toFixed(2)
+      );
+      return buildNicBoeEwayBillJson({
+        draft: {
+          sourceFormat: "PDF_CONTAINER_BUNDLE",
+          entryMode: "IMPORT_PURCHASE",
+          voucherType: "PURCHASE",
+          invoiceNo: props.invoiceNumber,
+          invoiceDate: props.invoiceDate,
+          boeOrShippingBillNo: props.boeDocNo || props.invoiceNumber,
+          boeOrShippingBillDate: props.boeDate || props.invoiceDate,
+          postingDate: props.invoiceDate,
+          portCode,
+          portPlace: portMeta?.place || "",
+          portHeaderAddress: portMeta?.addr1 || "",
+          fromPincode: normalizePincode(props.fromPincode) || (portMeta ? String(portMeta.pincode) : ""),
+          toPincode: normalizePincode(props.toPincode),
+          distanceKm: Math.max(0, Math.round(distNum)),
+          partyName: props.dispatchFromName.trim() || "OVERSEAS SUPPLIER",
+          partyGstinOrLut: "",
+          consigneeName: props.shipToName.trim(),
+          consigneeGstin: props.shipToGstin.trim().toUpperCase(),
+          consigneeAddress: props.shipToAddress.trim(),
+          currencyCode: "INR",
+          exchangeRate: 1,
+          cbicRate: 1,
+          totalForex: lineTaxableSum,
+          totalBasicInr: lineTaxableSum,
+          totalAssessableInr: lineTaxableSum,
+          freightInr: 0,
+          insuranceInr: 0,
+          bcdInr: 0,
+          swsInr: 0,
+          caidcOrOtherDutyInr: 0,
+          fineInr: Number(props.boeFineInr || 0),
+          totalCustomDutyInr: 0,
+          totalIgstInr: Number(props.boeTotalIgstInr || 0) > 0 ? Number(props.boeTotalIgstInr) : lineIgstSum,
+          igstBreakdownByRate: [],
+          warnings: [],
+          rawBoeDescriptions: lineItems.map((it) => it.desc || it.name),
+          lines: lineItems.map((it) => ({
+            itemName: it.name,
+            hsnCode: it.hsnCode,
+            qty: it.qty || 1,
+            unit: it.unit || "PCS",
+            altQty: 0,
+            altUnit: "",
+            rateUnitCode: it.unit || "PCS",
+            rateForex: 0,
+            rateInr: it.qty > 0 ? Number((it.taxableAmount / it.qty).toFixed(4)) : it.taxableAmount,
+            amountForex: 0,
+            basicAmountInr: it.taxableAmount,
+            assessableValueInr: it.taxableAmount,
+            customDutyPct: 0,
+            bcdAmountInr: 0,
+            swsAmountInr: 0,
+            hasExplicitBoeDuties: true,
+            gstRate: Number(it.igstRate || 0),
+            gstAmountInr: Number(((it.taxableAmount * Number(it.igstRate || 0)) / 100).toFixed(2)),
+            godownName: "Main Location",
+          })),
+        },
+        itemNamesAndDescs: lineItems.map((it) => ({
+          productName: it.name,
+          productDesc: it.desc || it.name,
+          hsnCode: it.hsnCode,
+          quantity: it.qty || 1,
+          qtyUnit: it.unit || "PCS",
+          taxableAmount: it.taxableAmount,
+          igstRate: Number(it.igstRate || 0),
+        })),
+        userGstinOverride: props.shipToGstin.trim().toUpperCase(),
+        entityNameOverride: props.shipToName.trim(),
+        entityAddressOverride: props.shipToAddress.trim(),
+        entityPincodeOverride: normalizePincode(props.toPincode),
+        fromTrdNameOverride: props.dispatchFromName.trim() || "OVERSEAS SUPPLIER",
+        fromAddr1Override: props.dispatchFromAddress.trim() || portMeta?.addr1 || "",
+        fromPlaceOverride: props.pinDistanceMeta?.fromPlace || portMeta?.place || props.dispatchFromState.trim(),
+        fromPincodeOverride: normalizePincode(props.fromPincode) || (portMeta ? String(portMeta.pincode) : ""),
+        transMode: Number(props.transMode) || 1,
+        transporterId: transIdTrim,
+        transporterName: props.transporterName.trim(),
+        transDocNo: props.lrNo.trim(),
+        vehicleNo: cleanVeh,
+        vehicleType: props.vehicleType,
+        transDistanceKm: Math.max(0, Math.round(distNum)),
+      });
+    }
+    return buildUniversalNicEwayBillJson({
       userGstin: (props.isSales ? props.dispatchFromGstin : props.shipToGstin).trim().toUpperCase() || "URP",
       supplyType: props.isSales ? "O" : "I",
       subSupplyType: 1,
@@ -318,6 +424,10 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
           ? props.items
           : [{ name: "Invoice Supply", hsnCode: "", qty: 1, unit: "PCS", taxableAmount: props.taxableTotal }],
     });
+  }
+
+  function handleCopyNicJson() {
+    const payload = buildCurrentNicPayload();
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(JSON.stringify(payload, null, 2)).then(
         () => {
@@ -327,6 +437,12 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
         () => {}
       );
     }
+  }
+
+  function handleDownloadNicJson() {
+    const payload = buildCurrentNicPayload();
+    const docSlug = (props.isImportBoe ? props.boeDocNo || props.invoiceNumber : props.invoiceNumber || "eway").replace(/[^A-Za-z0-9_-]/g, "_");
+    downloadNicEwayJsonBlob(payload, `EWAY_${props.isImportBoe ? "BOE_" : ""}${docSlug}.json`);
   }
 
   return (
@@ -869,6 +985,14 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
         {/* Footer Actions */}
         <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadNicJson}
+              className="inline-flex items-center gap-1 rounded-lg border border-emerald-400 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100"
+              title="Download official NIC E-Way Bill Bulk Upload JSON (v1.0.0621)"
+            >
+              <FileDown className="h-3.5 w-3.5" /> E-Way JSON
+            </button>
             <button
               type="button"
               onClick={handleCopyNicJson}
