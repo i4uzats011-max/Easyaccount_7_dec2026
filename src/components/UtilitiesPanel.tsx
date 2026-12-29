@@ -2936,6 +2936,7 @@ export function UtilitiesPanel({
                           onChange={(e) => setTransMode(Number(e.target.value))}
                           className="flex-1 rounded-lg border border-slate-300 px-2.5 py-2 font-semibold"
                         >
+                          <option value={0}>♦ Not Applicable (Part-A Only — Trans ID)</option>
                           <option value={1}>1 - Road</option>
                           <option value={2}>2 - Rail</option>
                           <option value={3}>3 - Air</option>

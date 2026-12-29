@@ -75,8 +75,8 @@ export interface EwayBillPopupModalProps {
   pinDistanceMeta: { fromPlace: string; toPlace: string; validityDays: number; source: string } | null;
   onRecalculateDistance: () => void;
   // Part-B: Transport & Vehicle
-  transMode: "1" | "2" | "3" | "4";
-  onChangeTransMode: (v: "1" | "2" | "3" | "4") => void;
+  transMode: "" | "1" | "2" | "3" | "4";
+  onChangeTransMode: (v: "" | "1" | "2" | "3" | "4") => void;
   transporterId: string;
   onChangeTransporterId: (v: string) => void;
   transporterName: string;
@@ -235,8 +235,10 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   const driverMobValid = !cleanDriverMob || /^[6-9]\d{9}$/.test(cleanDriverMob);
   const transIdTrim = props.transporterId.trim().toUpperCase();
   const transIdValid = !transIdTrim || isValidNicTransporterId(transIdTrim);
+  const isPartAOnlySelected = partAOnlyMode || props.transMode === "";
   const effectivePartAOnly = Boolean(
-    partAOnlyMode || (transIdTrim && transIdValid && !cleanVeh && (props.transMode === "1" || !props.lrNo.trim()))
+    isPartAOnlySelected ||
+      (transIdTrim && transIdValid && !cleanVeh && (props.transMode === "1" || !props.lrNo.trim()))
   );
   const vehFormatValid = effectivePartAOnly || !cleanVeh || isValidNicVehicleNo(cleanVeh);
   const vehInfo = !effectivePartAOnly && cleanVeh
@@ -852,9 +854,12 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
               <div className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5 text-[10.5px] font-bold">
                 <button
                   type="button"
-                  onClick={() => setPartAOnlyMode(false)}
+                  onClick={() => {
+                    setPartAOnlyMode(false);
+                    if (props.transMode === "") props.onChangeTransMode("1");
+                  }}
                   className={`rounded-md px-2.5 py-1 transition ${
-                    !partAOnlyMode
+                    !partAOnlyMode && props.transMode !== ""
                       ? "bg-white text-slate-900 shadow-sm"
                       : "text-slate-600 hover:text-slate-900"
                   }`}
@@ -863,9 +868,12 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPartAOnlyMode(true)}
+                  onClick={() => {
+                    setPartAOnlyMode(true);
+                    props.onChangeTransMode("");
+                  }}
                   className={`rounded-md px-2.5 py-1 transition ${
-                    partAOnlyMode
+                    partAOnlyMode || props.transMode === ""
                       ? "bg-emerald-600 text-white shadow-sm"
                       : "text-slate-600 hover:text-slate-900"
                   }`}
@@ -883,15 +891,23 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
-                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                  Transport Mode {effectivePartAOnly ? "(Omitted for Part-A)" : ""}
+                <label className={`block text-[10px] font-bold mb-0.5 ${isPartAOnlySelected ? "text-emerald-800" : "text-slate-500"}`}>
+                  Transport Mode {isPartAOnlySelected ? "(Not Applicable ✓)" : ""}
                 </label>
                 <select
-                  value={props.transMode}
-                  disabled={partAOnlyMode}
-                  onChange={(e) => props.onChangeTransMode(e.target.value as "1" | "2" | "3" | "4")}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold disabled:bg-slate-100 disabled:text-slate-400"
+                  value={isPartAOnlySelected ? "" : props.transMode}
+                  onChange={(e) => {
+                    const next = e.target.value as "" | "1" | "2" | "3" | "4";
+                    props.onChangeTransMode(next);
+                    setPartAOnlyMode(next === "");
+                  }}
+                  className={`w-full rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                    isPartAOnlySelected
+                      ? "border-emerald-400 bg-emerald-50 text-emerald-950"
+                      : "border-slate-300 bg-white"
+                  }`}
                 >
+                  <option value="">♦ Not Applicable (Part-A Only — Trans ID)</option>
                   <option value="1">1 — Road</option>
                   <option value="2">2 — Rail</option>
                   <option value="3">3 — Air</option>
@@ -946,7 +962,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
                 <label className={`block text-[10px] font-bold mb-0.5 ${effectivePartAOnly ? "text-emerald-700" : "text-slate-500"}`}>
-                  {partAOnlyMode
+                  {isPartAOnlySelected
                     ? "Vehicle No. (Disabled — Part-A Only)"
                     : transIdTrim && transIdValid
                       ? "Vehicle No. (Optional — Transporter ID entered ✓)"
@@ -954,9 +970,9 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                 </label>
                 <input
                   value={props.vehicleNo}
-                  disabled={partAOnlyMode}
+                  disabled={isPartAOnlySelected}
                   onChange={(e) => props.onChangeVehicleNo(e.target.value.toUpperCase())}
-                  placeholder={partAOnlyMode ? "Omitted — Transporter adds Part-B" : transIdTrim && transIdValid ? "Optional — leave blank for Part-A only" : "e.g. DL01AB1234 (optional w/ Trans ID)"}
+                  placeholder={isPartAOnlySelected ? "Omitted — Transporter adds Part-B" : transIdTrim && transIdValid ? "Optional — leave blank for Part-A only" : "e.g. DL01AB1234 (optional w/ Trans ID)"}
                   className={`w-full rounded-lg border px-2.5 py-1.5 font-mono text-xs font-bold uppercase disabled:bg-slate-100 disabled:text-slate-400 ${
                     vehFormatValid ? "border-slate-300 bg-white" : "border-rose-400 bg-rose-50"
                   }`}
@@ -973,7 +989,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                 </label>
                 <select
                   value={props.vehicleType}
-                  disabled={partAOnlyMode}
+                  disabled={isPartAOnlySelected}
                   onChange={(e) => props.onChangeVehicleType(e.target.value as "R" | "O")}
                   className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:bg-slate-100 disabled:text-slate-400"
                 >
@@ -987,9 +1003,9 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                 </label>
                 <input
                   value={props.lrNo}
-                  disabled={partAOnlyMode}
+                  disabled={isPartAOnlySelected}
                   onChange={(e) => props.onChangeLrNo(e.target.value)}
-                  placeholder={partAOnlyMode ? "Omitted for Part-A Only" : "LR / Bilty / Airway No."}
+                  placeholder={isPartAOnlySelected ? "Omitted for Part-A Only" : "LR / Bilty / Airway No."}
                   className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs disabled:bg-slate-100 disabled:text-slate-400"
                 />
               </div>
@@ -1167,7 +1183,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
             )}
             <button
               type="button"
-              disabled={props.busy || !vehFormatValid || !transIdValid || (partAOnlyMode && !useSandboxMode && !transIdTrim)}
+              disabled={props.busy || !vehFormatValid || !transIdValid || (isPartAOnlySelected && !useSandboxMode && !transIdTrim)}
               onClick={() => {
                 if (!hasRequiredCreds && !useSandboxMode) {
                   setPendingAction("EWAY");

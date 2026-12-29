@@ -2355,7 +2355,7 @@ export function SalesInvoiceStudio({
   const [fromPincode, setFromPincode] = useState("");
   const [toPincode, setToPincode] = useState("");
   const [ewbDistanceKm, setEwbDistanceKm] = useState("");
-  const [ewbTransMode, setEwbTransMode] = useState<"1" | "2" | "3" | "4">("1");
+  const [ewbTransMode, setEwbTransMode] = useState<"" | "1" | "2" | "3" | "4">("1");
   const [distanceBusy, setDistanceBusy] = useState(false);
   const [pinDistanceMeta, setPinDistanceMeta] = useState<{
     fromPlace: string;
@@ -8669,7 +8669,9 @@ export function SalesInvoiceStudio({
       const cleanTransIdSubmit = ewbTransporterId.trim().toUpperCase();
       const rawVehSubmit = sanitizeNicVehicleNo(ewbVehicleNo);
       const isPartAOnlySubmit = Boolean(
-        opts?.partAOnly || (cleanTransIdSubmit && !rawVehSubmit && (!lrNo.trim() || ewbTransMode === "1"))
+        opts?.partAOnly ||
+          ewbTransMode === "" ||
+          (cleanTransIdSubmit && !rawVehSubmit && (!lrNo.trim() || ewbTransMode === "1"))
       );
       if (!isTest && opts?.partAOnly && (!cleanTransIdSubmit || !isValidNicTransporterId(cleanTransIdSubmit))) {
         throw new Error("Enter a valid 15-char Transporter ID / GSTIN to generate an E-Way Bill without Vehicle No. (Part-A Only).");
@@ -8810,15 +8812,25 @@ export function SalesInvoiceStudio({
       }
       const rawEwbNo =
         json.ewayBillNo ??
+        json.ewaybill_no ??
+        json.eway_bill_no ??
+        json.gspResponse?.ewaybill_no ??
+        json.gspResponse?.eway_bill_no ??
+        json.gspResponse?.data?.ewaybill_no ??
         json.gspResponse?.data?.ewayBillNo ??
         json.gspResponse?.ewayBillNo ??
+        json.result?.ewaybill_no ??
         json.result?.ewayBillNo ??
         json.ewbNo ??
+        json.gspResponse?.ewb_no ??
         "";
       const ewbNo = String(rawEwbNo).trim();
       if (!ewbNo) {
+        const respHint = json.gspResponse && typeof json.gspResponse === "object"
+          ? ` (${String(json.gspResponse.message || json.gspResponse.error || Object.keys(json.gspResponse).slice(0, 6).join(", "))})`
+          : "";
         throw new Error(
-          "GSP portal responded without an E-Way Bill number. Verify GSP credentials / Part-A details and retry — no fake EWB number was saved."
+          `GSP portal responded without an E-Way Bill number${respHint}. Verify GSP credentials / Part-A details and retry — no fake EWB number was saved.`
         );
       }
       setEwbResult(
@@ -8937,28 +8949,40 @@ export function SalesInvoiceStudio({
           roundOff: computed.roundVal,
           totInvValue: computed.grandTotal,
           partAOnly: Boolean(
-            opts?.partAOnly || (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
+            opts?.partAOnly ||
+              ewbTransMode === "" ||
+              (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
           ),
           transMode:
-            opts?.partAOnly || (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
+            opts?.partAOnly ||
+            ewbTransMode === "" ||
+            (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
               ? ""
               : ewbTransMode,
           transDistance: Number(ewbDistanceKm) || 0,
           transporterId: ewbTransporterId.trim().toUpperCase() || undefined,
           transporterName: ewbTransporterName.trim() || undefined,
           transDocNo:
-            opts?.partAOnly || (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
+            opts?.partAOnly ||
+            ewbTransMode === "" ||
+            (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
               ? undefined
               : lrNo.trim() || undefined,
           transDocDate:
-            !(opts?.partAOnly || (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))) && lrNo.trim()
+            !(
+              opts?.partAOnly ||
+              ewbTransMode === "" ||
+              (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
+            ) && lrNo.trim()
               ? docDate
               : undefined,
           vehicleNo:
-            opts?.partAOnly || (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
+            opts?.partAOnly ||
+            ewbTransMode === "" ||
+            (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
               ? undefined
               : sanitizeNicVehicleNo(ewbVehicleNo) || undefined,
-          ...(sanitizeNicVehicleNo(ewbVehicleNo) && !opts?.partAOnly ? { vehicleType: ewbVehicleType } : {}),
+          ...(sanitizeNicVehicleNo(ewbVehicleNo) && !opts?.partAOnly && ewbTransMode !== "" ? { vehicleType: ewbVehicleType } : {}),
           itemList: computed.rowDetails.map((r) => {
             const picked = resolveMlHsCode({
               explicitHsn: r.hsnCode,
@@ -14556,10 +14580,11 @@ export function SalesInvoiceStudio({
                       onChange={(e) => setEwbTransMode(e.target.value as typeof ewbTransMode)}
                       className="rounded-lg border border-slate-200 bg-white px-2 py-1.5"
                     >
-                      <option value="1">Road</option>
-                      <option value="2">Rail</option>
-                      <option value="3">Air</option>
-                      <option value="4">Ship</option>
+                      <option value="">♦ Not Applicable (Part-A Only)</option>
+                      <option value="1">1 - Road</option>
+                      <option value="2">2 - Rail</option>
+                      <option value="3">3 - Air</option>
+                      <option value="4">4 - Ship</option>
                     </select>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">

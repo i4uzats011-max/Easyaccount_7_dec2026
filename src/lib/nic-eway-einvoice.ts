@@ -382,25 +382,29 @@ export function extractEwbFromResponse(data: unknown): {
   const rec = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
   const inner = (rec.data && typeof rec.data === "object" ? rec.data : {}) as Record<string, unknown>;
   const resObj = (rec.result && typeof rec.result === "object" ? rec.result : {}) as Record<string, unknown>;
-  const ewb =
-    rec.ewayBillNo ?? rec.ewbNo ?? rec.EwbNo ??
-    inner.ewayBillNo ?? inner.ewbNo ?? inner.EwbNo ??
-    resObj.ewayBillNo ?? resObj.ewbNo ?? resObj.EwbNo ?? "";
-  const dt =
-    rec.ewayBillDate ?? rec.ewbDt ?? rec.EwbDt ??
-    inner.ewayBillDate ?? inner.ewbDt ?? inner.EwbDt ??
-    resObj.ewayBillDate ?? resObj.EwbDt ?? "";
-  const valid =
-    rec.validUpto ?? rec.validUntil ?? rec.EwbValidTill ??
-    inner.validUpto ?? inner.validUntil ?? inner.EwbValidTill ??
-    resObj.validUpto ?? resObj.EwbValidTill ?? "";
-  const qr =
-    rec.qrCode ?? rec.ewayQrPayload ?? inner.qrCode ?? resObj.qrCode ?? "";
+  const pick = (...vals: unknown[]) =>
+    String(vals.find((v) => v !== undefined && v !== null && String(v).trim() !== "") ?? "").trim();
   return {
-    ewayBillNo: String(ewb || "").trim(),
-    ewayDate: String(dt || "").trim(),
-    ewayValidUntil: String(valid || "").trim(),
-    ewayQrPayload: String(qr || "").trim(),
+    ewayBillNo: pick(
+      rec.ewayBillNo, rec.ewaybill_no, rec.eway_bill_no, rec.ewaybillNo, rec.ewb_no, rec.ewbNo, rec.EwbNo,
+      inner.ewayBillNo, inner.ewaybill_no, inner.eway_bill_no, inner.ewaybillNo, inner.ewb_no, inner.ewbNo, inner.EwbNo,
+      resObj.ewayBillNo, resObj.ewaybill_no, resObj.eway_bill_no, resObj.ewaybillNo, resObj.ewb_no, resObj.ewbNo, resObj.EwbNo
+    ),
+    ewayDate: pick(
+      rec.ewayBillDate, rec.ewaybill_date, rec.eway_bill_date, rec.ewaybillDate, rec.ewb_dt, rec.ewbDt, rec.EwbDt,
+      inner.ewayBillDate, inner.ewaybill_date, inner.eway_bill_date, inner.ewaybillDate, inner.ewb_dt, inner.ewbDt, inner.EwbDt,
+      resObj.ewayBillDate, resObj.ewaybill_date, resObj.eway_bill_date, resObj.ewaybillDate, resObj.ewb_dt, resObj.ewbDt, resObj.EwbDt
+    ),
+    ewayValidUntil: pick(
+      rec.validUpto, rec.valid_upto, rec.validUntil, rec.valid_until, rec.ewb_valid_till, rec.EwbValidTill,
+      inner.validUpto, inner.valid_upto, inner.validUntil, inner.valid_until, inner.ewb_valid_till, inner.EwbValidTill,
+      resObj.validUpto, resObj.valid_upto, resObj.validUntil, resObj.valid_until, resObj.ewb_valid_till, resObj.EwbValidTill
+    ),
+    ewayQrPayload: pick(
+      rec.qrCode, rec.qr_code, rec.ewayQrPayload, rec.eway_qr_payload,
+      inner.qrCode, inner.qr_code, inner.ewayQrPayload,
+      resObj.qrCode, resObj.qr_code
+    ),
   };
 }
 
@@ -419,14 +423,34 @@ export function extractEinvoiceFromResponse(data: unknown): {
   const resObj = (rec.result && typeof rec.result === "object" ? rec.result : {}) as Record<string, unknown>;
   const pick = (...vals: unknown[]) => String(vals.find((v) => v !== undefined && v !== null && String(v).trim() !== "") ?? "").trim();
   return {
-    irn: pick(rec.Irn, rec.irn, rec.irnNo, inner.Irn, inner.irn, resObj.Irn, resObj.irn),
-    ackNo: pick(rec.AckNo, rec.ackNo, inner.AckNo, inner.ackNo, resObj.AckNo, resObj.ackNo),
-    ackDt: pick(rec.AckDt, rec.ackDt, inner.AckDt, inner.ackDt, resObj.AckDt, resObj.ackDt),
-    signedQr: pick(rec.SignedQRCode, rec.signedQr, rec.signedQRCode, inner.SignedQRCode, resObj.SignedQRCode),
-    signedInvoice: pick(rec.SignedInvoice, rec.signedInvoice, inner.SignedInvoice, resObj.SignedInvoice),
-    ewbNo: pick(rec.EwbNo, rec.ewayBillNo, inner.EwbNo, inner.ewayBillNo, resObj.EwbNo),
-    ewbDt: pick(rec.EwbDt, rec.ewayBillDate, inner.EwbDt, resObj.EwbDt),
-    ewbValidTill: pick(rec.EwbValidTill, rec.validUpto, inner.EwbValidTill, resObj.EwbValidTill),
+    irn: pick(rec.Irn, rec.irn, rec.irnNo, rec.irn_no, inner.Irn, inner.irn, inner.irn_no, resObj.Irn, resObj.irn),
+    ackNo: pick(rec.AckNo, rec.ackNo, rec.ack_no, inner.AckNo, inner.ackNo, inner.ack_no, resObj.AckNo, resObj.ackNo),
+    ackDt: pick(rec.AckDt, rec.ackDt, rec.ack_dt, inner.AckDt, inner.ackDt, inner.ack_dt, resObj.AckDt, resObj.ackDt),
+    signedQr: pick(
+      rec.SignedQRCode, rec.signedQr, rec.signedQRCode, rec.signed_qr, rec.signed_qr_code,
+      inner.SignedQRCode, inner.signed_qr, inner.signed_qr_code,
+      resObj.SignedQRCode, resObj.signed_qr
+    ),
+    signedInvoice: pick(
+      rec.SignedInvoice, rec.signedInvoice, rec.signed_invoice,
+      inner.SignedInvoice, inner.signed_invoice,
+      resObj.SignedInvoice, resObj.signed_invoice
+    ),
+    ewbNo: pick(
+      rec.EwbNo, rec.ewb_no, rec.ewayBillNo, rec.ewaybill_no, rec.eway_bill_no,
+      inner.EwbNo, inner.ewb_no, inner.ewayBillNo, inner.ewaybill_no,
+      resObj.EwbNo, resObj.ewb_no, resObj.ewaybill_no
+    ),
+    ewbDt: pick(
+      rec.EwbDt, rec.ewb_dt, rec.ewayBillDate, rec.ewaybill_date,
+      inner.EwbDt, inner.ewb_dt, inner.ewaybill_date,
+      resObj.EwbDt, resObj.ewb_dt, resObj.ewaybill_date
+    ),
+    ewbValidTill: pick(
+      rec.EwbValidTill, rec.ewb_valid_till, rec.validUpto, rec.valid_upto,
+      inner.EwbValidTill, inner.ewb_valid_till, inner.valid_upto,
+      resObj.EwbValidTill, resObj.ewb_valid_till, resObj.valid_upto
+    ),
   };
 }
 

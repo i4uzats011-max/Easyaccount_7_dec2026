@@ -228,11 +228,13 @@ export async function POST(request: Request) {
         calculatedDistance?.toPlace ||
         (isInward ? savedEntityBranch : "") ||
         "";
-      const resolvedTransMode = (["1", "2", "3", "4"].includes(String(body.transMode))
-        ? String(body.transMode)
+      const rawModeStr = String(body.transMode ?? "").trim();
+      const isModeNotApplicable = rawModeStr === "" || rawModeStr === "0" || rawModeStr.toUpperCase() === "NA";
+      const resolvedTransMode = (["1", "2", "3", "4"].includes(rawModeStr)
+        ? rawModeStr
         : "1") as "1" | "2" | "3" | "4";
       const cleanTransId = String(body.transporterId ?? "").trim().toUpperCase();
-      const partAOnlyRequested = body.partAOnly === true;
+      const partAOnlyRequested = Boolean(body.partAOnly === true || (isModeNotApplicable && body.transMode !== undefined));
       const rawVeh = sanitizeNicVehicleNo(
         String(body.vehicleNo ?? (testMode && !cleanTransId && !partAOnlyRequested ? "MH01AB1234" : ""))
       );
@@ -402,7 +404,9 @@ export async function POST(request: Request) {
       let recoveredFromDuplicate = false;
 
       // 1-Shot Auto-Recovery B: Duplicate Doc / already-generated EWB → lookup and return real existing EWB
-      if (!testMode && !extracted.ewayBillNo && parsedErr.isDuplicateDoc && nicPayload.docNo) {
+      const gspRec = (res.data && typeof res.data === "object" ? res.data : {}) as Record<string, unknown>;
+      const gspFailedLogical = gspRec.success === false;
+      if (!testMode && !extracted.ewayBillNo && (parsedErr.isDuplicateDoc || gspRec.already_existed === true) && nicPayload.docNo) {
         const lookRes = await callGstinApi(
           "/v1/ewaybill/lookup",
           "POST",
@@ -425,6 +429,15 @@ export async function POST(request: Request) {
         }
       }
 
+      const finalOk = res.ok && !gspFailedLogical;
+      const responseKeysHint = !extracted.ewayBillNo ? `keys=[${Object.keys(gspRec).slice(0, 8).join(",")}]` : "";
+      const fallbackMsg =
+        !finalOk
+          ? parsedErr.message || `GSP E-Way Bill API error (${res.status})`
+          : !extracted.ewayBillNo
+            ? parsedErr.message || `GSP returned HTTP ${res.status} without an E-Way Bill number (${responseKeysHint})`
+            : undefined;
+
       return NextResponse.json(
         {
           action: body.action,
@@ -438,13 +451,13 @@ export async function POST(request: Request) {
           partAOnly: isPartAOnlyWithTransId,
           recoveredFromDuplicate,
           preflightWarnings: preflight.warnings,
-          needsCredentials: !res.ok && parsedErr.needsCredentials,
+          needsCredentials: !finalOk && parsedErr.needsCredentials,
           nicPayload,
           gspResponse: res.data,
-          status: res.status,
-          error: !res.ok ? parsedErr.message || `GSP E-Way Bill API error (${res.status})` : undefined,
+          status: finalOk ? 200 : res.status >= 400 ? res.status : 400,
+          error: fallbackMsg,
         },
-        { status: res.ok ? 200 : res.status }
+        { status: finalOk ? 200 : res.status >= 400 ? res.status : 400 }
       );
     }
 

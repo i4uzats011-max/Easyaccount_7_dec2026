@@ -2851,7 +2851,22 @@ export function GstWorkspacePanel({
                   <option value="3">3 — Bill From / Dispatch From (Godown Dispatch)</option>
                   <option value="4">4 — Combined 4-Party (Bill+Dispatch &amp; Bill+Ship)</option>
                 </select>
-                <select value={ewbTransMode} disabled={ewbPartAOnly} onChange={(e) => setEwbTransMode(Number(e.target.value))} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold disabled:bg-slate-100 disabled:text-slate-400">
+                <select
+                  value={ewbPartAOnly ? 0 : ewbTransMode}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    if (next === 0) {
+                      setEwbPartAOnly(true);
+                    } else {
+                      setEwbPartAOnly(false);
+                      setEwbTransMode(next);
+                    }
+                  }}
+                  className={`rounded-lg border px-2.5 py-1.5 font-semibold ${
+                    ewbPartAOnly ? "border-emerald-400 bg-emerald-50 text-emerald-950" : "border-slate-300"
+                  }`}
+                >
+                  <option value={0}>♦ Not Applicable (Part-A Only — Trans ID)</option>
                   {EWAY_TRANS_MODES.map((tm) => (
                     <option key={tm.id} value={tm.id}>
                       Mode: {tm.label}
