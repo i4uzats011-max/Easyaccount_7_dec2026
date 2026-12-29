@@ -28,10 +28,12 @@ export interface ParsedInvoiceItem {
 export interface ParsedInvoiceEntityMatch {
   matchedEntityId: string;
   matchedEntityName: string;
-  role: "ISSUER_SELLER" | "RECIPIENT_BUYER";
+  role: "ISSUER_SELLER" | "RECIPIENT_BUYER" | "UNRELATED";
   reason: string;
   label: string;
   ownershipMismatch: boolean;
+  ownershipStatus?: "OWNED" | "SIBLING_MISMATCH" | "FOREIGN_UNRELATED" | "UNVERIFIED_MISSING_IDENTITY";
+  shouldProcess?: boolean;
   recommendedVoucherType: DetectedVoucherType;
 }
 
@@ -871,7 +873,34 @@ export function resolveInvoiceCompanyAndType<T extends MatchableEntity>(params: 
     (!sellerHitAny ? matchEntityByDocument({ entities, gstin: buyerGstin, name: buyerName }) : null);
 
   const chosen = sellerHitSelected || sellerHeaderFallbackHit || buyerHitSelected || sellerHitAny || buyerHitAny;
-  if (!chosen) return invoice;
+  const nonInvoiceCat = ["GST_CERTIFICATE", "QUOTATION_ESTIMATE", "LEDGER_STATEMENT", "TRACKING_SHEET", "EWAY_BILL_ONLY"].includes(
+    invoice.docCategory || ""
+  );
+  if (!chosen) {
+    if (!selectedEntity) return invoice;
+    const hasDocIdentity = Boolean(sellerGstin || buyerGstin || sellerName.length >= 3 || buyerName.length >= 3);
+    const foreignReason = hasDocIdentity
+      ? `Bill does NOT belong to active profile "${selectedEntity.name}"${selectedEntity.gstin ? ` (${selectedEntity.gstin})` : ""} — Seller: "${sellerName || sellerGstin || "—"}", Buyer: "${buyerName || buyerGstin || "—"}"`
+      : `Could not verify Seller/Buyer identity against "${selectedEntity.name}" — manual check required before processing`;
+    const flagMsg = hasDocIdentity
+      ? `Company mismatch (FOREIGN): ${foreignReason}`
+      : `Unverified ownership: ${foreignReason}`;
+    return {
+      ...invoice,
+      gstComplianceFlags: [flagMsg, ...invoice.gstComplianceFlags.filter((f) => !f.startsWith("Company mismatch") && !f.startsWith("Unverified ownership"))],
+      entityMatch: {
+        matchedEntityId: "",
+        matchedEntityName: "",
+        role: "UNRELATED",
+        reason: foreignReason,
+        label: hasDocIdentity ? "NOT_THIS_COMPANY" : "UNVERIFIED_IDENTITY",
+        ownershipMismatch: hasDocIdentity,
+        ownershipStatus: hasDocIdentity ? "FOREIGN_UNRELATED" : "UNVERIFIED_MISSING_IDENTITY",
+        shouldProcess: false,
+        recommendedVoucherType: invoice.voucherType,
+      },
+    };
+  }
 
   const role: "ISSUER_SELLER" | "RECIPIENT_BUYER" =
     chosen === sellerHitSelected || chosen === sellerHeaderFallbackHit || chosen === sellerHitAny
@@ -927,6 +956,8 @@ export function resolveInvoiceCompanyAndType<T extends MatchableEntity>(params: 
       reason: chosen.reason,
       label: chosen.label,
       ownershipMismatch,
+      ownershipStatus: ownershipMismatch ? "SIBLING_MISMATCH" : "OWNED",
+      shouldProcess: !ownershipMismatch && !nonInvoiceCat,
       recommendedVoucherType,
     },
   };

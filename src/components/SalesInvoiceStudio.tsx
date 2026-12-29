@@ -6901,11 +6901,25 @@ export function SalesInvoiceStudio({
     } else {
       setContainerStagedFiles([]);
     }
+    const nonInvoiceDoc = ["GST_CERTIFICATE", "QUOTATION_ESTIMATE", "LEDGER_STATEMENT", "TRACKING_SHEET", "EWAY_BILL_ONLY"].includes(
+      inv.docCategory || ""
+    );
     const entityNote = inv.entityMatch
-      ? inv.entityMatch.ownershipMismatch
-        ? ` ⚠ Header belongs to "${inv.entityMatch.matchedEntityName}" (${inv.entityMatch.recommendedVoucherType}) — switch company before Save!`
-        : ` [Header matched ${inv.entityMatch.matchedEntityName} → ${inv.entityMatch.role === "ISSUER_SELLER" ? "SALES" : "PURCHASE"}]`
+      ? inv.entityMatch.ownershipStatus === "FOREIGN_UNRELATED"
+        ? ` ⛔ STOP: Bill does NOT belong to "${currentEntity?.name || "active company"}" — DO NOT process here!`
+        : inv.entityMatch.ownershipMismatch
+          ? ` ⚠ Header belongs to "${inv.entityMatch.matchedEntityName}" (${inv.entityMatch.recommendedVoucherType}) — switch company before Save!`
+          : inv.entityMatch.ownershipStatus === "UNVERIFIED_MISSING_IDENTITY"
+            ? ` ⚠ Ownership unverified (missing Seller/Buyer name or GSTIN) — check bill manually before Save!`
+            : ` [Profile Verified: ${inv.entityMatch.matchedEntityName} → ${inv.entityMatch.role === "ISSUER_SELLER" ? "SALES" : "PURCHASE"}]`
       : "";
+    if (nonInvoiceDoc) {
+      onError(`⛔ Non-invoice document (${inv.docCategory}) — do NOT process as a voucher entry.`);
+    } else if (inv.entityMatch?.ownershipStatus === "FOREIGN_UNRELATED") {
+      onError(`⛔ BLOCKED: ${inv.entityMatch.reason}`);
+    } else if (inv.entityMatch?.ownershipMismatch) {
+      onError(`⚠ Wrong company profile: Header belongs to "${inv.entityMatch.matchedEntityName}" (${inv.entityMatch.recommendedVoucherType}). Switch company before saving.`);
+    }
     onStatus(`Loaded ${inv.voucherType} ${inv.invoiceNo || inv.sourceFileName} into Studio${entityNote} — verify party/HSN/GST/Override and click Save.`);
   }
 
@@ -7036,9 +7050,30 @@ export function SalesInvoiceStudio({
           serviceReason: svcDetect?.reason,
           auditIssues: Array.isArray(json.entryAudit?.issues) ? json.entryAudit.issues : [],
         });
+        const singleNonInv = ["GST_CERTIFICATE", "QUOTATION_ESTIMATE", "LEDGER_STATEMENT", "TRACKING_SHEET", "EWAY_BILL_ONLY"].includes(
+          singleInv.docCategory || ""
+        );
+        if (singleNonInv) {
+          onError(
+            `⛔ Not an invoice (${singleInv.docCategory}): "${file.name}" should NOT be processed as a voucher entry.`
+          );
+          return;
+        }
+        if (singleInv.entityMatch?.ownershipStatus === "FOREIGN_UNRELATED") {
+          onError(
+            `⛔ Wrong Profile — DO NOT process: ${singleInv.entityMatch.reason}`
+          );
+          return;
+        }
         if (singleInv.entityMatch?.ownershipMismatch) {
           onError(
-            `Header matches sibling company "${singleInv.entityMatch.matchedEntityName}" (${singleInv.entityMatch.recommendedVoucherType}). Switch to that company before saving.`
+            `⚠ Wrong company profile: Header matches sibling company "${singleInv.entityMatch.matchedEntityName}" (${singleInv.entityMatch.recommendedVoucherType}). Switch to that company before saving.`
+          );
+          return;
+        }
+        if (singleInv.entityMatch?.ownershipStatus === "UNVERIFIED_MISSING_IDENTITY") {
+          onError(
+            `⚠ Ownership unverified: ${singleInv.entityMatch.reason}`
           );
         }
         return;
@@ -7052,8 +7087,11 @@ export function SalesInvoiceStudio({
         entityMatch?: {
           matchedEntityId: string;
           matchedEntityName: string;
-          role: "ISSUER_SELLER" | "RECIPIENT_BUYER";
+          role: "ISSUER_SELLER" | "RECIPIENT_BUYER" | "UNRELATED";
           ownershipMismatch: boolean;
+          ownershipStatus?: "OWNED" | "SIBLING_MISMATCH" | "FOREIGN_UNRELATED" | "UNVERIFIED_MISSING_IDENTITY";
+          shouldProcess?: boolean;
+          reason?: string;
           recommendedVoucherType: string;
         } | null;
         supplierInvoiceNo?: string;
@@ -7246,10 +7284,15 @@ export function SalesInvoiceStudio({
         auditIssues: Array.isArray(json.entryAudit?.issues) ? json.entryAudit.issues : [],
       });
 
+      if (ext.entityMatch?.ownershipStatus === "FOREIGN_UNRELATED") {
+        onError(`⛔ Wrong Profile — DO NOT process: ${ext.entityMatch.reason || "Neither Seller nor Buyer matches active company."}`);
+        return;
+      }
       if (ext.entityMatch?.ownershipMismatch) {
         onError(
-          `Header matches sibling company "${ext.entityMatch.matchedEntityName}" (${ext.entityMatch.recommendedVoucherType}). Switch to that company before saving.`
+          `⚠ Wrong company profile: Header matches sibling company "${ext.entityMatch.matchedEntityName}" (${ext.entityMatch.recommendedVoucherType}). Switch to that company before saving.`
         );
+        return;
       } else if (ext.entityMatch && ext.entityMatch.role === "ISSUER_SELLER" && voucherType !== "SALES") {
         onSwitchVoucherType("SALES");
       } else if (ext.entityMatch && ext.entityMatch.role === "RECIPIENT_BUYER" && voucherType === "SALES") {
