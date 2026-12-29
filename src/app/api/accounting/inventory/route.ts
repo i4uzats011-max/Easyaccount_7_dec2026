@@ -20,6 +20,7 @@ import {
 } from "@/lib/unit-conversion";
 import { selectAdaptiveUnitRatioModel, type UnitRatioObservation } from "@/lib/unit-ratio-ml";
 import { detectSemanticItemMergeClusters } from "@/lib/item-merge-ml";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -863,6 +864,26 @@ export async function POST(request: Request) {
       return created;
     });
 
+    await appendTamperEvidentAuditLog({
+      tenantId: d.tenantId,
+      actorUserId: user.id,
+      actorEmail: user.email,
+      action: "CREATE_STOCK_ITEM",
+      resourceType: "INVENTORY_ITEM",
+      resourceId: item.id,
+      summary: `Created stock item "${item.name}" (${item.sku}) HSN:${item.hsn_code} GST:${item.gst_rate}%`,
+      after: {
+        name: item.name,
+        sku: item.sku,
+        unit: item.unit,
+        extra_units: item.extra_units,
+        hsn_code: item.hsn_code,
+        gst_rate: item.gst_rate,
+        avg_cost: item.avg_cost,
+        effective_from: item.effective_from,
+      },
+    });
+
     return NextResponse.json({ ok: true, item }, { status: 201 });
   }
 
@@ -1308,6 +1329,44 @@ export async function PATCH(request: Request) {
     .set(updates)
     .where(eq(inventoryItems.id, item.id))
     .returning();
+
+  if (updated) {
+    await appendTamperEvidentAuditLog({
+      tenantId: body.tenantId,
+      actorUserId: user.id,
+      actorEmail: user.email,
+      action: "UPDATE_STOCK_ITEM",
+      resourceType: "INVENTORY_ITEM",
+      resourceId: updated.id,
+      summary: `Altered stock item "${updated.name}" (${updated.sku}) HSN:${updated.hsn_code} GST:${updated.gst_rate}%`,
+      before: {
+        name: item.name,
+        sku: item.sku,
+        unit: item.unit,
+        extra_units: item.extra_units,
+        hsn_code: item.hsn_code,
+        gst_rate: item.gst_rate,
+        avg_cost: item.avg_cost,
+        stock_group_name: item.stock_group_name,
+        stock_category_name: item.stock_category_name,
+        description: item.description,
+        effective_from: item.effective_from,
+      },
+      after: {
+        name: updated.name,
+        sku: updated.sku,
+        unit: updated.unit,
+        extra_units: updated.extra_units,
+        hsn_code: updated.hsn_code,
+        gst_rate: updated.gst_rate,
+        avg_cost: updated.avg_cost,
+        stock_group_name: updated.stock_group_name,
+        stock_category_name: updated.stock_category_name,
+        description: updated.description,
+        effective_from: updated.effective_from,
+      },
+    });
+  }
 
   return NextResponse.json({ ok: true, item: updated });
 }

@@ -29,6 +29,7 @@ import {
 } from "@/lib/document-learning-ml";
 import {
   areUnitsCompatible,
+  getStandardUnitConversionFactor,
   normalizeUnitSymbol,
   resolveDualUnitDeduction,
 } from "@/lib/unit-conversion";
@@ -1563,10 +1564,12 @@ export async function POST(request: Request) {
               altSource: "NONE" as const,
             };
 
-        // Adaptive ML backtest fallback: if user left altQty blank on an IN (Purchase) or OUT (Sales) bill,
-        // apply the winning ML estimator (Cumulative Weighted vs EWMA Moving vs Last-5 Moving Avg)
-        // so primary and alternate stock stay accurately synchronized!
-        if (linkedMeta && (!line.altQty || line.altQty <= 0) && dual.resolvedAltUnit) {
+        // Adaptive ML backtest fallback: ONLY when no exact global mathematical unit conversion exists
+        // (e.g., PCS <-> KGS, NEVER PCS <-> DOZ or KGS <-> GMS) and user left altQty blank.
+        const hasExactStdAltFactor =
+          Boolean(dual.resolvedAltUnit) &&
+          getStandardUnitConversionFactor(line.unitCode, dual.resolvedAltUnit) !== null;
+        if (linkedMeta && (!line.altQty || line.altQty <= 0) && dual.resolvedAltUnit && !hasExactStdAltFactor) {
           const itemObs = mlDateLines
             .filter(
               (m) =>
@@ -1653,9 +1656,9 @@ export async function POST(request: Request) {
                 ? {
                     [dual.resolvedAltUnit]: dual.resolvedAltQty,
                     _altEstimated: Boolean(
-                      (!line.altQty || line.altQty <= 0) ||
-                        dual.altSource === "HISTORICAL_AVG" ||
-                        String(dual.altSource).includes("CONVERSION")
+                      !hasExactStdAltFactor &&
+                        (!line.altQty || line.altQty <= 0) &&
+                        dual.altSource === "HISTORICAL_AVG"
                     ),
                   }
                 : {}),

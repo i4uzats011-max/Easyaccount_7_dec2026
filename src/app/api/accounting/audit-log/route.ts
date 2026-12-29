@@ -39,10 +39,29 @@ export async function GET(request: Request) {
   }
 
   const integrity = verifyAuditChain(entries);
+  const resourceIdFilter = (url.searchParams.get("resourceId") || "").trim();
+  const resourceTypeFilter = (url.searchParams.get("resourceType") || "").trim().toUpperCase();
+  const qFilter = (url.searchParams.get("q") || "").trim().toLowerCase();
+  let filtered = [...entries].reverse();
+  if (resourceIdFilter) {
+    filtered = filtered.filter((e) => e.resourceId === resourceIdFilter);
+  }
+  if (resourceTypeFilter) {
+    const allowed = new Set(resourceTypeFilter.split(",").map((s) => s.trim()).filter(Boolean));
+    filtered = filtered.filter((e) => allowed.has((e.resourceType || "").toUpperCase()));
+  }
+  if (qFilter) {
+    filtered = filtered.filter(
+      (e) =>
+        (e.summary || "").toLowerCase().includes(qFilter) ||
+        JSON.stringify(e.after || {}).toLowerCase().includes(qFilter) ||
+        JSON.stringify(e.before || {}).toLowerCase().includes(qFilter)
+    );
+  }
   return NextResponse.json({
     ok: true,
     integrity,
     totalRecorded: row?.samples_trained ?? entries.length,
-    entries: [...entries].reverse(),
+    entries: filtered,
   });
 }
