@@ -106,6 +106,7 @@ const IncomeTaxWorkspacePanel = dynamic(() => import("./IncomeTaxWorkspacePanel"
 import type { ItTab } from "./IncomeTaxWorkspacePanel";
 const InvoiceDesignerPanel = dynamic(() => import("./InvoiceDesignerPanel").then((m) => m.InvoiceDesignerPanel), { ssr: false, loading: TabLoadingCard });
 const UtilitiesPanel = dynamic(() => import("./UtilitiesPanel").then((m) => m.UtilitiesPanel), { ssr: false, loading: TabLoadingCard });
+const ComplianceSuiteHub = dynamic(() => import("./ComplianceSuiteHub").then((m) => m.ComplianceSuiteHub), { ssr: false, loading: TabLoadingCard });
 import { LiveVouchersFeed } from "./LiveVouchersFeed";
 const LedgerReconcilePanel = dynamic(() => import("./LedgerReconcilePanel").then((m) => m.LedgerReconcilePanel), { ssr: false, loading: TabLoadingCard });
 const PanPartyConsolidationPanel = dynamic(() => import("./PanPartyConsolidationPanel").then((m) => m.PanPartyConsolidationPanel), { ssr: false, loading: TabLoadingCard });
@@ -170,6 +171,7 @@ type TabId =
   | "manufacturing"
   | "gst"
   | "statutory"
+  | "compliance_suite"
   | "payroll"
   | "byos"
   | "ml"
@@ -1864,6 +1866,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         { id: "master_ledger", label: "Party Ledger & Master Books", icon: Layers },
         ...(tenantModuleSummary.gst ? [{ id: "gst" as const, label: "GST Compliances", icon: ShieldCheck }] : []),
         ...(tenantModuleSummary.statutory ? [{ id: "statutory" as const, label: "Income Tax, 3CD & TDS", icon: Landmark }] : []),
+        { id: "compliance_suite", label: "CA Suite (ROC / CMA / XBRL)", icon: Layers },
         ...(tenantModuleSummary.payroll ? [{ id: "payroll" as const, label: "Employees, ESI/EPF & Payroll", icon: Users }] : []),
         ...(tenantModuleSummary.manufacturing ? [{ id: "manufacturing" as const, label: "BOM, Job Work & Costing", icon: Factory }] : []),
         { id: "ai", label: "AI Copilot & ML", icon: Sparkles },
@@ -5273,6 +5276,48 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               onError={setErrorBanner}
             />
           )}
+
+          {activeTab === "compliance_suite" && (() => {
+            const tb = data.financials?.trialBalance ?? [];
+            const assetsTotal = tb
+              .filter((r) => r.accountGroup === "ASSET")
+              .reduce((s, r) => s + Math.max(0, Number(r.netBalance || 0)), 0);
+            const liabTotal = tb
+              .filter((r) => r.accountGroup === "LIABILITY")
+              .reduce((s, r) => s + Math.abs(Number(r.netBalance || 0)), 0);
+            const eqTotal = tb
+              .filter((r) => r.accountGroup === "EQUITY")
+              .reduce((s, r) => s + Math.abs(Number(r.netBalance || 0)), 0);
+            return (
+              <ComplianceSuiteHub
+                tenantId={data.activeTenant.id}
+                entity={entities.find((e) => e.id === voucherEntityId) ?? entities[0] ?? null}
+                vouchers={data.workspace?.vouchers ?? []}
+                totalRevenue={data.financials?.pnl?.revenue ?? 0}
+                totalExpenses={data.financials?.pnl?.expenses ?? 0}
+                totalAssets={assetsTotal}
+                totalLiabilities={liabTotal}
+                totalEquity={eqTotal}
+                netProfit={data.financials?.pnl?.netProfit ?? 0}
+                onNavigateModule={(modKey) => {
+                  if (modKey === "erp") setActiveTab("vouchers");
+                  else if (modKey === "gst") setActiveTab("gst");
+                  else if (modKey === "itr") {
+                    setItSubSection("it_computation");
+                    setActiveTab("statutory");
+                  } else if (modKey === "tds") {
+                    setItSubSection("tds");
+                    setActiveTab("statutory");
+                  } else if (modKey === "audit") {
+                    setItSubSection("balance_sheet");
+                    setActiveTab("statutory");
+                  }
+                }}
+                onStatus={setStatusBanner}
+                onError={setErrorBanner}
+              />
+            );
+          })()}
 
           {activeTab === "statutory" && (
             <IncomeTaxWorkspacePanel

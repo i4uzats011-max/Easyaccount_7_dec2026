@@ -1,7 +1,7 @@
 ====================================================================
 MYACCOUNT ERP — MASTER 8-TASK EXECUTION TRACKER
 (Local Project Tracker — No Client Secrets / No GSTINs / No Bills)
-Updated: 2026-12-29 08:53 IST
+Updated: 2026-12-29 09:23 IST
 ====================================================================
 
 STATUS LEGEND: [DONE] | [DONE-PART] | [IN_PROGRESS] | [TODO]
@@ -95,6 +95,11 @@ TASK 3 — INCOME TAX COMPLIANCES, TDS, 3CB/3CD & ITR FILING
                   Utility JSON export wired into IncomeTaxWorkspacePanel.tsx (commit 0e283ec).
 [DONE-PART]   3B. Added built-in 6-point ITD Pre-Filing Validator inside Form 3CB / ITR-3/5/6
                   JSON export (PAN, AY, BS balance, Tax >= 0, WDV >= 0, 3CD clauses linked).
+                  + 51 versioned ITD form blueprints seeded in PostgreSQL JSONB
+                  (`itd_portal_schemas_jsonb`: 47 ACTIVE + 4 LEGACY, commit 10f4b7f, LIVE :3001).
+                  + Dual-mode CA Compliance Suite Hub (Full ERP <-> Compliance Suite Only
+                  service profile switcher, SHA-256 Authenticated Inter-Module Transfer API,
+                  ROC/MCA 12 forms, CMA 5-yr MPBF/DSCR projections, SFT 61A scanner, XBRL export).
                   (Official ITD e-filing utility upload schema check remains manual.)
 
 ====================================================================
