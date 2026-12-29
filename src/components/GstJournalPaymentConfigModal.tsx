@@ -63,7 +63,8 @@ interface GstJournalPaymentConfigModalProps {
   onReloadWorkspace?: () => Promise<void> | void;
 }
 
-const RATE_PRESETS = ["0", "5", "12", "18", "28", "40"];
+// GST 2.0 (w.e.f. 22-Sep-2025): primary slabs 0%, 5%, 18%, rare 40%; 12%/28% kept only for legacy pre-reform bills
+const RATE_PRESETS = ["0", "5", "18", "40", "12", "28"];
 
 function formatInr(val: number): string {
   return (Number(val) || 0).toLocaleString("en-IN", {

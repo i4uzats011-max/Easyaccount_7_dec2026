@@ -172,6 +172,7 @@ export interface EwayBillPopupModalProps {
 
 export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   const [verifyingTarget, setVerifyingTarget] = useState<"dispatch" | "ship" | "transporter" | null>(null);
+  const [transCacheNote, setTransCacheNote] = useState<string>("");
   const [copiedJson, setCopiedJson] = useState(false);
   const [showCredsPanel, setShowCredsPanel] = useState(false);
   const [credUserDraft, setCredUserDraft] = useState<string | null>(null);
@@ -289,6 +290,37 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   const driverMobValid = !cleanDriverMob || /^[6-9]\d{9}$/.test(cleanDriverMob);
   const transIdTrim = props.transporterId.trim().toUpperCase();
   const transIdValid = !transIdTrim || isValidNicTransporterId(transIdTrim);
+
+  // Persistent DB Profile Cache: typing a previously verified 15-char Transporter ID / GSTIN auto-fills name across all tenants at ₹0 API cost
+  useEffect(() => {
+    if (!props.open || transIdTrim.length !== 15 || !transIdValid) {
+      setTransCacheNote("");
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/gst/lookup?gstin=${encodeURIComponent(transIdTrim)}&mode=local&tenantId=${encodeURIComponent(props.tenantId)}`)
+      .then((r) => r.json().catch(() => null))
+      .then((json) => {
+        if (cancelled || !json) return;
+        const src = String(json.source || "").toUpperCase();
+        const nm = String(json.tradeName || json.legalName || "").trim();
+        if (src.includes("CACHE") && nm) {
+          if (!props.transporterName.trim()) {
+            props.onChangeTransporterName(nm);
+          }
+          setTransCacheNote(`Cached Profile: ${nm}`);
+        } else {
+          setTransCacheNote("");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setTransCacheNote("");
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.open, transIdTrim, transIdValid, props.tenantId]);
   const isPartAOnlySelected = partAOnlyMode || props.transMode === "";
   const effectivePartAOnly = Boolean(
     isPartAOnlySelected ||
@@ -1598,6 +1630,11 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                 {transIdTrim && !transIdValid && (
                   <div className="text-[10px] text-rose-600 font-semibold mt-0.5">
                     Invalid 15-char GSTIN / TRANSIN format
+                  </div>
+                )}
+                {transIdValid && transCacheNote && (
+                  <div className="text-[10px] text-emerald-700 font-semibold mt-0.5">
+                    ✓ {transCacheNote}
                   </div>
                 )}
               </div>

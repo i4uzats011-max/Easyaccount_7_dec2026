@@ -941,8 +941,9 @@ export function computeGstJournalOrPayment(
   let igstAmount = 0;
 
   if (effectiveSupplyMode === "INTRA") {
-    cgstAmount = round2(computedBaseTax / 2);
-    sgstAmount = round2(computedBaseTax - cgstAmount);
+    const halfTax = round2((baseForTax * (gstRate / 2)) / 100);
+    cgstAmount = halfTax;
+    sgstAmount = halfTax;
   } else {
     igstAmount = computedBaseTax;
   }

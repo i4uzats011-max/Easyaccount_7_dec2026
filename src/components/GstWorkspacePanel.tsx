@@ -2776,8 +2776,76 @@ export function GstWorkspacePanel({
       })()}
 
       {/* ==================== 5. E-WAY BILL (3 ORGANIZED SUB-TABS) ==================== */}
-      {section === "eway" && (
+      {section === "eway" && (() => {
+        const todayIst = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+        const ewbEligibleAll = [...salesVouchers, ...purchaseVouchers];
+        const ewbAllWithNo = ewbEligibleAll.filter((v) => String(v.eway_bill_no || "").trim().length >= 8);
+        const todayDocs = ewbEligibleAll.filter((v) => String(v.posting_date || "").slice(0, 10) === todayIst);
+        const todayEwbDone = todayDocs.filter((v) => String(v.eway_bill_no || "").trim().length >= 8);
+        const todayPending = todayDocs.filter((v) => Number(v.total_amount || 0) > 50000 && !String(v.eway_bill_no || "").trim());
+        const allForEntity = (livePeriodVouchers ?? vouchers).filter((v) => !currentEntity || v.entity_id === currentEntity.id);
+        const todayCancelled = allForEntity.filter(
+          (v) =>
+            ["SALES", "PURCHASE", "EXPENSE"].includes(v.voucher_type) &&
+            String(v.posting_date || "").slice(0, 10) === todayIst &&
+            String(v.status || "").toUpperCase() === "CANCELLED"
+        );
+        const latestEwbDate = ewbAllWithNo.map((v) => String(v.posting_date || "").slice(0, 10)).sort().at(-1) || "";
+        const previewRows = todayDocs.length > 0 ? todayDocs.slice(0, 8) : ewbAllWithNo.filter((v) => String(v.posting_date || "").slice(0, 10) === latestEwbDate).slice(0, 6);
+        return (
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 text-xs">
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-slate-900">
+                Today&apos;s E-Way Bill Status ({todayIst} IST)
+                {todayDocs.length === 0 && latestEwbDate && (
+                  <span className="ml-2 font-normal text-[11px] text-slate-600">
+                    • No entries on {todayIst} yet (Latest EWB date: <strong className="font-mono">{latestEwbDate}</strong>)
+                  </span>
+                )}
+              </div>
+              <span className="rounded-full bg-white border border-indigo-200 px-2.5 py-0.5 text-[10px] font-bold text-[#4c3cce]">
+                Period Total EWB: {ewbAllWithNo.length} / {ewbEligibleAll.length} docs
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+                <div className="text-[10px] font-bold uppercase text-slate-500">Docs Today</div>
+                <div className="font-mono text-base font-extrabold text-slate-900">{todayDocs.length}</div>
+              </div>
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-2.5 py-1.5">
+                <div className="text-[10px] font-bold uppercase text-emerald-700">EWB Generated Today</div>
+                <div className="font-mono text-base font-extrabold text-emerald-900">{todayEwbDone.length}</div>
+              </div>
+              <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-2.5 py-1.5">
+                <div className="text-[10px] font-bold uppercase text-amber-800">Pending (&gt; ₹50k)</div>
+                <div className="font-mono text-base font-extrabold text-amber-900">{todayPending.length}</div>
+              </div>
+              <div className="rounded-lg border border-rose-200 bg-rose-50/60 px-2.5 py-1.5">
+                <div className="text-[10px] font-bold uppercase text-rose-700">Cancelled Today</div>
+                <div className="font-mono text-base font-extrabold text-rose-900">{todayCancelled.length}</div>
+              </div>
+            </div>
+            {previewRows.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {previewRows.map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => {
+                      if (v.eway_bill_no) {
+                        setEwbNoInput(String(v.eway_bill_no).replace(/\D/g, ""));
+                        setEwbSubTab("manage");
+                      }
+                    }}
+                    className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-[10px] hover:border-[#4c3cce]"
+                  >
+                    <strong>{v.voucher_number}</strong> • {v.eway_bill_no ? `EWB ${v.eway_bill_no}` : "Pending"} ({String(v.posting_date || "").slice(0, 10)})
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-900">E-Way Bill Workspace (gstinapi.in) — {resolvedRange.from} to {resolvedRange.to}</h3>
@@ -2883,7 +2951,27 @@ export function GstWorkspacePanel({
                   ))}
                 </select>
                 <input value={ewbDocNo} onChange={(e) => setEwbDocNo(e.target.value)} placeholder="Doc / Invoice / Challan / BOE #" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
-                <input value={ewbTransporterId} maxLength={15} onChange={(e) => setEwbTransporterId(e.target.value.toUpperCase())} placeholder={ewbPartAOnly ? "Transporter ID / GSTIN (Required *)" : "Transporter ID / GSTIN (Optional)"} className={`rounded-lg border px-2.5 py-1.5 font-mono uppercase ${ewbPartAOnly && !ewbTransporterId.trim() ? "border-amber-400 bg-amber-50/40" : "border-slate-300"}`} />
+                <input
+                  value={ewbTransporterId}
+                  maxLength={15}
+                  onChange={(e) => {
+                    const next = e.target.value.toUpperCase();
+                    setEwbTransporterId(next);
+                    if (next.trim().length === 15) {
+                      void fetch(`/api/gst/lookup?gstin=${encodeURIComponent(next.trim())}&mode=local&tenantId=${encodeURIComponent(tenantId)}`)
+                        .then((r) => r.json().catch(() => null))
+                        .then((j) => {
+                          if (j && String(j.source || "").toUpperCase().includes("CACHE")) {
+                            const nm = String(j.tradeName || j.legalName || "").trim();
+                            if (nm) setEwbTransporterName(nm);
+                          }
+                        })
+                        .catch(() => {});
+                    }
+                  }}
+                  placeholder={ewbPartAOnly ? "Transporter ID / GSTIN (Required *)" : "Transporter ID / GSTIN (Auto-fills from DB Cache)"}
+                  className={`rounded-lg border px-2.5 py-1.5 font-mono uppercase ${ewbPartAOnly && !ewbTransporterId.trim() ? "border-amber-400 bg-amber-50/40" : "border-slate-300"}`}
+                />
                 <input value={ewbTransporterName} onChange={(e) => setEwbTransporterName(e.target.value)} placeholder="Transporter Name (Optional)" className="rounded-lg border border-slate-300 px-2.5 py-1.5" />
                 <input value={vehicleNo} disabled={ewbPartAOnly} onChange={(e) => setVehicleNo(e.target.value.toUpperCase())} placeholder={ewbPartAOnly ? "Disabled — Part-A Only (Trans ID)" : "Vehicle No (optional w/ Trans ID)"} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase disabled:bg-slate-100 disabled:text-slate-400" />
                 <label className="sm:col-span-3 inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-[11px] font-semibold text-emerald-950 cursor-pointer">
@@ -3000,11 +3088,60 @@ export function GstWorkspacePanel({
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* ==================== 6. E-INVOICING (IRN: GENERATE + CANCEL) ==================== */}
-      {section === "einvoice" && (
+      {section === "einvoice" && (() => {
+        const todayIst = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+        const allIrnDone = salesVouchers.filter((v) => String(v.irn_no || "").trim().length >= 16);
+        const todaySales = salesVouchers.filter((v) => String(v.posting_date || "").slice(0, 10) === todayIst);
+        const todayIrnDone = todaySales.filter((v) => String(v.irn_no || "").trim().length >= 16);
+        const todayIrnPending = todaySales.filter((v) => !String(v.irn_no || "").trim() && String(v.party_gstin || "").trim().length === 15);
+        const allSalesForEntity = (livePeriodVouchers ?? vouchers).filter(
+          (v) => (!currentEntity || v.entity_id === currentEntity.id) && v.voucher_type === "SALES"
+        );
+        const todayIrnCancelled = allSalesForEntity.filter(
+          (v) =>
+            String(v.posting_date || "").slice(0, 10) === todayIst &&
+            String(v.status || "").toUpperCase() === "CANCELLED"
+        );
+        const latestIrnDate = allIrnDone.map((v) => String(v.posting_date || "").slice(0, 10)).sort().at(-1) || "";
+        return (
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 text-xs">
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-slate-900">
+                Today&apos;s E-Invoice (IRN) Status ({todayIst} IST)
+                {todaySales.length === 0 && latestIrnDate && (
+                  <span className="ml-2 font-normal text-[11px] text-slate-600">
+                    • No sales invoices on {todayIst} yet (Latest IRN date: <strong className="font-mono">{latestIrnDate}</strong>)
+                  </span>
+                )}
+              </div>
+              <span className="rounded-full bg-white border border-emerald-200 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                Period Total IRN: {allIrnDone.length} / {salesVouchers.length} sales
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+                <div className="text-[10px] font-bold uppercase text-slate-500">Sales Today</div>
+                <div className="font-mono text-base font-extrabold text-slate-900">{todaySales.length}</div>
+              </div>
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-2.5 py-1.5">
+                <div className="text-[10px] font-bold uppercase text-emerald-700">IRN Generated Today</div>
+                <div className="font-mono text-base font-extrabold text-emerald-900">{todayIrnDone.length}</div>
+              </div>
+              <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-2.5 py-1.5">
+                <div className="text-[10px] font-bold uppercase text-amber-800">Pending B2B IRN</div>
+                <div className="font-mono text-base font-extrabold text-amber-900">{todayIrnPending.length}</div>
+              </div>
+              <div className="rounded-lg border border-rose-200 bg-rose-50/60 px-2.5 py-1.5">
+                <div className="text-[10px] font-bold uppercase text-rose-700">Cancelled Today</div>
+                <div className="font-mono text-base font-extrabold text-rose-900">{todayIrnCancelled.length}</div>
+              </div>
+            </div>
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-900">E-Invoicing (<code className="font-mono text-xs bg-slate-100 px-1 rounded">POST /v1/einvoice</code>) — {resolvedRange.from} to {resolvedRange.to}</h3>
@@ -3099,7 +3236,8 @@ export function GstWorkspacePanel({
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* ==================== 6B. PORTAL API HUB (NOTICES | ALL 6 LEDGERS | CHALLANS | REFUNDS) ==================== */}
       {section === "portal_hub" && (

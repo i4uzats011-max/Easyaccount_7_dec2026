@@ -154,21 +154,36 @@ export function QuickBankEntryModal({
   const rawInrAmount = Number((fxAmount * fxRate).toFixed(2));
 
   const gstActive = includeGst && entryMode !== "CONTRA" && gstRatePct > 0;
-  const gstBaseInr = useMemo(() => {
+  const rawBaseInr = useMemo(() => {
     if (!gstActive) return rawInrAmount;
     if (gstMode === "INCLUSIVE") {
       return Number((rawInrAmount / (1 + gstRatePct / 100)).toFixed(2));
     }
     return rawInrAmount;
   }, [gstActive, gstMode, rawInrAmount, gstRatePct]);
-  const gstTotalInr = useMemo(() => {
-    if (!gstActive) return 0;
-    if (gstMode === "INCLUSIVE") return Number(Math.max(0, rawInrAmount - gstBaseInr).toFixed(2));
-    return Number(((gstBaseInr * gstRatePct) / 100).toFixed(2));
-  }, [gstActive, gstMode, rawInrAmount, gstBaseInr, gstRatePct]);
-  const gstIgstInr = gstActive && gstSupplyType === "INTER" ? gstTotalInr : 0;
-  const gstCgstInr = gstActive && gstSupplyType === "INTRA" ? Number((gstTotalInr / 2).toFixed(2)) : 0;
-  const gstSgstInr = gstActive && gstSupplyType === "INTRA" ? Number((gstTotalInr - gstCgstInr).toFixed(2)) : 0;
+  const gstIgstInr = useMemo(
+    () => (gstActive && gstSupplyType === "INTER" ? Number(((rawBaseInr * gstRatePct) / 100).toFixed(2)) : 0),
+    [gstActive, gstSupplyType, rawBaseInr, gstRatePct]
+  );
+  // Equal half split: CGST and SGST MUST ALWAYS be identical under Indian GST law!
+  const gstHalfInr = useMemo(() => {
+    if (!gstActive || gstSupplyType !== "INTRA") return 0;
+    if (gstMode === "INCLUSIVE") {
+      return Number((Math.max(0, rawInrAmount - rawBaseInr) / 2).toFixed(2));
+    }
+    return Number(((rawBaseInr * (gstRatePct / 2)) / 100).toFixed(2));
+  }, [gstActive, gstSupplyType, gstMode, rawInrAmount, rawBaseInr, gstRatePct]);
+  const gstCgstInr = gstHalfInr;
+  const gstSgstInr = gstHalfInr;
+  const gstTotalInr = gstActive
+    ? gstSupplyType === "INTER"
+      ? gstIgstInr
+      : Number((gstCgstInr + gstSgstInr).toFixed(2))
+    : 0;
+  const gstBaseInr =
+    gstActive && gstMode === "INCLUSIVE"
+      ? Number(Math.max(0, rawInrAmount - gstTotalInr).toFixed(2))
+      : rawBaseInr;
   const inrTotal = gstActive
     ? gstMode === "INCLUSIVE"
       ? rawInrAmount
@@ -335,7 +350,7 @@ export function QuickBankEntryModal({
           currencyCode,
           exchangeRate: fxRate,
           forexAmount: toFx(gstIgstInr),
-          description: `Input IGST @${gstRatePct}% — ${selectedCp.name}`,
+          description: `GST Credit IGST @${gstRatePct}% — ${selectedCp.name}`,
         });
       }
       if (gstCgstInr > 0) {
@@ -349,7 +364,7 @@ export function QuickBankEntryModal({
           currencyCode,
           exchangeRate: fxRate,
           forexAmount: toFx(gstCgstInr),
-          description: `Input CGST @${gstRatePct / 2}% — ${selectedCp.name}`,
+          description: `GST Credit CGST @${gstRatePct / 2}% — ${selectedCp.name}`,
         });
       }
       if (gstSgstInr > 0) {
@@ -363,7 +378,7 @@ export function QuickBankEntryModal({
           currencyCode,
           exchangeRate: fxRate,
           forexAmount: toFx(gstSgstInr),
-          description: `Input SGST @${gstRatePct / 2}% — ${selectedCp.name}`,
+          description: `GST Credit SGST @${gstRatePct / 2}% — ${selectedCp.name}`,
         });
       }
       linesPayload.push({
@@ -406,7 +421,7 @@ export function QuickBankEntryModal({
           currencyCode,
           exchangeRate: fxRate,
           forexAmount: toFx(gstIgstInr),
-          description: `Output IGST @${gstRatePct}% — ${selectedCp.name}`,
+          description: `GST Liability IGST @${gstRatePct}% — ${selectedCp.name}`,
         });
       }
       if (gstCgstInr > 0) {
@@ -419,7 +434,7 @@ export function QuickBankEntryModal({
           currencyCode,
           exchangeRate: fxRate,
           forexAmount: toFx(gstCgstInr),
-          description: `Output CGST @${gstRatePct / 2}% — ${selectedCp.name}`,
+          description: `GST Liability CGST @${gstRatePct / 2}% — ${selectedCp.name}`,
         });
       }
       if (gstSgstInr > 0) {
@@ -432,7 +447,7 @@ export function QuickBankEntryModal({
           currencyCode,
           exchangeRate: fxRate,
           forexAmount: toFx(gstSgstInr),
-          description: `Output SGST @${gstRatePct / 2}% — ${selectedCp.name}`,
+          description: `GST Liability SGST @${gstRatePct / 2}% — ${selectedCp.name}`,
         });
       }
     } else {
@@ -792,8 +807,16 @@ export function QuickBankEntryModal({
                         onChange={(e) => setGstRatePct(Number(e.target.value))}
                         className="w-full rounded border border-indigo-300 bg-white px-2 py-1 text-[11px] font-mono font-bold"
                       >
-                        {[0, 5, 12, 18, 28].map((rt) => (
-                          <option key={rt} value={rt}>{rt}%</option>
+                        {[
+                          { r: 0, lbl: "0% (Nil)" },
+                          { r: 3, lbl: "3% (Gold/Bullion)" },
+                          { r: 5, lbl: "5% (GST 2.0 Merit)" },
+                          { r: 18, lbl: "18% (GST 2.0 Std)" },
+                          { r: 40, lbl: "40% (Rare/Demerit)" },
+                          { r: 12, lbl: "12% (Legacy pre-22 Sep 25)" },
+                          { r: 28, lbl: "28% (Legacy pre-22 Sep 25)" },
+                        ].map((opt) => (
+                          <option key={opt.r} value={opt.r}>{opt.lbl}</option>
                         ))}
                       </select>
                     </div>

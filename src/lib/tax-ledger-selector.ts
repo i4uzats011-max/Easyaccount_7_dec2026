@@ -148,13 +148,15 @@ export function pickBestTaxLedgerId<T extends TaxLedgerLike>(params: {
       if (isOutputGstLedger(acc)) s -= 1000;
       if (isExplicitInputCreditGstLedger(acc)) s += 200;
       if (/\bbook\b/i.test(nm)) s -= 100;
-      if (/^input\s+(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)/i.test(nm.trim())) s += 40;
+      if (/^gst\s+credit\s+(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)/i.test(nm.trim())) s += 120;
+      else if (/^input\s+(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)/i.test(nm.trim())) s += 40;
       if (/\bcredit\s+ledger\b|\bitc\b/i.test(normMeta(acc))) s += 30;
     } else {
       if (isExplicitInputCreditGstLedger(acc)) s -= 1000;
       if (isOutputGstLedger(acc)) s += 200;
       if (/\bbook\b/i.test(nm)) s -= 100;
-      if (/^output\s+(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)/i.test(nm.trim())) s += 40;
+      if (/^gst\s+liability\s+(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)/i.test(nm.trim())) s += 120;
+      else if (/^output\s+(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)/i.test(nm.trim())) s += 40;
     }
 
     if (matchesDutyHead(nm, effHead)) s += 150;
@@ -333,8 +335,8 @@ export function groupTaxSlabsForAutoRouting<T extends TaxLedgerLike>(params: {
   const isImport = !isSales && Boolean(params.isImport);
   const useIgst = params.isInterState || isImport;
   const fx = params.fxRate && params.fxRate > 0 ? params.fxRate : 1;
-  const prefix = isSales ? "Output" : "Input";
-  const poolNote = isSales ? "Liability" : "Credit";
+  const prefix = isSales ? "GST Liability" : "GST Credit";
+  const poolNote = isSales ? "Liability / GSTR-1" : "Credit / 2A-2B";
 
   const buckets = new Map<
     number,

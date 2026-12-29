@@ -53,11 +53,14 @@ export function evaluateConditionalHsnGstRule(params: {
     return { hasConditionalRule: false, cessPct: 0, cessAmountPerBill: 0, label: "", notificationNo: "", penaltyRiskNote: "", auditAction: "OK" };
   }
 
-  // 1) Apparel / Readymade Garments (Ch.61, 62, 63 — ₹1,000 per piece threshold)
+  // 1) Apparel / Readymade Garments (Ch.61, 62 — GST 2.0 w.e.f. 2025-09-22: ≤ ₹2,500 = 5%, > ₹2,500 = 18%; historical ₹1,000 = 5%/12%)
   const ch2 = code.slice(0, 2);
   if ((ch2 === "61" || ch2 === "62") && code.length >= 4) {
+    const isGst20 = date >= "2025-09-22";
+    const thresh = isGst20 ? 2500 : 1000;
+    const highRate = isGst20 ? 18 : 12;
     if (unitPrice > 0) {
-      const rate = unitPrice <= 1000 ? 5 : 12;
+      const rate = unitPrice <= thresh ? 5 : highRate;
       return {
         hasConditionalRule: true,
         ruleType: "VALUE_THRESHOLD_PER_PIECE",
@@ -65,10 +68,12 @@ export function evaluateConditionalHsnGstRule(params: {
         cessPct: 0,
         cessAmountPerBill: 0,
         label:
-          unitPrice <= 1000
-            ? `Apparel ₹${unitPrice.toFixed(2)}/pc ≤ ₹1,000 → 5% GST`
-            : `Apparel ₹${unitPrice.toFixed(2)}/pc > ₹1,000 → 12% GST`,
-        notificationNo: "Notification No. 01/2017-CT(Rate) (Schedule I/II value rule; verify post-Sept 2025 CBIC apparel threshold)",
+          unitPrice <= thresh
+            ? `Apparel ₹${unitPrice.toFixed(2)}/pc ≤ ₹${thresh.toLocaleString("en-IN")} → 5% GST`
+            : `Apparel ₹${unitPrice.toFixed(2)}/pc > ₹${thresh.toLocaleString("en-IN")} → ${highRate}% GST`,
+        notificationNo: isGst20
+          ? "GST 2.0 Notification No. 09/2025-CT(Rate) w.e.f. 2025-09-22"
+          : "Notification No. 01/2017-CT(Rate) (pre-GST 2.0)",
         penaltyRiskNote: baseRisk,
         auditAction: "RATE_THRESHOLD_APPLIED",
       };
@@ -78,15 +83,43 @@ export function evaluateConditionalHsnGstRule(params: {
       ruleType: "VALUE_THRESHOLD_PER_PIECE",
       cessPct: 0,
       cessAmountPerBill: 0,
-      label: "Value-based slab: ≤ ₹1,000/pc = 5% | > ₹1,000/pc = 12% (enter unit rate to auto-apply)",
-      notificationNo: "Notification No. 01/2017-CT(Rate)",
+      label: `Value-based slab: ≤ ₹${thresh.toLocaleString("en-IN")}/pc = 5% | > ₹${thresh.toLocaleString("en-IN")}/pc = ${highRate}% (enter unit rate to auto-apply)`,
+      notificationNo: isGst20
+        ? "GST 2.0 Notification No. 09/2025-CT(Rate)"
+        : "Notification No. 01/2017-CT(Rate)",
       penaltyRiskNote: baseRisk,
       auditAction: "VERIFY_SUBCLASS",
     };
   }
 
-  // 2) Footwear (Ch.64 — historical ₹500/₹1,000 threshold, unified 12% w.e.f. 2022-01-01)
+  // 2) Footwear (Ch.64 — GST 2.0 w.e.f. 2025-09-22: ≤ ₹2,500/pair = 5%, > ₹2,500 = 18%; 2022–2025-09-21 unified 12%)
   if (ch2 === "64" && code.length >= 4) {
+    if (date >= "2025-09-22") {
+      if (unitPrice > 0) {
+        const rate = unitPrice <= 2500 ? 5 : 18;
+        return {
+          hasConditionalRule: true,
+          ruleType: "VALUE_THRESHOLD_PER_PAIR",
+          gstRateOverride: rate,
+          cessPct: 0,
+          cessAmountPerBill: 0,
+          label: `Footwear ₹${unitPrice.toFixed(2)}/pair ${unitPrice <= 2500 ? "≤" : ">"} ₹2,500 → ${rate}% GST (GST 2.0)`,
+          notificationNo: "GST 2.0 Notification No. 09/2025-CT(Rate) w.e.f. 2025-09-22",
+          penaltyRiskNote: baseRisk,
+          auditAction: "RATE_THRESHOLD_APPLIED",
+        };
+      }
+      return {
+        hasConditionalRule: true,
+        ruleType: "VALUE_THRESHOLD_PER_PAIR",
+        cessPct: 0,
+        cessAmountPerBill: 0,
+        label: "Footwear (GST 2.0): ≤ ₹2,500/pair = 5% | > ₹2,500/pair = 18% (enter unit rate to auto-apply)",
+        notificationNo: "GST 2.0 Notification No. 09/2025-CT(Rate) w.e.f. 2025-09-22",
+        penaltyRiskNote: baseRisk,
+        auditAction: "VERIFY_SUBCLASS",
+      };
+    }
     if (date >= "2022-01-01") {
       return {
         hasConditionalRule: true,
@@ -94,7 +127,7 @@ export function evaluateConditionalHsnGstRule(params: {
         gstRateOverride: 12,
         cessPct: 0,
         cessAmountPerBill: 0,
-        label: "Footwear unified 12% w.e.f. 01 Jan 2022 (historical ≤ ₹500/₹1,000 threshold removed)",
+        label: "Footwear unified 12% (01 Jan 2022 – 21 Sep 2025, legacy pre-GST 2.0)",
         notificationNo: "Notification No. 21/2021-CT(Rate) w.e.f. 2022-01-01",
         penaltyRiskNote: baseRisk,
         auditAction: "RATE_THRESHOLD_APPLIED",
@@ -116,11 +149,13 @@ export function evaluateConditionalHsnGstRule(params: {
     };
   }
 
-  // 3) Hotel Accommodation (SAC 996311 — ₹7,500 per day tariff threshold)
+  // 3) Hotel Accommodation (SAC 996311 — GST 2.0 w.e.f. 2025-09-22: ≤ ₹7,500/day = 5% w/o ITC | > ₹7,500 = 18%)
   if (code.startsWith("996311") || code === "9963") {
     if (code.startsWith("996311")) {
+      const isGst20 = date >= "2025-09-22";
+      const lowRate = isGst20 ? 5 : 12;
       if (unitPrice > 0) {
-        let rate = 12;
+        let rate = lowRate;
         if (unitPrice > 7500) rate = 18;
         else if (date < "2022-07-18" && unitPrice <= 1000) rate = 0;
         return {
@@ -129,9 +164,12 @@ export function evaluateConditionalHsnGstRule(params: {
           gstRateOverride: rate,
           cessPct: 0,
           cessAmountPerBill: 0,
-          label: `Hotel Room ₹${unitPrice.toFixed(2)}/day → ${rate}% GST (threshold ₹7,500/night)`,
-          notificationNo:
-            date >= "2022-07-18" ? "Notification No. 03/2022-CT(Rate)" : "Notification No. 11/2017-CT(Rate)",
+          label: `Hotel Room ₹${unitPrice.toFixed(2)}/day → ${rate}% GST (threshold ₹7,500/night${isGst20 ? ", GST 2.0" : ""})`,
+          notificationNo: isGst20
+            ? "GST 2.0 Notification No. 09/2025-CT(Rate) / 15/2025-CT(Rate)"
+            : date >= "2022-07-18"
+              ? "Notification No. 03/2022-CT(Rate)"
+              : "Notification No. 11/2017-CT(Rate)",
           penaltyRiskNote: baseRisk,
           auditAction: "RATE_THRESHOLD_APPLIED",
         };
@@ -141,8 +179,8 @@ export function evaluateConditionalHsnGstRule(params: {
         ruleType: "VALUE_THRESHOLD_PER_DAY",
         cessPct: 0,
         cessAmountPerBill: 0,
-        label: "Hotel Tariff Rule: ≤ ₹7,500/day = 12% | > ₹7,500/day = 18%",
-        notificationNo: "Notification No. 03/2022-CT(Rate)",
+        label: `Hotel Tariff Rule: ≤ ₹7,500/day = ${lowRate}% | > ₹7,500/day = 18%${isGst20 ? " (GST 2.0)" : ""}`,
+        notificationNo: isGst20 ? "GST 2.0 Notification No. 15/2025-CT(Rate)" : "Notification No. 03/2022-CT(Rate)",
         penaltyRiskNote: baseRisk,
         auditAction: "VERIFY_SUBCLASS",
       };
@@ -175,15 +213,22 @@ export function evaluateConditionalHsnGstRule(params: {
     };
   }
 
-  // 5) Aerated / Carbonated Waters (220210xx) — 12% Compensation Cess
+  // 5) Aerated / Carbonated Waters (220210xx) — GST 2.0 40% demerit slab (pre-2025-09-22: 28% + 12% Cess)
   if (code.startsWith("220210") || code === "2202") {
+    const isGst20 = date >= "2025-09-22";
     return {
       hasConditionalRule: true,
       ruleType: "AD_VALOREM_CESS",
-      cessPct: 12,
-      cessAmountPerBill: unitPrice > 0 && qty > 0 ? Number(((unitPrice * qty * 12) / 100).toFixed(2)) : 0,
-      label: "Aerated/Carbonated Drink: Check +12% Compensation Cess (or GST 2.0 40% slab w.e.f. 2025-09-22)",
-      notificationNo: "Notification No. 01/2017-Compensation Cess (Rate) / 09/2025-CT(Rate)",
+      gstRateOverride: isGst20 ? 40 : undefined,
+      cessPct: isGst20 ? 0 : 12,
+      cessAmountPerBill:
+        !isGst20 && unitPrice > 0 && qty > 0 ? Number(((unitPrice * qty * 12) / 100).toFixed(2)) : 0,
+      label: isGst20
+        ? "Aerated/Carbonated Drink: Rare 40% GST 2.0 demerit slab (12% Cess subsumed w.e.f. 2025-09-22)"
+        : "Aerated/Carbonated Drink: Pre-GST 2.0 28% + 12% Compensation Cess",
+      notificationNo: isGst20
+        ? "GST 2.0 Notification No. 09/2025-CT(Rate)"
+        : "Notification No. 01/2017-Compensation Cess (Rate)",
       penaltyRiskNote: baseRisk,
       auditAction: "CESS_REQUIRED",
     };

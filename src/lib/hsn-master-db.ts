@@ -217,34 +217,65 @@ export function computeItemHsnMatchPct(
   return { pct, status, matchedKeywords: matched.slice(0, 6) };
 }
 
+const GST20_EFFECTIVE_DATE = "2025-09-22";
+const GST20_RARE_40_PREFIX_RE = /^(2202|2401|2402|2403|2404|21069020|8903|9302|9614|8802)/;
+
+function applyGst20SafetyNet(
+  entry: { gstRate: number; effectiveFrom: string; notificationNo: string; source: string },
+  asOfDate: string,
+  code?: string
+): { gstRate: number; effectiveFrom: string; notificationNo: string; source: string } {
+  const target = asOfDate && /^\d{4}-\d{2}-\d{2}$/.test(asOfDate) ? asOfDate : GST20_EFFECTIVE_DATE;
+  if (target < GST20_EFFECTIVE_DATE || entry.effectiveFrom >= GST20_EFFECTIVE_DATE) return entry;
+  const cleanCode = extractCleanHsCode(code || "");
+  if (Math.abs(entry.gstRate - 28) < 0.01) {
+    const nextRate = GST20_RARE_40_PREFIX_RE.test(cleanCode) ? 40 : 18;
+    return {
+      gstRate: nextRate,
+      effectiveFrom: GST20_EFFECTIVE_DATE,
+      notificationNo:
+        nextRate === 40
+          ? "GST 2.0 Notif. 09/2025-CT(Rate) w.e.f. 2025-09-22 (Rare 40% demerit slab)"
+          : "GST 2.0 Notif. 09/2025-CT(Rate) w.e.f. 2025-09-22 (28% abolished -> 18%)",
+      source: "GST20_STATUTORY_MAP",
+    };
+  }
+  if (Math.abs(entry.gstRate - 12) < 0.01) {
+    return {
+      gstRate: 5,
+      effectiveFrom: GST20_EFFECTIVE_DATE,
+      notificationNo: "GST 2.0 Notif. 09/2025-CT(Rate) w.e.f. 2025-09-22 (12% abolished -> 5% merit)",
+      source: "GST20_STATUTORY_MAP",
+    };
+  }
+  return entry;
+}
+
 export function resolveHsnRateAsOfDate(
   rateHistory: HsnRateHistoryEntry[],
   asOfDate?: string | null,
   fallbackRate = 18,
   fallbackFrom = "2017-07-01",
-  fallbackNotif = ""
+  fallbackNotif = "",
+  hsnCode?: string
 ): { gstRate: number; effectiveFrom: string; notificationNo: string; source: string } {
   const sorted = [...(rateHistory || [])]
     .filter((e) => e && Number.isFinite(Number(e.gstRate)) && Boolean(e.effectiveFrom))
     .sort((a, b) => String(a.effectiveFrom).localeCompare(String(b.effectiveFrom)));
+  const todayIst = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
   if (sorted.length === 0) {
-    return {
-      gstRate: Number(fallbackRate) || 0,
-      effectiveFrom: fallbackFrom,
-      notificationNo: fallbackNotif,
-      source: "BASELINE",
-    };
+    return applyGst20SafetyNet(
+      {
+        gstRate: Number(fallbackRate) || 0,
+        effectiveFrom: fallbackFrom,
+        notificationNo: fallbackNotif,
+        source: "BASELINE",
+      },
+      asOfDate && /^\d{4}-\d{2}-\d{2}$/.test(asOfDate) ? asOfDate : todayIst,
+      hsnCode
+    );
   }
-  const target = asOfDate && /^\d{4}-\d{2}-\d{2}$/.test(asOfDate) ? asOfDate : "";
-  if (!target) {
-    const latest = sorted[sorted.length - 1];
-    return {
-      gstRate: Number(latest.gstRate),
-      effectiveFrom: latest.effectiveFrom,
-      notificationNo: latest.notificationNo || "",
-      source: latest.source || "",
-    };
-  }
+  const target = asOfDate && /^\d{4}-\d{2}-\d{2}$/.test(asOfDate) ? asOfDate : todayIst;
   let chosen = sorted[0];
   for (const entry of sorted) {
     if (entry.effectiveFrom <= target) {
@@ -253,12 +284,16 @@ export function resolveHsnRateAsOfDate(
       break;
     }
   }
-  return {
-    gstRate: Number(chosen.gstRate),
-    effectiveFrom: chosen.effectiveFrom,
-    notificationNo: chosen.notificationNo || "",
-    source: chosen.source || "",
-  };
+  return applyGst20SafetyNet(
+    {
+      gstRate: Number(chosen.gstRate),
+      effectiveFrom: chosen.effectiveFrom,
+      notificationNo: chosen.notificationNo || "",
+      source: chosen.source || "",
+    },
+    target,
+    hsnCode
+  );
 }
 
 let tableReady = false;
@@ -380,7 +415,8 @@ export async function lookupHsnMasterFromDb(
         safeAsOf,
         Number(row.current_gst_rate || 0),
         row.effective_from || "2017-07-01",
-        row.notification_no || ""
+        row.notification_no || "",
+        row.code
       );
       const match = itemName?.trim()
         ? computeItemHsnMatchPct(itemName, row.description)
@@ -419,6 +455,16 @@ export async function lookupHsnMasterFromDb(
 
   const fallback = lookupHsnByCode(digits);
   if (fallback) {
+    const effFb = applyGst20SafetyNet(
+      {
+        gstRate: fallback.gstRate,
+        effectiveFrom: "2017-07-01",
+        notificationNo: "Curated HSN catalog fallback",
+        source: "CURATED_CATALOG",
+      },
+      safeAsOf,
+      fallback.hsn
+    );
     const match = itemName?.trim()
       ? computeItemHsnMatchPct(itemName, fallback.description)
       : { pct: 0, status: "NA" as const, matchedKeywords: [] };
@@ -428,17 +474,17 @@ export async function lookupHsnMasterFromDb(
       matchedCode: fallback.hsn,
       type: fallback.type === "SERVICES" ? "SAC" : "HSN",
       description: fallback.description,
-      gstRate: fallback.gstRate,
-      currentGstRate: fallback.gstRate,
-      effectiveFrom: "2017-07-01",
-      notificationNo: "Curated HSN catalog fallback",
-      rateSource: "CURATED_CATALOG",
+      gstRate: effFb.gstRate,
+      currentGstRate: effFb.gstRate,
+      effectiveFrom: effFb.effectiveFrom,
+      notificationNo: effFb.notificationNo,
+      rateSource: effFb.source,
       rateHistory: [
         {
-          effectiveFrom: "2017-07-01",
-          gstRate: fallback.gstRate,
-          notificationNo: "Curated HSN catalog fallback",
-          source: "CURATED_CATALOG",
+          effectiveFrom: effFb.effectiveFrom,
+          gstRate: effFb.gstRate,
+          notificationNo: effFb.notificationNo,
+          source: effFb.source,
         },
       ],
       asOfDate: safeAsOf,

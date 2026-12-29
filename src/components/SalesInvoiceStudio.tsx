@@ -648,8 +648,8 @@ function buildTallyXmlCustomsDutyLegs(params: {
       hsnCode: "",
       gstRate: s.gstRate,
       isRcm: false,
-      itemDescription: `INPUT IGST ${s.gstRate}%`,
-      description: `Import BOE Input IGST @ ${s.gstRate}% (GSTR-2B 4A(1))${boeLabel}`,
+      itemDescription: `GST Credit IGST ${s.gstRate}%`,
+      description: `Import BOE GST Credit IGST @ ${s.gstRate}% (GSTR-2B 4A(1))${boeLabel}`,
     });
   }
   const totalDutyPayable = Number((bcdAmt + swsAmt + caidcAmt + fineAmt + igstSum).toFixed(2));
@@ -3801,8 +3801,11 @@ export function SalesInvoiceStudio({
       const cessAmt = Number(((taxableValue * cessPct) / 100).toFixed(2));
       const gstAmt = Number((gstOnlyAmt + cessAmt).toFixed(2));
       const igstAmt = isInterState ? gstOnlyAmt : 0;
-      const cgstAmt = isInterState ? 0 : Number((gstOnlyAmt / 2).toFixed(2));
-      const sgstAmt = isInterState ? 0 : Number((gstOnlyAmt - cgstAmt).toFixed(2));
+      // Equal half-rate computation: CGST and SGST must ALWAYS be identical under Indian GST law (Sec 9 CGST + SGST)
+      const halfGstAmt = isInterState ? 0 : Number(((taxableValue * (gstPct / 2)) / 100).toFixed(2));
+      const cgstAmt = halfGstAmt;
+      const sgstAmt = halfGstAmt;
+      const exactGstAmt = Number((isInterState ? igstAmt + cessAmt : cgstAmt + sgstAmt + cessAmt).toFixed(2));
       return {
         ...r,
         qtyNum: qty,
@@ -3815,11 +3818,11 @@ export function SalesInvoiceStudio({
         gstPct,
         cessPct,
         cessAmt,
-        gstAmt,
+        gstAmt: exactGstAmt,
         igstAmt,
         cgstAmt,
         sgstAmt,
-        lineTotal: Number((txValue + (r.isRcm ? 0 : gstAmt)).toFixed(2)),
+        lineTotal: Number((txValue + (r.isRcm ? 0 : exactGstAmt)).toFixed(2)),
       };
     });
 
@@ -3856,8 +3859,10 @@ export function SalesInvoiceStudio({
     const additionalTaxableNetInr = Number(
       addDetails.reduce((s, a) => s + a.taxableBasis * fxRateSafe, 0).toFixed(2)
     );
-    const addCgst = isInterState ? 0 : Number((additionalTaxNet / 2).toFixed(2));
-    const addSgst = isInterState ? 0 : Number((additionalTaxNet - addCgst).toFixed(2));
+    const addCgst = isInterState
+      ? 0
+      : Number(addDetails.reduce((s, a) => s + Number(((a.taxableBasis * (a.gstPct / 2)) / 100).toFixed(2)), 0).toFixed(2));
+    const addSgst = addCgst;
     const cgstTotal = Number(
       (
         rowDetails.filter((r) => !r.isRcm).reduce((s, r) => s + r.cgstAmt, 0) +
@@ -5657,7 +5662,7 @@ export function SalesInvoiceStudio({
             hsnCode: computed.rowDetails[0]?.hsnCode ?? "",
             gstRate: Number(boeIgstPct) || 0,
             isRcm: false,
-            itemDescription: `Input IGST on Import BOE (Sec 3(7) ITC)`,
+            itemDescription: `GST Credit IGST on Import BOE (Sec 3(7) ITC)`,
             description: `Recoverable Customs IGST @ ${boeIgstPct}% on (Assessable+BCD+SWS) -> Excluded from AS-2 Cost`,
           });
         }
@@ -7033,7 +7038,7 @@ export function SalesInvoiceStudio({
                     debit: Number(s.igstAmount.toFixed(2)),
                     credit: 0,
                     gstRate: s.gstRate,
-                    description: `Import BOE Input IGST @ ${s.gstRate}% (GSTR-2B 4A(1))${boeLabel}`,
+                    description: `Import BOE GST Credit IGST @ ${s.gstRate}% (GSTR-2B 4A(1))${boeLabel}`,
                   })),
                 ...(as2CustomsPayable > 0
                   ? [
@@ -8667,7 +8672,7 @@ export function SalesInvoiceStudio({
         const ledgerName =
           exactAcc && exactRate !== null && Math.abs(exactRate - rate) < 0.05
             ? exactAcc.name
-            : ensureLedger(`INPUT IGST ${rate}%`, "Duties & Taxes");
+            : ensureLedger(`GST Credit IGST ${rate}%`, "Duties & Taxes");
         ledgerLegs.push({ ledgerName, drMinusCr: amt, gstRate: rate });
       }
       const dutySum = Number((bcdAmt + swsAmt + caidcAmt + fineAmt + igstTotal).toFixed(2));
@@ -8702,7 +8707,7 @@ export function SalesInvoiceStudio({
         isPartyLedger: true,
       });
       const taxCreditLeg = isSales || isSalesDebitNote;
-      const taxPrefix = taxPoolIsOutput ? "OUTPUT" : "INPUT";
+      const taxPrefix = taxPoolIsOutput ? "GST Liability" : "GST Credit";
       if (!isCommercialNote) {
         if (isInterState && igstAmt > 0) {
           const lName = accName(resolvedIgstLedgerId || resolvedGstLedgerId, `${taxPrefix} IGST ${dominantGstRate}%`);
@@ -9767,7 +9772,26 @@ export function SalesInvoiceStudio({
       } else if (trade) {
         setEwbTransporterName(trade);
       }
-      onStatus(`Verified ${target.toUpperCase()} GSTIN ${clean}${trade ? ` — ${trade}` : ""} ✓`);
+      if (trade && json.source && !String(json.source).toUpperCase().includes("CACHE")) {
+        void fetch("/api/gst/lookup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tenantId,
+            gstin: clean,
+            tradeName: trade,
+            legalName: String(json.legalName || trade),
+            address: addr,
+            stateName: st,
+            stateCode: clean.slice(0, 2),
+            pincode: pin,
+            pan: clean.slice(2, 12),
+            status: String(json.status || "Active"),
+            taxpayerType: String(json.taxpayerType || (target === "transporter" ? "Transporter" : "")),
+          }),
+        }).catch(() => {});
+      }
+      onStatus(`Verified ${target.toUpperCase()} GSTIN ${clean}${trade ? ` — ${trade}` : ""} (saved in DB cache) ✓`);
     } catch (err) {
       onError(err instanceof Error ? err.message : "GSTIN verification failed");
     }
@@ -15245,7 +15269,20 @@ export function SalesInvoiceStudio({
                 <span>
                   Total Qty:{" "}
                   <strong className="text-slate-900">
-                    {computed.rowDetails.reduce((s, r) => s + r.qtyNum, 0)} {computed.rowDetails[0]?.unit || "pcs"}
+                    {(() => {
+                      const activeRows = computed.rowDetails.filter(
+                        (x) => x.description.trim() || x.rateNum > 0
+                      );
+                      if (activeRows.length === 0) return "0";
+                      const byUnit = new Map<string, number>();
+                      for (const x of activeRows) {
+                        const u = (x.unit || "PCS").trim().toUpperCase();
+                        byUnit.set(u, Number(((byUnit.get(u) || 0) + x.qtyNum).toFixed(4)));
+                      }
+                      return Array.from(byUnit.entries())
+                        .map(([u, q]) => `${q} ${u}`)
+                        .join(" + ");
+                    })()}
                   </strong>
                 </span>
                 <span>
@@ -15404,12 +15441,13 @@ export function SalesInvoiceStudio({
                                   }
                                   className="rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono"
                                 >
-                                  <option value="0">0% GST</option>
-                                  <option value="5">5% GST</option>
-                                  <option value="12">12% GST</option>
-                                  <option value="18">18% GST</option>
-                                  <option value="28">28% GST</option>
-                                  <option value="40">40% GST (GST 2.0)</option>
+                                  <option value="0">0% GST (Nil)</option>
+                                  <option value="3">3% GST (Gold/Bullion)</option>
+                                  <option value="5">5% GST (GST 2.0 Merit)</option>
+                                  <option value="18">18% GST (GST 2.0 Std)</option>
+                                  <option value="40">40% GST (Rare/Demerit)</option>
+                                  <option value="12">12% GST (Legacy pre-22 Sep 25)</option>
+                                  <option value="28">28% GST (Legacy pre-22 Sep 25)</option>
                                 </select>
                                 <label className="inline-flex items-center gap-1 cursor-pointer">
                                   <input
@@ -15892,7 +15930,7 @@ export function SalesInvoiceStudio({
                       <div className="flex justify-between text-slate-700 text-xs">
                         <span>
                           {accounts.find((t) => t.id === (resolvedIgstLedgerId || resolvedGstLedgerId))?.name ||
-                            (taxPoolIsOutput ? "Output IGST" : "Input IGST (Credit)")}{" "}
+                            (taxPoolIsOutput ? "GST Liability IGST" : "GST Credit IGST")}{" "}
                           (IGST)
                         </span>
                         <span className="font-mono font-bold text-slate-900">₹{formatInr(Number((computed.igstTotal * computed.fxRate).toFixed(2)))}</span>
@@ -15902,7 +15940,7 @@ export function SalesInvoiceStudio({
                         <div className="flex justify-between text-slate-700 text-xs">
                           <span>
                             {accounts.find((t) => t.id === (resolvedCgstLedgerId || resolvedGstLedgerId))?.name ||
-                              (taxPoolIsOutput ? "Output CGST" : "Input CGST (Credit)")}{" "}
+                              (taxPoolIsOutput ? "GST Liability CGST" : "GST Credit CGST")}{" "}
                             — CGST
                           </span>
                           <span className="font-mono font-bold text-slate-900">₹{formatInr(Number((computed.cgstTotal * computed.fxRate).toFixed(2)))}</span>
@@ -15910,7 +15948,7 @@ export function SalesInvoiceStudio({
                         <div className="flex justify-between text-slate-700 text-xs">
                           <span>
                             {accounts.find((t) => t.id === (resolvedSgstLedgerId || resolvedGstLedgerId))?.name ||
-                              (taxPoolIsOutput ? "Output SGST" : "Input SGST (Credit)")}{" "}
+                              (taxPoolIsOutput ? "GST Liability SGST" : "GST Credit SGST")}{" "}
                             — SGST
                           </span>
                           <span className="font-mono font-bold text-slate-900">₹{formatInr(Number((computed.sgstTotal * computed.fxRate).toFixed(2)))}</span>
@@ -18143,13 +18181,13 @@ export function SalesInvoiceStudio({
                     }}
                     className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold"
                   >
-                    <option value="0">0%</option>
-                    <option value="3">3%</option>
-                    <option value="5">5%</option>
-                    <option value="12">12%</option>
-                    <option value="18">18%</option>
-                    <option value="28">28%</option>
-                    <option value="40">40%</option>
+                    <option value="0">0% (Nil)</option>
+                    <option value="3">3% (Gold)</option>
+                    <option value="5">5% (Merit)</option>
+                    <option value="18">18% (Std)</option>
+                    <option value="40">40% (Rare)</option>
+                    <option value="12">12% (Legacy)</option>
+                    <option value="28">28% (Legacy)</option>
                   </select>
                 </div>
                 <div>
@@ -18233,8 +18271,8 @@ export function SalesInvoiceStudio({
                       setEditingAccountId(null);
                       setNewLedgerName(
                         isSales
-                          ? `OUTPUT ${isInterState ? "IGST" : "CGST"} ${isInterState ? rateNum : rateNum / 2}%`
-                          : `INPUT ${isImportPurchaseMode || isInterState ? "IGST" : "CGST"} ${isImportPurchaseMode || isInterState ? rateNum : rateNum / 2}%`
+                          ? `GST Liability ${isInterState ? "IGST" : "CGST"} ${isInterState ? rateNum : rateNum / 2}%`
+                          : `GST Credit ${isImportPurchaseMode || isInterState ? "IGST" : "CGST"} ${isImportPurchaseMode || isInterState ? rateNum : rateNum / 2}%`
                       );
                       setNewLedgerGroup(isSales ? "LIABILITY" : "ASSET");
                       setNewLedgerSubGroup("Duties & Taxes");
@@ -18291,7 +18329,7 @@ export function SalesInvoiceStudio({
                       </select>
                       {rateMismatch && (
                         <div className="mt-1 text-[10px] font-semibold text-amber-700">
-                          Note: No dedicated {isImportPurchaseMode || isInterState ? `INPUT IGST ${rowRateNum}%` : `INPUT CGST ${targetLedgerRate}%`} ledger found — click &quot;+ Create Tax Ledger&quot; to add one.
+                          Note: No dedicated {isImportPurchaseMode || isInterState ? `GST Credit IGST ${rowRateNum}%` : `GST Credit CGST ${targetLedgerRate}%`} ledger found — click &quot;+ Create Tax Ledger&quot; to add one.
                         </div>
                       )}
                     </>
@@ -19686,14 +19724,14 @@ export function SalesInvoiceStudio({
                           onChange={(e) => setNewItemGstRate(e.target.value)}
                           className="rounded border border-slate-300 bg-white px-2 py-1.5 font-mono font-bold"
                         >
-                          <option value="0">0% GST</option>
-                          <option value="0.25">0.25% GST</option>
-                          <option value="3">3% GST</option>
-                          <option value="5">5% GST</option>
-                          <option value="12">12% GST</option>
-                          <option value="18">18% GST</option>
-                          <option value="28">28% GST</option>
-                          <option value="40">40% GST (GST 2.0)</option>
+                          <option value="0">0% GST (Nil)</option>
+                          <option value="0.25">0.25% GST (Rough Stones)</option>
+                          <option value="3">3% GST (Gold/Bullion)</option>
+                          <option value="5">5% GST (GST 2.0 Merit)</option>
+                          <option value="18">18% GST (GST 2.0 Std)</option>
+                          <option value="40">40% GST (Rare/Demerit)</option>
+                          <option value="12">12% GST (Legacy pre-22 Sep 25)</option>
+                          <option value="28">28% GST (Legacy pre-22 Sep 25)</option>
                         </select>
                       </div>
                       <div className="pt-1 border-t border-slate-200 space-y-1.5">
@@ -24120,12 +24158,12 @@ export function SalesInvoiceStudio({
                             >
                               <option value="0">0% (Exempt/Nil)</option>
                               <option value="0.25">0.25%</option>
-                              <option value="3">3%</option>
-                              <option value="5">5%</option>
-                              <option value="12">12%</option>
-                              <option value="18">18%</option>
-                              <option value="28">28%</option>
-                              <option value="40">40%</option>
+                              <option value="3">3% (Gold)</option>
+                              <option value="5">5% (Merit)</option>
+                              <option value="18">18% (Std)</option>
+                              <option value="40">40% (Rare)</option>
+                              <option value="12">12% (Legacy)</option>
+                              <option value="28">28% (Legacy)</option>
                             </select>
                           </div>
                         </div>
