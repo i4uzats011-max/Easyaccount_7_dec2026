@@ -1000,8 +1000,20 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
   useEffect(() => {
     if (entityAccounts.length >= 2) {
-      const nextDr = !entityAccounts.some((a) => a.id === debitAccountId) ? entityAccounts[0].id : null;
-      const nextCr = !entityAccounts.some((a) => a.id === creditAccountId) ? entityAccounts[1].id : null;
+      const isTaxOrSales = (a: (typeof entityAccounts)[number]) =>
+        /\b(sales|output\s*(cgst|sgst|igst|utgst|cess)|duties\s*&?\s*tax)\b/i.test(`${a.name} ${a.sub_group || ""}`);
+      const bankOrCash =
+        entityAccounts.find((a) => a.is_bank_account) ||
+        entityAccounts.find((a) => a.account_group === "ASSET" && /\b(bank|hdfc|icici|sbi|axis|kotak|yes bank|pnb|bob|cash)\b/i.test(`${a.name} ${a.parent_group_name || ""}`));
+      const partyOrExp =
+        entityAccounts.find((a) => !isTaxOrSales(a) && a.id !== bankOrCash?.id && /bank\s*charges?/i.test(a.name)) ||
+        entityAccounts.find((a) => !isTaxOrSales(a) && a.id !== bankOrCash?.id && a.account_group === "EXPENSE") ||
+        entityAccounts.find((a) => !isTaxOrSales(a) && a.id !== bankOrCash?.id && /creditor|supplier|payable/i.test(`${a.parent_group_name || ""} ${a.sub_group || ""}`)) ||
+        entityAccounts.find((a) => !isTaxOrSales(a) && a.id !== bankOrCash?.id);
+      const preferredDr = partyOrExp?.id || entityAccounts[0].id;
+      const preferredCr = (bankOrCash && bankOrCash.id !== preferredDr ? bankOrCash.id : entityAccounts.find((a) => a.id !== preferredDr)?.id) || entityAccounts[1].id;
+      const nextDr = !entityAccounts.some((a) => a.id === debitAccountId) ? preferredDr : null;
+      const nextCr = !entityAccounts.some((a) => a.id === creditAccountId) ? preferredCr : null;
       if (nextDr || nextCr) {
         queueMicrotask(() => {
           if (nextDr) setDebitAccountId(nextDr);
@@ -5541,7 +5553,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         className="flex-1 min-w-0 rounded-lg border border-slate-300 px-2.5 py-2"
                       >
                         {entityAccounts
-                          .filter((a, idx) => idx < 150 || a.id === debitAccountId)
+                          .filter((a, idx) => idx < 600 || a.id === debitAccountId)
                           .map((a) => (
                             <option key={a.id} value={a.id}>
                               {a.name}
@@ -5571,7 +5583,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         className="flex-1 min-w-0 rounded-lg border border-slate-300 px-2.5 py-2"
                       >
                         {entityAccounts
-                          .filter((a, idx) => idx < 150 || a.id === creditAccountId)
+                          .filter((a, idx) => idx < 600 || a.id === creditAccountId)
                           .map((a) => (
                             <option key={a.id} value={a.id}>
                               {a.name}

@@ -70,7 +70,7 @@ export const MISMATCH_CATEGORY_META: Record<
   INVOICE_NO_MISMATCH: { label: "Invoice No. Mismatch", shortLabel: "Inv No.", pillClass: "bg-indigo-50 text-indigo-900 border-indigo-300" },
   GSTIN_MISMATCH: { label: "GSTIN Mismatch", shortLabel: "GSTIN", pillClass: "bg-fuchsia-50 text-fuchsia-900 border-fuchsia-300" },
   TAXABLE_MISMATCH: { label: "Taxable Value Mismatch", shortLabel: "Taxable", pillClass: "bg-amber-50 text-amber-950 border-amber-300" },
-  INVOICE_VALUE_MISMATCH: { label: "Invoice Value Mismatch", shortLabel: "Inv Val", pillClass: "bg-orange-50 text-orange-950 border-orange-300" },
+  INVOICE_VALUE_MISMATCH: { label: "Reconciled — Invoice Value Not Match", shortLabel: "Rec · Inv Val", pillClass: "bg-teal-50 text-teal-900 border-teal-300" },
   TAX_RATE_MISMATCH: { label: "Tax / Rate Not Match", shortLabel: "Tax/Rate", pillClass: "bg-rose-50 text-rose-900 border-rose-300" },
   PERIOD_MISMATCH: { label: "Period Mismatch", shortLabel: "Period", pillClass: "bg-purple-50 text-purple-900 border-purple-300" },
   MISSING_BOE: { label: "Missing BOE / Port", shortLabel: "No BOE", pillClass: "bg-cyan-50 text-cyan-950 border-cyan-300" },
@@ -492,8 +492,11 @@ export function buildGstReconReport(input: {
     const bSgst = split.sgst * sign;
     const bCess = split.cess * sign;
     const bTax = split.taxTotal * sign;
-    // Import Purchase & GL-recovered vouchers enforce Taxable + GST = Invoice Total for reconciliation
-    const bTot = isImportRow || glFallback ? Number((txval + bTax).toFixed(2)) : num(v.total_amount) * sign;
+    // Preserve actual voucher total_amount when present so Taxable+GST vs Invoice Total differences surface under "Reconciled — Invoice Value Not Match"
+    const bTot =
+      glFallback || Math.abs(num(v.total_amount)) <= 0.01
+        ? Number((txval + bTax).toFixed(2))
+        : num(v.total_amount) * sign;
 
     sec.booksCount += 1;
     sec.booksTaxable = Number((sec.booksTaxable + txval).toFixed(2));
@@ -611,7 +614,7 @@ export function buildGstReconReport(input: {
       pSgst = num(matchedPortal.samt);
       pTax = Number((pIgst + pCgst + pSgst + num(matchedPortal.csamt)).toFixed(2));
       const rawPTot = num(matchedPortal.val);
-      pTot = isImportRow || Math.abs(rawPTot) <= 0.01 ? Number((pTaxable + pTax).toFixed(2)) : rawPTot;
+      pTot = Math.abs(rawPTot) <= 0.01 ? Number((pTaxable + pTax).toFixed(2)) : rawPTot;
       portalPeriod = toMmYyyy(matchedPortal.ret_period || "") || matchedPortal.ret_period || portalPeriod;
 
       const diffTaxable = Math.abs(Math.abs(txval) - Math.abs(pTaxable));
@@ -662,6 +665,11 @@ export function buildGstReconReport(input: {
             mismatchCategory = "PERIOD_MISMATCH";
             reason = `BOE 5/5 Matched ✓ (No., Date, Port, Taxable & GST) — Filing Period differs (Books ${postingPeriod} vs Portal ${portalPeriod})`;
             actionHint = `Shift Effective Date to ${portalPeriod} so ITC aligns with ICEGATE / GSTR-2B filing period.`;
+          } else if (diffInvVal > 1) {
+            bucket = "RECONCILED";
+            mismatchCategory = "INVOICE_VALUE_MISMATCH";
+            reason = `BOE Reconciled (5/5: Taxable + IGST ✓) — Invoice Value Not Match: ₹${signedDispInvDiff} (Books ₹${Math.abs(bTot).toFixed(2)} vs Portal ₹${Math.abs(pTot).toFixed(2)})`;
+            actionHint = "ITC Safe (BOE, Date, Port, Taxable & IGST match). Check customs fine/penalty, round-off, or non-GST additions in total.";
           } else {
             bucket = "RECONCILED";
             mismatchCategory = "MATCHED";
@@ -738,10 +746,10 @@ export function buildGstReconReport(input: {
         reason = `Tax / Rate Mismatch: Tax diff ₹${signedDispTaxDiff} (Books ₹${Math.abs(bTax).toFixed(2)} vs Portal ₹${Math.abs(pTax).toFixed(2)})`;
         actionHint = "Verify GST rate % / credit note on voucher vs portal; ask supplier to amend in GSTR-1A or Reject in IMS.";
       } else {
-        bucket = "MISMATCHED";
+        bucket = "RECONCILED";
         mismatchCategory = "INVOICE_VALUE_MISMATCH";
-        reason = `Invoice Total Mismatch: ₹${signedDispInvDiff} (Books ₹${Math.abs(bTot).toFixed(2)} vs Portal ₹${Math.abs(pTot).toFixed(2)})`;
-        actionHint = "Check round-off, TCS, or non-GST line items added to invoice total.";
+        reason = `Reconciled (Taxable + GST ✓) — Invoice Value Not Match: ₹${signedDispInvDiff} (Books ₹${Math.abs(bTot).toFixed(2)} vs Portal ₹${Math.abs(pTot).toFixed(2)})`;
+        actionHint = "ITC Safe (Taxable & GST match). Check round-off, TCS u/s 206C, or non-GST line additions in Invoice Total.";
       }
     } else if (uncertainReason) {
       bucket = "UNCERTAIN";

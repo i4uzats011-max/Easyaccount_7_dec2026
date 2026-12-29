@@ -98,7 +98,7 @@ function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
       ctin: (ctin || String(inv.ctin || "")).toUpperCase(),
       partyName: partyName || String(inv.trdnm || inv.partyName || (isImpSec ? "Customs Import" : "")),
       inum,
-      idt: String(inv.idt || inv.nt_dt || inv.boedt || inv.bedt || inv.refdt || inv.docdt || boeObj?.boedt || boeObj?.bedt || ""),
+      idt: String(inv.idt || inv.nt_dt || inv.boedt || inv.bedt || inv.refdt || inv.recvdt || inv.docdt || boeObj?.boedt || boeObj?.bedt || boeObj?.refdt || ""),
       pos: String(inv.pos || ""),
       txval: Number(txval.toFixed(2)),
       iamt: Number(iamt.toFixed(2)),
@@ -107,7 +107,7 @@ function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
       csamt: Number(csamt.toFixed(2)),
       val: Number(val.toFixed(2)),
       boeNo: boeNoRaw || (isImpSec ? inum : ""),
-      portCode: String(inv.portcd || inv.portcode || inv.portCode || boeObj?.portcd || boeObj?.portcode || ""),
+      portCode: String(inv.portcd || inv.portcode || inv.portCode || inv.port_code || inv.prtcd || boeObj?.portcd || boeObj?.portcode || boeObj?.port_code || ""),
       imsAction: "PENDING",
     });
   };

@@ -248,12 +248,12 @@ const HEADING_SPECS: Record<
   },
   INVOICE_TOTAL_DIFF: {
     order: 10,
-    heading: "10. Invoice Total / Round-Off / TCS Variance",
-    shortLabel: "Inv Total Diff",
+    heading: "10. Reconciled — Invoice Value Not Match (Round-Off / TCS / Non-GST)",
+    shortLabel: "Rec · Inv Val",
     severity: "LOW",
-    statutoryRef: "GSTR-1 vs 2B Total Check",
+    statutoryRef: "GSTR-1 vs 2B Total Check (ITC Safe)",
     recommendedAction:
-      "Check round-off, TCS u/s 206C, or non-GST line additions. Usually low risk when taxable & tax heads match.",
+      "Taxable & GST match (Reconciled / ITC Safe). Review round-off, TCS u/s 206C, customs fine, or non-GST additions causing Invoice Total difference.",
   },
 };
 
