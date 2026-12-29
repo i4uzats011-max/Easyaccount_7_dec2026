@@ -8296,6 +8296,34 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         </div>
       )}
 
+      {/* Global Floating Error Banner (never hidden behind E-Way / Alter / Recon modals!) */}
+      {errorBanner && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[140] w-[92vw] max-w-xl rounded-2xl border-2 border-rose-400 bg-rose-700 text-white shadow-2xl px-4 py-3 flex items-start justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="h-5 w-5 text-rose-100 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold tracking-wide uppercase text-rose-100">
+                Action Could Not Complete — Error
+              </div>
+              <div className="text-xs font-semibold leading-snug break-words">
+                {errorBanner}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setErrorBanner(null)}
+            className="shrink-0 rounded-lg bg-white/20 hover:bg-white/30 px-3 py-1.5 text-[11px] font-bold"
+          >
+            Close
+          </button>
+        </div>
+      )}
+
       {activeTab !== "ai" && (
         <SmartErpChatbot
           mode="floating"

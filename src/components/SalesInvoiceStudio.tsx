@@ -2363,6 +2363,7 @@ export function SalesInvoiceStudio({
     source: string;
   } | null>(null);
   const [ewbResult, setEwbResult] = useState<string | null>(null);
+  const [ewbError, setEwbError] = useState<string | null>(null);
   const [uploadFiles, setUploadFiles] = useState<FileList | null>(null);
   const [shareDocName, setShareDocName] = useState("");
   const [shareDocUrl, setShareDocUrl] = useState("");
@@ -8536,30 +8537,55 @@ export function SalesInvoiceStudio({
           ...(creds.pincode && !currentEntity.pincode ? { pincode: creds.pincode } : {}),
         }),
       });
-      if (!res.ok) return false;
+      if (!res.ok) {
+        const ej = await res.json().catch(() => ({}));
+        const msg = String(ej.error || `Failed to save API credentials (HTTP ${res.status})`);
+        setEwbError(msg);
+        onError(msg);
+        return false;
+      }
       await onReloadWorkspace();
-      onStatus("E-Way / E-Invoice API credentials encrypted & saved permanently for future bills ✓");
+      setEwbError(null);
+      onStatus("Your E-Way Bill API User ID & Password are encrypted & saved permanently for this company ✓");
       return true;
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Network error saving E-Way credentials";
+      setEwbError(msg);
+      onError(msg);
       return false;
     }
   }
 
   async function handleGenerateEwayBill(opts?: { testMode?: boolean; credsSavedJustNow?: boolean }) {
-    if (!currentEntity) return;
+    if (!currentEntity) {
+      const msg = "Select a company before generating an E-Way Bill.";
+      setEwbError(msg);
+      onError(msg);
+      return;
+    }
     const isTest = opts?.testMode ?? false;
     if (!isTest && !opts?.credsSavedJustNow && !hasRequiredEwayCreds(currentEntity)) {
+      const msg = "Save your E-Way Bill API User ID & Password once below — they are stored encrypted & reused automatically for every bill.";
+      setEwbError(msg);
       setShowEwayPopup(true);
       setEwayForceOpenCreds(true);
-      onStatus("Enter your NIC / GSP API User ID & Password once — saved encrypted & reused on every future bill.");
+      onStatus(msg);
       return;
     }
     setBusy(true);
     onError(null);
     setEwbResult(null);
+    setEwbError(null);
     try {
-      const cleanFromPin = normalizePincode(fromPincode || dispatchFromPincode || currentEntity.pincode || "");
-      const cleanToPin = normalizePincode(toPincode || consigneePincode || "");
+      const isImpBoe = !isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()));
+      const portCode = boePortCode.trim().toUpperCase();
+      const portMeta = isImpBoe ? ICD_PORT_DIRECTORY[portCode] : undefined;
+      const cleanFromPin = normalizePincode(
+        fromPincode || dispatchFromPincode || (isImpBoe && portMeta ? String(portMeta.pincode) : !isImpBoe && isSales ? currentEntity.pincode : "") || ""
+      );
+      const cleanToPin = normalizePincode(
+        toPincode || consigneePincode || (!isSales ? currentEntity.pincode || extractPincodeFromText(currentEntity.address || "") : "") || ""
+      );
       let effectiveDist = Number(ewbDistanceKm) || 0;
       if (effectiveDist <= 0 && isValidIndianPincode(cleanFromPin) && isValidIndianPincode(cleanToPin)) {
         const calc = await recalculatePinDistance({
@@ -8571,30 +8597,73 @@ export function SalesInvoiceStudio({
         if (calc?.distanceKm) effectiveDist = calc.distanceKm;
       }
 
-      const invNo = sanitizeNicDocNo(savedInvoice?.voucher_number ?? customVoucherNo) || `${activeSeries.prefix}-DRAFT`;
+      const validRows = computed.rowDetails.filter((r) => Boolean(r.description?.trim()) && r.qtyNum > 0);
+      if (validRows.length === 0) {
+        throw new Error("Add at least 1 item with quantity > 0 before generating an E-Way Bill.");
+      }
+
+      const invNo = isImpBoe
+        ? sanitizeNicDocNo(boeNumber.trim() || supplierInvoiceNo.trim() || savedInvoice?.voucher_number || customVoucherNo) || `${activeSeries.prefix}-DRAFT`
+        : sanitizeNicDocNo(savedInvoice?.voucher_number ?? customVoucherNo) || `${activeSeries.prefix}-DRAFT`;
       const docDate = toDmyDateIst(postingDate || todayDmyIst());
-      const fromState =
-        Number((currentEntity.gstin ?? "").slice(0, 2)) ||
-        indianPincodeToState(cleanFromPin)?.stateCode ||
+      const entityStateCode =
+        Number((consigneeGstin || currentEntity.gstin || "").slice(0, 2)) ||
+        indianPincodeToState(cleanToPin || currentEntity.pincode || "")?.stateCode ||
         0;
       const billToPin = normalizePincode(partyPincode || "");
       const billToState =
         Number(partyGstin.slice(0, 2)) ||
         indianPincodeToState(billToPin)?.stateCode ||
-        fromState;
+        entityStateCode;
+      const portStateCode =
+        indianPincodeToState(cleanFromPin)?.stateCode ||
+        portMeta?.stateCode ||
+        0;
       const shipToState =
         Number((consigneeGstin || partyGstin).slice(0, 2)) ||
         indianPincodeToState(cleanToPin)?.stateCode ||
-        billToState;
+        (isSales ? billToState : entityStateCode);
       const salesHeadName = resolvedMainAccObj?.name || "";
       const ewbSubHint = `${alteringVoucher?.voucher_type || ""} ${savedInvoice?.voucher_sub_type || ""} ${alteringVoucher?.voucher_sub_type || ""} ${activeSeries?.name || ""} ${activeSeries?.docType || ""}`;
-      const ewbDocType = computed.isBillOfSupply
-        ? "BIL"
-        : /credit[_\s]*note/i.test(ewbSubHint)
-          ? "CNT"
-          : /challan/i.test(ewbSubHint)
-            ? "CHL"
-            : "INV";
+      const ewbDocType = isImpBoe
+        ? "BOE"
+        : computed.isBillOfSupply
+          ? "BIL"
+          : /credit[_\s]*note/i.test(ewbSubHint)
+            ? "CNT"
+            : /challan/i.test(ewbSubHint)
+              ? "CHL"
+              : "INV";
+
+      const impItemList = validRows.map((r) => {
+        const erpItemName = r.description.trim();
+        const boeItemDesc = stripBoeDescPrefix(r.extraDescription) || erpItemName;
+        const rowSalesHead = (primaryGroupAccounts.find((a) => a.id === r.salesLedgerId)?.name || salesHeadName).trim();
+        const picked = resolveMlHsCode({
+          explicitHsn: r.hsnCode,
+          itemDescription: erpItemName,
+          salesHeadName: rowSalesHead,
+          forGoodsEway: true,
+        });
+        return {
+          productName: erpItemName,
+          productDesc: boeItemDesc,
+          hsnCode: Number(extractCleanHsCode(picked.hsn)) || 0,
+          quantity: r.qtyNum || 1,
+          qtyUnit: normalizeNicUqc(r.unit),
+          taxableAmount: Number((r.taxableValueInr || 0).toFixed(2)),
+          sgstRate: 0,
+          cgstRate: 0,
+          igstRate: Number(r.gstPct || 0),
+        };
+      });
+      const impTotalValue = Number(impItemList.reduce((s, it) => s + it.taxableAmount, 0).toFixed(2));
+      const impComputedIgst = Number(
+        impItemList.reduce((s, it) => s + Number(((it.taxableAmount * it.igstRate) / 100).toFixed(2)), 0).toFixed(2)
+      );
+      const impIgstValue = computed.boeIgstItcAmt > 0 ? Number(computed.boeIgstItcAmt.toFixed(2)) : impComputedIgst;
+      const impOtherValue = Number((computed.fineAmt || 0).toFixed(2));
+      const impTotInvValue = Number((impTotalValue + impIgstValue + impOtherValue).toFixed(2));
 
       const res = await fetch("/api/gst/gsp", {
         method: "POST",
@@ -8604,37 +8673,53 @@ export function SalesInvoiceStudio({
           entityId: currentEntity.id,
           testMode: isTest,
           supplyType: isSales ? "O" : "I",
+          subSupplyType: isImpBoe ? "2" : isSales && isImportExportContext ? "3" : "1",
           docType: ewbDocType,
           docNo: invNo,
           docDate,
-          transactionType: showShipTo && consigneeAddress ? 2 : 1,
-          fromGstin: isSales ? currentEntity.gstin || "" : partyGstin || "",
-          fromTrdName: isSales ? currentEntity.name : partyName || "Supplier",
-          fromAddr1: isSales
-            ? `${dispatchFromAddress || currentEntity.address || currentEntity.branch_name || ""}`
-            : buyerAddress || "",
-          fromPlace: isSales
-            ? pinDistanceMeta?.fromPlace || dispatchFromState || currentEntity.branch_name || ""
-            : buyerState || "",
+          transactionType: isImpBoe
+            ? (portStateCode && entityStateCode && shipToState && shipToState !== entityStateCode ? 2 : 1)
+            : showShipTo && consigneeAddress
+              ? 2
+              : 1,
+          fromGstin: isImpBoe ? "URP" : isSales ? currentEntity.gstin || "" : partyGstin || "",
+          fromTrdName: isImpBoe
+            ? (dispatchFromName || partyName || "OVERSEAS SUPPLIER").trim()
+            : isSales
+              ? currentEntity.name
+              : partyName || "Supplier",
+          fromAddr1: isImpBoe
+            ? (dispatchFromAddress || portMeta?.addr1 || "").trim()
+            : isSales
+              ? `${dispatchFromAddress || currentEntity.address || currentEntity.branch_name || ""}`
+              : buyerAddress || "",
+          fromPlace: isImpBoe
+            ? (pinDistanceMeta?.fromPlace || portMeta?.place || dispatchFromState || "").trim()
+            : isSales
+              ? pinDistanceMeta?.fromPlace || dispatchFromState || currentEntity.branch_name || ""
+              : buyerState || "",
           fromPincode: isValidIndianPincode(cleanFromPin) ? Number(cleanFromPin) : undefined,
-          fromStateCode: isSales ? fromState : billToState,
-          toGstin: isSales ? partyGstin || "" : currentEntity.gstin || "",
-          toTrdName: isSales ? consigneeName || partyName || "Buyer" : currentEntity.name,
+          fromStateCode: isImpBoe ? 99 : isSales ? entityStateCode : billToState,
+          ...(isImpBoe && portStateCode > 0 ? { actFromStateCode: portStateCode } : {}),
+          toGstin: isSales ? partyGstin || "" : (consigneeGstin || currentEntity.gstin || "").trim().toUpperCase(),
+          toTrdName: isSales ? consigneeName || partyName || "Buyer" : consigneeName || currentEntity.name,
           toAddr1:
             showShipTo && consigneeAddress
-              ? `${consigneeAddress}${buyerAddress ? ` (Bill To: ${buyerAddress})` : ""}`
-              : buyerAddress || "",
-          toPlace: pinDistanceMeta?.toPlace || consigneeState || placeOfSupplyLabel || "",
+              ? `${consigneeAddress}${buyerAddress && isSales ? ` (Bill To: ${buyerAddress})` : ""}`
+              : isSales
+                ? buyerAddress || ""
+                : currentEntity.address || "",
+          toPlace: pinDistanceMeta?.toPlace || consigneeState || (isSales ? placeOfSupplyLabel : currentEntity.branch_name) || "",
           toPincode: isValidIndianPincode(cleanToPin) ? Number(cleanToPin) : undefined,
-          toStateCode: isSales ? billToState : fromState,
-          actToStateCode: isSales ? shipToState : fromState,
-          totalValue: computed.itemsSubtotal + computed.additionalChargesNet,
-          cgstValue: computed.cgstTotal,
-          sgstValue: computed.sgstTotal,
-          igstValue: computed.igstTotal,
-          cessValue: computed.cessTotal,
-          otherValue: computed.roundVal,
-          totInvValue: computed.grandTotal,
+          toStateCode: isSales ? billToState : entityStateCode,
+          actToStateCode: isSales ? shipToState : shipToState || entityStateCode,
+          totalValue: isImpBoe ? impTotalValue : Number(((computed.itemsSubtotal + computed.additionalChargesNet) * computed.fxRate).toFixed(2)),
+          cgstValue: isImpBoe ? 0 : Number((computed.cgstTotal * computed.fxRate).toFixed(2)),
+          sgstValue: isImpBoe ? 0 : Number((computed.sgstTotal * computed.fxRate).toFixed(2)),
+          igstValue: isImpBoe ? impIgstValue : Number((computed.igstTotal * computed.fxRate).toFixed(2)),
+          cessValue: isImpBoe ? 0 : Number((computed.cessTotal * computed.fxRate).toFixed(2)),
+          otherValue: isImpBoe ? impOtherValue : Number((computed.roundVal * computed.fxRate).toFixed(2)),
+          totInvValue: isImpBoe ? impTotInvValue : Number((computed.grandTotal * computed.fxRate).toFixed(2)),
           transMode: ewbTransMode,
           transDistance: effectiveDist,
           transporterId: ewbTransporterId.trim().toUpperCase(),
@@ -8644,26 +8729,30 @@ export function SalesInvoiceStudio({
           vehicleNo: sanitizeNicVehicleNo(ewbVehicleNo),
           vehicleType: ewbVehicleType,
           salesHeadName,
-          itemList: computed.rowDetails.map((r) => {
-            const rowSalesHead =
-              (primaryGroupAccounts.find((a) => a.id === r.salesLedgerId)?.name || salesHeadName).trim();
-            const picked = resolveMlHsCode({
-              explicitHsn: r.hsnCode,
-              itemDescription: r.description,
-              salesHeadName: rowSalesHead,
-              forGoodsEway: true,
-            });
-            return {
-              productName: r.description || "Supply",
-              hsnCode: Number(extractCleanHsCode(picked.hsn)) || 0,
-              quantity: r.qtyNum || 1,
-              qtyUnit: normalizeNicUqc(r.unit),
-              taxableAmount: r.taxableValue,
-              sgstRate: isInterState ? 0 : r.gstPct / 2,
-              cgstRate: isInterState ? 0 : r.gstPct / 2,
-              igstRate: isInterState ? r.gstPct : 0,
-            };
-          }),
+          itemList: isImpBoe
+            ? impItemList
+            : validRows.map((r) => {
+                const erpItemName = r.description.trim();
+                const rowDesc = stripBoeDescPrefix(r.extraDescription) || erpItemName;
+                const rowSalesHead = (primaryGroupAccounts.find((a) => a.id === r.salesLedgerId)?.name || salesHeadName).trim();
+                const picked = resolveMlHsCode({
+                  explicitHsn: r.hsnCode,
+                  itemDescription: erpItemName,
+                  salesHeadName: rowSalesHead,
+                  forGoodsEway: true,
+                });
+                return {
+                  productName: erpItemName || "Supply",
+                  productDesc: rowDesc,
+                  hsnCode: Number(extractCleanHsCode(picked.hsn)) || 0,
+                  quantity: r.qtyNum || 1,
+                  qtyUnit: normalizeNicUqc(r.unit),
+                  taxableAmount: Number((r.taxableValueInr || 0).toFixed(2)),
+                  sgstRate: isInterState ? 0 : r.gstPct / 2,
+                  cgstRate: isInterState ? 0 : r.gstPct / 2,
+                  igstRate: isInterState ? r.gstPct : 0,
+                };
+              }),
         }),
       });
       const json = await res.json().catch(() => ({}));
@@ -8679,7 +8768,20 @@ export function SalesInvoiceStudio({
         });
       }
       if (!res.ok) {
-        const msg = String(json.error ?? "E-Way Bill error");
+        const extraIssues = Array.isArray(json.issues)
+          ? json.issues.join("; ")
+          : Array.isArray(json.errors)
+            ? json.errors.join("; ")
+            : "";
+        const gspMsg =
+          typeof json.gspResponse?.error?.message === "string"
+            ? json.gspResponse.error.message
+            : typeof json.gspResponse?.message === "string"
+              ? json.gspResponse.message
+              : "";
+        const msg = [String(json.error ?? "").trim(), extraIssues, gspMsg]
+          .filter(Boolean)
+          .join(" | ") || `E-Way Bill generation failed (HTTP ${res.status})`;
         if (json.needsCredentials || /cred|auth|password|username|api\s*key|unauthoriz|login|401|403/i.test(msg)) {
           setShowEwayPopup(true);
           setEwayForceOpenCreds(true);
@@ -8753,7 +8855,10 @@ export function SalesInvoiceStudio({
         } km) ✓`
       );
     } catch (err) {
-      onError(err instanceof Error ? err.message : "E-Way Bill failed");
+      const msg = err instanceof Error ? err.message : "E-Way Bill generation failed";
+      setEwbError(msg);
+      setShowEwayPopup(true);
+      onError(msg);
     } finally {
       setBusy(false);
     }
@@ -21381,6 +21486,8 @@ export function SalesInvoiceStudio({
         busy={busy}
         distanceBusy={distanceBusy}
         ewbResult={ewbResult}
+        errorMessage={ewbError}
+        onClearError={() => setEwbError(null)}
         ewayBillNo={savedInvoice?.eway_bill_no || alteringVoucher?.eway_bill_no || scannedEwayBillNo}
         ewayValidUntil={savedInvoice?.eway_valid_until || (alteringVoucher as { eway_valid_until?: string } | null)?.eway_valid_until}
         onChangeEwayBillNo={(v) => {

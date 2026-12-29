@@ -42,6 +42,8 @@ export interface EwayBillPopupModalProps {
   busy?: boolean;
   distanceBusy?: boolean;
   ewbResult?: string | null;
+  errorMessage?: string | null;
+  onClearError?: () => void;
   ewayBillNo: string;
   ewayValidUntil?: string;
   onChangeEwayBillNo: (v: string) => void;
@@ -248,7 +250,11 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
       ? computeEwayValidityDays(distNum, props.vehicleType === "O")
       : props.pinDistanceMeta?.validityDays || 1;
 
-  const fromStateNum = indianPincodeToState(props.fromPincode)?.stateCode ?? 0;
+  const impPortMeta = props.isImportBoe
+    ? ICD_PORT_DIRECTORY[(props.boePortCode || "").trim().toUpperCase()]
+    : undefined;
+  const effFromPinForCheck = props.fromPincode || (impPortMeta ? String(impPortMeta.pincode) : "");
+  const fromStateNum = indianPincodeToState(effFromPinForCheck)?.stateCode ?? impPortMeta?.stateCode ?? 0;
   const toStateNum = indianPincodeToState(props.toPincode)?.stateCode ?? 0;
   const preflightItems =
     props.items && props.items.length > 0
@@ -256,15 +262,15 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
       : [{ hsnCode: "0000", taxableAmount: props.taxableTotal, productName: "Invoice Items" }];
   const preflight = validateEwayPreflight({
     supplyType: props.isSales ? "O" : "I",
-    subSupplyType: "1",
-    docType: "INV",
-    docNo: props.invoiceNumber,
-    docDate: toDmyDateIst(props.invoiceDate),
-    fromGstin: props.dispatchFromGstin.trim().toUpperCase(),
-    fromAddr1: props.dispatchFromAddress,
-    fromPlace: props.pinDistanceMeta?.fromPlace || props.dispatchFromState || props.dispatchFromAddress,
-    fromPincode: props.fromPincode,
-    fromStateCode: fromStateNum,
+    subSupplyType: props.isImportBoe ? "2" : "1",
+    docType: props.isImportBoe ? "BOE" : "INV",
+    docNo: props.isImportBoe ? props.boeDocNo || props.invoiceNumber : props.invoiceNumber,
+    docDate: toDmyDateIst(props.isImportBoe ? props.boeDate || props.invoiceDate : props.invoiceDate),
+    fromGstin: props.isImportBoe ? "URP" : props.dispatchFromGstin.trim().toUpperCase(),
+    fromAddr1: props.dispatchFromAddress || impPortMeta?.addr1 || "",
+    fromPlace: props.pinDistanceMeta?.fromPlace || impPortMeta?.place || props.dispatchFromState || props.dispatchFromAddress,
+    fromPincode: effFromPinForCheck,
+    fromStateCode: props.isImportBoe ? fromStateNum || 99 : fromStateNum,
     toGstin: props.shipToGstin.trim().toUpperCase(),
     toAddr1: props.shipToAddress,
     toPlace: props.pinDistanceMeta?.toPlace || props.shipToState || props.shipToAddress,
@@ -502,6 +508,26 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
 
         {/* Body */}
         <div className="p-5 overflow-y-auto space-y-4 text-xs">
+          {/* Visible Error Alert directly inside the modal so failures are NEVER hidden */}
+          {props.errorMessage && (
+            <div role="alert" className="rounded-xl border-2 border-rose-400 bg-rose-50 px-3.5 py-2.5 flex items-start justify-between gap-2 text-rose-900">
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-extrabold text-[11px] uppercase tracking-wide text-rose-800">
+                  E-Way Bill Generation Error
+                </div>
+                <div className="font-semibold break-words">{props.errorMessage}</div>
+              </div>
+              {props.onClearError && (
+                <button
+                  type="button"
+                  onClick={props.onClearError}
+                  className="shrink-0 rounded border border-rose-300 bg-white px-2 py-0.5 text-[10px] font-bold text-rose-800 hover:bg-rose-100"
+                >
+                  Dismiss
+                </button>
+              )}
+            </div>
+          )}
           {/* Status / EWB No Bar */}
           <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
@@ -983,6 +1009,16 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
         </div>
 
         {/* Footer Actions */}
+        {props.errorMessage && (
+          <div className="px-5 py-2 bg-rose-600 text-white text-[11px] font-bold flex items-center justify-between gap-2 shrink-0">
+            <span className="break-words">{props.errorMessage}</span>
+            {props.onClearError && (
+              <button type="button" onClick={props.onClearError} className="rounded bg-white/20 px-2 py-0.5 text-[10px]">
+                OK
+              </button>
+            )}
+          </div>
+        )}
         <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex flex-wrap items-center gap-2">
             <button
