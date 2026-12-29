@@ -237,6 +237,9 @@ export async function POST(request: Request) {
       const cleanTransName = String(body.transporterName ?? "").trim();
       const cleanTransDocNo = String(body.transDocNo ?? "").trim();
       const cleanTransDocDate = cleanTransDocNo && body.transDocDate ? String(body.transDocDate) : undefined;
+      const isPartAOnlyWithTransId = Boolean(
+        cleanTransId && !cleanVeh && (!cleanTransDocNo || resolvedTransMode === "1")
+      );
       const rawSubSupplyDesc = typeof body.subSupplyDesc === "string" ? body.subSupplyDesc.trim() : undefined;
 
       if (!testMode && (!effectiveGstin || !effectiveUser || !effectivePass)) {
@@ -276,14 +279,14 @@ export async function POST(request: Request) {
           transactionType: ([1, 2, 3, 4].includes(Number(body.transactionType))
             ? Number(body.transactionType)
             : 1) as 1 | 2 | 3 | 4,
-          transMode: resolvedTransMode,
+          transMode: isPartAOnlyWithTransId ? "" : resolvedTransMode,
           transDistance: dist,
           transporterId: cleanTransId || undefined,
           transporterName: cleanTransName || undefined,
-          transDocNo: cleanTransDocNo || undefined,
-          transDocDate: cleanTransDocDate,
+          transDocNo: isPartAOnlyWithTransId ? undefined : cleanTransDocNo || undefined,
+          transDocDate: isPartAOnlyWithTransId ? undefined : cleanTransDocDate,
           vehicleNo: cleanVeh,
-          vehicleType: body.vehicleType === "O" ? "O" : "R",
+          ...(cleanVeh ? { vehicleType: body.vehicleType === "O" ? "O" : "R" } : {}),
           salesHeadName: typeof body.salesHeadName === "string" ? body.salesHeadName : undefined,
           itemName: String(body.itemName ?? "Industrial Goods"),
           hsnCode: body.hsnCode !== undefined ? String(body.hsnCode) : undefined,

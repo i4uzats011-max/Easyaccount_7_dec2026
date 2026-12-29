@@ -453,13 +453,13 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-2 sm:p-4 backdrop-blur-[1px]"
       role="dialog"
       aria-modal="true"
     >
-      <div className="w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden">
+      <div className="w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden min-w-0">
         {/* Header */}
-        <div className="px-5 py-3.5 bg-gradient-to-r from-amber-500 to-amber-400 text-slate-950 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="px-4 sm:px-5 py-3 bg-gradient-to-r from-amber-500 to-amber-400 text-slate-950 flex flex-wrap items-center justify-between gap-2 shrink-0 min-w-0">
           <div className="flex items-center gap-2.5">
             <div className="rounded-lg bg-slate-950/10 p-1.5">
               <Truck className="h-5 w-5" />
@@ -1014,10 +1014,10 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
 
         {/* Footer Actions */}
         {props.errorMessage && (
-          <div className="px-5 py-2 bg-rose-600 text-white text-[11px] font-bold flex items-center justify-between gap-2 shrink-0">
-            <span className="break-words">{props.errorMessage}</span>
+          <div className="px-4 py-2 bg-rose-600 text-white text-[11px] font-bold flex items-center justify-between gap-3 shrink-0 min-w-0">
+            <span className="break-words min-w-0 flex-1">{props.errorMessage}</span>
             {props.onClearError && (
-              <button type="button" onClick={props.onClearError} className="rounded bg-white/20 px-2 py-0.5 text-[10px]">
+              <button type="button" onClick={props.onClearError} className="shrink-0 rounded bg-white/20 hover:bg-white/30 px-2.5 py-1 text-[10px]">
                 OK
               </button>
             )}

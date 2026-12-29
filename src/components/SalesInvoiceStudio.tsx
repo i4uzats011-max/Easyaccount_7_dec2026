@@ -8721,7 +8721,7 @@ export function SalesInvoiceStudio({
           cessValue: isImpBoe ? 0 : Number((computed.cessTotal * computed.fxRate).toFixed(2)),
           otherValue: isImpBoe ? impOtherValue : Number((computed.roundVal * computed.fxRate).toFixed(2)),
           totInvValue: isImpBoe ? impTotInvValue : Number((computed.grandTotal * computed.fxRate).toFixed(2)),
-          transMode: ewbTransMode,
+          transMode: ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1") ? "" : ewbTransMode,
           transDistance: effectiveDist,
           transporterId: ewbTransporterId.trim().toUpperCase(),
           transporterName: ewbTransporterName.trim(),
@@ -8859,7 +8859,6 @@ export function SalesInvoiceStudio({
       const msg = err instanceof Error ? err.message : "E-Way Bill generation failed";
       setEwbError(msg);
       setShowEwayPopup(true);
-      onError(msg);
     } finally {
       setBusy(false);
     }
@@ -8918,7 +8917,7 @@ export function SalesInvoiceStudio({
           otherCharges: computed.additionalChargesNet,
           roundOff: computed.roundVal,
           totInvValue: computed.grandTotal,
-          transMode: ewbTransMode,
+          transMode: ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1") ? "" : ewbTransMode,
           transDistance: Number(ewbDistanceKm) || 0,
           transporterId: ewbTransporterId.trim().toUpperCase() || undefined,
           transporterName: ewbTransporterName.trim() || undefined,

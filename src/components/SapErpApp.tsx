@@ -8301,7 +8301,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         <div
           role="alert"
           aria-live="assertive"
-          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[140] w-[92vw] max-w-xl rounded-2xl border-2 border-rose-400 bg-rose-700 text-white shadow-2xl px-4 py-3 flex items-start justify-between gap-3"
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[140] w-[92vw] max-w-xl rounded-2xl border-2 border-rose-400 bg-rose-700 text-white shadow-2xl px-4 py-3 flex items-start justify-between gap-3"
         >
           <div className="flex items-start gap-2.5 min-w-0">
             <AlertTriangle className="h-5 w-5 text-rose-100 shrink-0 mt-0.5" />

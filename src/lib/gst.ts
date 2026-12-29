@@ -289,7 +289,7 @@ export function buildNicEwayBillPayload(input: {
   toStateCode: number;
   actToStateCode?: number;
   transactionType?: 1 | 2 | 3 | 4; // 1=Regular, 2=BillTo-ShipTo, 3=BillFrom-DispatchFrom, 4=Combo
-  transMode: "1" | "2" | "3" | "4"; // 1=Road, 2=Rail, 3=Air, 4=Ship
+  transMode?: "1" | "2" | "3" | "4" | ""; // 1=Road, 2=Rail, 3=Air, 4=Ship; omit/blank for Part-A-only Transporter ID bill
   transDistance: number;
   transporterId?: string;
   transporterName?: string;
@@ -439,6 +439,14 @@ export function buildNicEwayBillPayload(input: {
   const cleanTransDocNo = sanitizeNicText(input.transDocNo || "", 15);
   const cleanTransDocDate = input.transDocDate ? toDmyDateIst(input.transDocDate) : "";
   const subTypeStr = String(input.subSupplyType);
+  // Official NIC Error 303 rule:
+  // When Transporter ID is given WITHOUT a Vehicle No. (Part-A slip only, Road or no LR Doc),
+  // transMode / vehicleNo / vehicleType / transDocNo / transDocDate MUST be omitted/blank!
+  const isPartAOnlyWithTransporter = Boolean(
+    cleanTransId &&
+      !cleanVehicle &&
+      (!cleanTransDocNo || !input.transMode || input.transMode === "1")
+  );
 
   return {
     supplyType: input.supplyType,
@@ -482,12 +490,14 @@ export function buildNicEwayBillPayload(input: {
     cessValue,
     OthValue: otherValue,
     totInvValue,
-    transMode: input.transMode,
+    ...(isPartAOnlyWithTransporter || !input.transMode
+      ? {}
+      : { transMode: input.transMode }),
     transDistance: safeDistance,
     ...(cleanTransId ? { transporterId: cleanTransId } : {}),
     ...(cleanTransName ? { transporterName: cleanTransName } : {}),
-    ...(cleanTransDocNo ? { transDocNo: cleanTransDocNo } : {}),
-    ...(cleanTransDocNo && cleanTransDocDate ? { transDocDate: cleanTransDocDate } : {}),
+    ...(!isPartAOnlyWithTransporter && cleanTransDocNo ? { transDocNo: cleanTransDocNo } : {}),
+    ...(!isPartAOnlyWithTransporter && cleanTransDocNo && cleanTransDocDate ? { transDocDate: cleanTransDocDate } : {}),
     ...(cleanVehicle ? { vehicleNo: cleanVehicle, vehicleType: input.vehicleType || "R" } : {}),
     mainHsnCode: items[0]?.hsnCode || 0,
     itemList: items,
