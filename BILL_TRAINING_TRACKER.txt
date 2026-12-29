@@ -137,6 +137,11 @@ TASK 3 — INCOME TAX COMPLIANCES, TDS, 3CB/3CD & ITR FILING
                   + Sign-Up service selector (AuthForm.tsx: ERP Only / Non-ERP CA Suite / Both +
                   ITR/GST/Tax+TDS + chips) hydrated into onboarding Step 0 + Active Client Context
                   switcher across Letters, Tasks, DMS & Space backup.
+                  + Master-First XML Import defaults ON (BulkXmlImportCard.tsx & xml-import/route.ts):
+                  strict P1 GST Rate match -> P2 HSN match -> P3 Any 1 Unit/Alt-Unit bridge -> P4
+                  Nature (Goods vs SAC 99xx) & semantic meaning/typo/special-char cleanup; Ledger
+                  P1 Same-GSTIN spelling deduplication & Same-PAN Multi-GSTIN State-tagged naming;
+                  Pre-flight masterPreflightReport before Phase 2 transactions.
                   (Official ITD e-filing utility upload schema check remains manual.)
 
 ====================================================================

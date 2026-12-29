@@ -1,3 +1,5 @@
+import { getGstStateName } from "./gstin-utils";
+
 /**
  * Pure, bank- & collision-protected GSTIN party-name standardization matcher.
  * Shared by server consolidation (`pan-party-consolidation.ts`) and unit tests.
@@ -494,5 +496,164 @@ export function classifySameGstinCluster(input: {
     suggestedCanonicalName: bestVariantName,
     canonicalSource: "BEST_VARIANT",
     minPairwiseSimilarity: minPairSim,
+  };
+}
+
+// ==================== MASTER-FIRST XML LEDGER CONSOLIDATION ====================
+export interface XmlLedgerConsolidationInput {
+  name: string;
+  parentGroup: string;
+  gstin: string;
+  pan?: string;
+  phone?: string;
+  email?: string;
+  voucherCount?: number;
+}
+
+export interface XmlLedgerConsolidationPlan {
+  /** Map from lowercased original XML ledger name -> canonical standardized name */
+  renameMap: Record<string, string>;
+  /** Same-GSTIN merged clusters (old spellings collapsed into 1 canonical ledger) */
+  mergedSameGstinCount: number;
+  /** Same-PAN multi-GSTIN ledgers renamed clearly with State name & code */
+  multiGstinPanTaggedCount: number;
+  /** Protected collision clusters (banks / generic / unrelated parties left separate) */
+  protectedCollisions: GstinMatchCluster[];
+  /** Non-GST duplicate hints matched by phone/email for human review */
+  otherMatchHints: Array<{ reason: string; names: string[] }>;
+}
+
+/**
+ * Pre-transaction master consolidation planner:
+ *  - P1 (Same GSTIN): merges duplicate spellings & strips noise into 1 canonical name.
+ *  - P1 (Same PAN, Multiple GSTINs): NEVER collapses distinct GSTINs! Renames cleanly
+ *    with State Name + State Code (and suffix if 2+ registrations in same state).
+ *  - Other Params: surfaces matching phone/email pairs on non-GST ledgers.
+ */
+export function planXmlLedgerConsolidation(
+  ledgers: XmlLedgerConsolidationInput[],
+  ownEntityGstins?: Set<string>
+): XmlLedgerConsolidationPlan {
+  const renameMap: Record<string, string> = {};
+  const protectedCollisions: GstinMatchCluster[] = [];
+  const otherMatchHints: Array<{ reason: string; names: string[] }> = [];
+  let mergedSameGstinCount = 0;
+  let multiGstinPanTaggedCount = 0;
+
+  const byGstin = new Map<string, XmlLedgerConsolidationInput[]>();
+  const nonGst: XmlLedgerConsolidationInput[] = [];
+
+  for (const l of ledgers) {
+    const g = String(l.gstin || "").trim().toUpperCase();
+    if (FULL_GSTIN_REGEX.test(g)) {
+      const list = byGstin.get(g) || [];
+      list.push(l);
+      byGstin.set(g, list);
+    } else {
+      nonGst.push(l);
+    }
+  }
+
+  // Step 1: Same-GSTIN spelling deduplication
+  const canonicalByGstin = new Map<string, { name: string; pan: string; stateCode: string }>();
+  for (const [gstin, group] of byGstin.entries()) {
+    const variants: GstinNameVariantInput[] = group.map((g) => ({
+      name: g.name,
+      voucherCount: g.voucherCount ?? 0,
+      profileCount: 1,
+      entityIds: ["xml"],
+      entityCodes: ["XML"],
+    }));
+    const cluster = classifySameGstinCluster({ gstin, variants, ownEntityGstins });
+    if (cluster.status === "SAFE" && cluster.suggestedCanonicalName) {
+      for (const g of group) {
+        const lower = g.name.trim().toLowerCase();
+        if (lower && g.name.trim() !== cluster.suggestedCanonicalName) {
+          renameMap[lower] = cluster.suggestedCanonicalName;
+          mergedSameGstinCount++;
+        }
+      }
+      canonicalByGstin.set(gstin, {
+        name: cluster.suggestedCanonicalName,
+        pan: gstin.slice(2, 12),
+        stateCode: gstin.slice(0, 2),
+      });
+    } else if (cluster.status === "COLLISION") {
+      protectedCollisions.push(cluster);
+      canonicalByGstin.set(gstin, {
+        name: cleanGstinPartyLabel(group[0].name),
+        pan: gstin.slice(2, 12),
+        stateCode: gstin.slice(0, 2),
+      });
+    } else {
+      canonicalByGstin.set(gstin, {
+        name: cleanGstinPartyLabel(group[0].name),
+        pan: gstin.slice(2, 12),
+        stateCode: gstin.slice(0, 2),
+      });
+    }
+  }
+
+  // Step 2: Same PAN with 2+ distinct valid GSTINs -> readable State-tagged names
+  const gstinsByPan = new Map<string, string[]>();
+  for (const [gstin, info] of canonicalByGstin.entries()) {
+    const list = gstinsByPan.get(info.pan) || [];
+    list.push(gstin);
+    gstinsByPan.set(info.pan, list);
+  }
+  for (const [, gstinList] of gstinsByPan.entries()) {
+    if (gstinList.length < 2) continue;
+    const stateCounts = new Map<string, number>();
+    for (const g of gstinList) {
+      const sc = g.slice(0, 2);
+      stateCounts.set(sc, (stateCounts.get(sc) || 0) + 1);
+    }
+    for (const gstin of gstinList) {
+      const info = canonicalByGstin.get(gstin)!;
+      const stName = getGstStateName(info.stateCode) || `State ${info.stateCode}`;
+      const baseName = info.name.replace(/\s*\([^)]*(?:-\s*\d{2}|\b[0-9A-Z]{3}\b)[^)]*\)\s*$/i, "").trim();
+      const suffix = (stateCounts.get(info.stateCode) || 0) > 1 ? `${stName} - ${info.stateCode} ${gstin.slice(-3)}` : `${stName} - ${info.stateCode}`;
+      const taggedName = `${baseName} (${suffix})`;
+      const origGroup = byGstin.get(gstin) || [];
+      for (const orig of origGroup) {
+        const lower = orig.name.trim().toLowerCase();
+        if (lower && orig.name.trim() !== taggedName) {
+          renameMap[lower] = taggedName;
+        }
+      }
+      multiGstinPanTaggedCount++;
+    }
+  }
+
+  // Step 3: Other parameters (phone/email matches across non-GST ledgers)
+  const byContact = new Map<string, Set<string>>();
+  for (const l of nonGst) {
+    const phoneDigits = String(l.phone || "").replace(/\D/g, "").slice(-10);
+    const email = String(l.email || "").trim().toLowerCase();
+    if (phoneDigits.length === 10) {
+      const k = `phone:${phoneDigits}`;
+      const s = byContact.get(k) || new Set<string>();
+      s.add(l.name.trim());
+      byContact.set(k, s);
+    }
+    if (email && email.includes("@")) {
+      const k = `email:${email}`;
+      const s = byContact.get(k) || new Set<string>();
+      s.add(l.name.trim());
+      byContact.set(k, s);
+    }
+  }
+  for (const [key, namesSet] of byContact.entries()) {
+    if (namesSet.size >= 2) {
+      otherMatchHints.push({ reason: `Shared ${key.split(":")[0]}`, names: Array.from(namesSet) });
+    }
+  }
+
+  return {
+    renameMap,
+    mergedSameGstinCount,
+    multiGstinPanTaggedCount,
+    protectedCollisions,
+    otherMatchHints: otherMatchHints.slice(0, 50),
   };
 }

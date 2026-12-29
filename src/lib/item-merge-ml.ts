@@ -119,7 +119,13 @@ export interface BlockedMergePair {
   itemBUnit: string;
   itemBAltUnits: string[];
   nameSimilarity: number;
-  blockCode: "UNIT_MISMATCH_NO_SHARED_ALT" | "HSN_CHAPTER_CONFLICT" | "SPEC_CONFLICT";
+  blockCode:
+    | "UNIT_MISMATCH_NO_SHARED_ALT"
+    | "HSN_CHAPTER_CONFLICT"
+    | "HSN_CONFLICT"
+    | "GST_RATE_CONFLICT"
+    | "NATURE_CONFLICT"
+    | "SPEC_CONFLICT";
   reason: string;
 }
 
@@ -136,6 +142,18 @@ export interface SemanticMergeAnalysisResult {
 const TRADE_ABBREV_MAP: Record<string, string> = {
   PLYR: "PLAYER",
   PLR: "PLAYER",
+  ROOF: "ROOFING",
+  RFG: "ROOFING",
+  SHT: "SHEET",
+  SHET: "SHEET",
+  GLV: "GALVANIZED",
+  GALV: "GALVANIZED",
+  GI: "GALVANIZED",
+  SCR: "SCREW",
+  SCRW: "SCREW",
+  MT: "MT",
+  TON: "MT",
+  SQM: "SQM",
   WPR: "WIPER",
   WIPR: "WIPER",
   BLD: "BLADE",
@@ -707,22 +725,55 @@ function scoreSemanticPair(
     };
   }
 
-  // HSN chapter check (unless names are literally identical after cleanup)
+  // STRICT P1: GST Rate MUST match when both items declare rates (> 0 or explicit mismatch)
+  const gstA = Number(a.gstRate);
+  const gstB = Number(b.gstRate);
+  const hasGstA = Number.isFinite(gstA) && a.gstRate !== undefined && gstA > 0;
+  const hasGstB = Number.isFinite(gstB) && b.gstRate !== undefined && gstB > 0;
+  if (hasGstA && hasGstB && Math.abs(gstA - gstB) > 0.01) {
+    return {
+      score: 0,
+      matchType: "EXACT_CANON",
+      specConflictReason: `P1 GST mismatch (${gstA}% vs ${gstB}%)`,
+      hsnConflictReason: null,
+      reason: "",
+    };
+  }
+
+  // STRICT P4 (Nature): Never merge Services (SAC 99xx) with Goods
+  const isSvcA = sigA.hsnDigits.startsWith("99");
+  const isSvcB = sigB.hsnDigits.startsWith("99");
+  if (sigA.hsnDigits.length >= 4 && sigB.hsnDigits.length >= 4 && isSvcA !== isSvcB) {
+    return {
+      score: 0,
+      matchType: "EXACT_CANON",
+      specConflictReason: `P4 Nature mismatch (SERVICE SAC ${sigA.hsnDigits} vs GOODS HSN ${sigB.hsnDigits})`,
+      hsnConflictReason: null,
+      reason: "",
+    };
+  }
+
+  // STRICT P2: HSN MUST match (equal or valid prefix hierarchy) when both items carry 4+ digit HSN
   const sameHsn8 = sigA.hsnDigits.length >= 6 && sigA.hsnDigits === sigB.hsnDigits;
   const sameHsn4 = sigA.hsnDigits.length >= 4 && sigB.hsnDigits.length >= 4 && sigA.hsnDigits.slice(0, 4) === sigB.hsnDigits.slice(0, 4);
-  const diffHsn2 = sigA.hsnDigits.length >= 4 && sigB.hsnDigits.length >= 4 && sigA.hsnDigits.slice(0, 2) !== sigB.hsnDigits.slice(0, 2);
+  const hsnPrefixCompatible =
+    sigA.hsnDigits.length < 4 ||
+    sigB.hsnDigits.length < 4 ||
+    sigA.hsnDigits.startsWith(sigB.hsnDigits) ||
+    sigB.hsnDigits.startsWith(sigA.hsnDigits);
+  const diffHsn2 = !hsnPrefixCompatible;
 
   let hsnBonus = 0;
   if (sameHsn8) hsnBonus = 6;
   else if (sameHsn4) hsnBonus = 3;
 
   if (isExactExpanded || isCanonExact) {
-    if (diffHsn2 && !isExactExpanded) {
+    if (diffHsn2) {
       return {
         score: 0,
         matchType: "EXACT_CANON",
         specConflictReason: null,
-        hsnConflictReason: `Different HSN chapters (${sigA.hsnDigits.slice(0, 2)}xx vs ${sigB.hsnDigits.slice(0, 2)}xx)`,
+        hsnConflictReason: `P2 HSN mismatch (${sigA.hsnDigits} vs ${sigB.hsnDigits})`,
         reason: "",
       };
     }
@@ -989,7 +1040,15 @@ export function detectSemanticItemMergeClusters(
                 itemBUnit: cleanUnit(itB.unit) || "NOS",
                 itemBAltUnits: getAltUnitsOnly(itB),
                 nameSimilarity: Math.round(baseCheck * 100),
-                blockCode: sem.hsnConflictReason ? "HSN_CHAPTER_CONFLICT" : "SPEC_CONFLICT",
+                blockCode: sem.hsnConflictReason
+                  ? sem.hsnConflictReason.startsWith("P2")
+                    ? "HSN_CONFLICT"
+                    : "HSN_CHAPTER_CONFLICT"
+                  : sem.specConflictReason?.startsWith("P1")
+                    ? "GST_RATE_CONFLICT"
+                    : sem.specConflictReason?.startsWith("P4")
+                      ? "NATURE_CONFLICT"
+                      : "SPEC_CONFLICT",
                 reason: sem.hsnConflictReason || sem.specConflictReason || "Distinct variant",
               });
             }

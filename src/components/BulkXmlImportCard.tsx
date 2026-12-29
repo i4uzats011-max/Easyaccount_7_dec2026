@@ -316,6 +316,14 @@ export function BulkXmlImportCard({
         </a>
       </div>
 
+      {/* Default Master-First Merge Parameters Active Strip */}
+      <div className="rounded-lg border border-emerald-200 bg-emerald-50/75 px-3 py-2 text-[11px] text-emerald-950">
+        <strong>All Master-First Rules ON by Default:</strong>{" "}
+        Item Merge (<strong>P1</strong> GST Match → <strong>P2</strong> HSN Match → <strong>P3</strong> Any 1 Unit/Alt-Unit → <strong>P4</strong> Nature &amp; Meaning/Typo) •{" "}
+        Ledger Merge (<strong>Same GSTIN</strong> → Deduplicate Spellings; <strong>Same PAN Multi-GSTIN</strong> → State-Tagged Recognizable Names) •{" "}
+        All Masters declared, fixed &amp; verified before Transaction import.
+      </div>
+
       {/* Clear inline guide explaining Target Company vs Standalone vs Subsidiary */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-2 rounded-lg border border-indigo-100 bg-indigo-50/50 p-2.5 text-[11px] text-slate-700">
         <div>

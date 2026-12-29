@@ -113,7 +113,7 @@ async function executeXmlImportPipeline(params: {
     companyCodeOverride,
     mergeGodownsToOne,
     syncProfileFromXml,
-    mergeSimilarItems = false,
+    mergeSimilarItems = true,
     approvedMergeMap,
     createdBy,
     jobId,
@@ -628,7 +628,7 @@ export async function POST(request: Request) {
   const mode = String(form.get("mode") ?? "dry_run") === "import" ? "import" : "dry_run";
   const mergeGodownsToOne = String(form.get("mergeGodownsToOne") ?? "true") !== "false";
   const syncProfileFromXml = String(form.get("syncProfileFromXml") ?? "true") !== "false";
-  const mergeSimilarItems = String(form.get("mergeSimilarItems") ?? "false") === "true";
+  const mergeSimilarItems = String(form.get("mergeSimilarItems") ?? "true") !== "false";
   const approvedMergeRaw = String(form.get("approvedMergeJson") ?? "").trim();
   let approvedMergeMap: Record<string, string> | undefined;
   if (approvedMergeRaw) {

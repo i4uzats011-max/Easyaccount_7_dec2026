@@ -42,6 +42,7 @@ import {
   type SemanticMergeAnalysisResult,
   type SemanticMergeCluster,
 } from "@/lib/item-merge-ml";
+import { planXmlLedgerConsolidation } from "@/lib/same-gstin-matcher";
 
 function safeFixed4(val: number): string {
   const n = Number.isFinite(val) ? Math.max(-9e16, Math.min(9e16, val)) : 0;
@@ -105,6 +106,15 @@ export interface TallyParsedSummary {
     autoEligibleClusters: number;
     duplicateItemsMergeable: number;
     blockedConflictCount: number;
+  };
+  masterPreflightReport?: {
+    mastersDeclared: boolean;
+    readyForTransactions: boolean;
+    ledgersMergedSameGstin: number;
+    multiGstinPanTagged: number;
+    protectedLedgerCollisions: number;
+    nonGstHintsCount: number;
+    ledgerRenamePreview: Array<{ from: string; to: string }>;
   };
 }
 
@@ -1255,6 +1265,29 @@ export async function parseTallyXmlModel(
             numbering_method: info.numbering || "Automatic",
           }));
         if (rows.length > 0) await tx.insert(voucherTypes).values(rows);
+      }
+
+      // Ledgers -> Master-First P1 Consolidation (Same-GSTIN Merge + Same-PAN Multi-GSTIN State Tagging)
+      const ledgerPlan = planXmlLedgerConsolidation(
+        Array.from(ledgersMap.values()).map((l) => ({
+          name: l.name,
+          parentGroup: l.parentGroup,
+          gstin: l.gstin,
+          pan: l.pan,
+          phone: l.phone,
+          email: l.email,
+        })),
+        companyGstin ? new Set([companyGstin.toUpperCase()]) : undefined
+      );
+      if (Object.keys(ledgerPlan.renameMap).length > 0) {
+        for (const l of ledgersMap.values()) {
+          const origLower = l.name.trim().toLowerCase();
+          const targetName = ledgerPlan.renameMap[origLower];
+          if (targetName) {
+            if (!l.rawName) l.rawName = l.name;
+            l.name = targetName;
+          }
+        }
       }
 
       // Ledgers -> chartOfAccounts & partyProfiles
@@ -2665,6 +2698,17 @@ export async function parseTallyXmlModel(
   }
 
   const resolvedCompanyPan = extractPanFromGstin(companyGstin);
+  const preflightLedgerPlan = planXmlLedgerConsolidation(
+    Array.from(ledgersMap.values()).map((l) => ({
+      name: l.rawName || l.name,
+      parentGroup: l.parentGroup,
+      gstin: l.gstin,
+      pan: l.pan,
+      phone: l.phone,
+      email: l.email,
+    })),
+    companyGstin ? new Set([companyGstin.toUpperCase()]) : undefined
+  );
   const finalSemanticAnalysis = semanticAnalysis as SemanticMergeAnalysisResult | null;
   return {
     filePath,
@@ -2716,5 +2760,16 @@ export async function parseTallyXmlModel(
           duplicateItemsMergeable: 0,
           blockedConflictCount: 0,
         },
+    masterPreflightReport: {
+      mastersDeclared: true,
+      readyForTransactions: imbalancedVouchersCount === 0,
+      ledgersMergedSameGstin: preflightLedgerPlan.mergedSameGstinCount,
+      multiGstinPanTagged: preflightLedgerPlan.multiGstinPanTaggedCount,
+      protectedLedgerCollisions: preflightLedgerPlan.protectedCollisions.length,
+      nonGstHintsCount: preflightLedgerPlan.otherMatchHints.length,
+      ledgerRenamePreview: Object.entries(preflightLedgerPlan.renameMap)
+        .slice(0, 30)
+        .map(([from, to]) => ({ from, to })),
+    },
   };
 }
