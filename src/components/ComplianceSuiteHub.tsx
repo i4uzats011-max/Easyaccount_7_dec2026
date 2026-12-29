@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Archive,
   ArrowLeftRight,
   Building2,
   Calculator,
@@ -11,6 +12,9 @@ import {
   Download,
   FileCode2,
   FileWarning,
+  FolderLock,
+  HardDrive,
+  History,
   Landmark,
   Layers,
   Mail,
@@ -37,11 +41,25 @@ import {
   type ComplianceSuiteProfile,
   type DashboardMode,
   type DataTransferReceipt,
+  type DmsDocRecord,
+  type LauncherTileKey,
   type RocFilingRecord,
+  type ServiceTaxRecord,
   type SftCandidateRow,
+  type VatReturnRecord,
 } from "@/lib/compliance-suite";
+import { SuiteAppLauncher } from "./SuiteAppLauncher";
+import {
+  AuditVerifierChkPanel,
+  CloudSpacePanel,
+  DmsVaultPanel,
+  LegacyServiceTaxPanel,
+  LegacyVatPanel,
+  type AuditChecksSummary,
+  type StorageStats,
+} from "./SuiteExtraModules";
 
-type SuiteTab = "home" | "roc" | "cma" | "sft" | "xbrl" | "tasks" | "letters";
+export type SuiteTab = "home" | "roc" | "cma" | "sft" | "xbrl" | "tasks" | "letters" | "dms" | "chk" | "vat" | "serve" | "space";
 
 function fmt(n: number) {
   return (Number(n) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -69,7 +87,8 @@ interface ComplianceSuiteHubProps {
   totalLiabilities?: number;
   totalEquity?: number;
   netProfit?: number;
-  onNavigateModule: (moduleKey: ComplianceServiceKey) => void;
+  initialSubTab?: SuiteTab;
+  onNavigateModule: (moduleKey: ComplianceServiceKey | "payroll" | "bank" | "parties" | "resources") => void;
   onProfileChange?: (profile: ComplianceSuiteProfile) => void;
   onStatus: (msg: string) => void;
   onError: (msg: string | null) => void;
@@ -85,18 +104,27 @@ export function ComplianceSuiteHub({
   totalLiabilities = 0,
   totalEquity = 0,
   netProfit = 0,
+  initialSubTab,
   onNavigateModule,
   onProfileChange,
   onStatus,
   onError,
 }: ComplianceSuiteHubProps) {
-  const [subTab, setSubTab] = useState<SuiteTab>("home");
+  const [subTab, setSubTab] = useState<SuiteTab>(initialSubTab || "home");
+  useEffect(() => {
+    if (initialSubTab) setSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [profile, setProfile] = useState<ComplianceSuiteProfile>(DEFAULT_COMPLIANCE_PROFILE);
   const [rocFilings, setRocFilings] = useState<RocFilingRecord[]>([]);
   const [transfers, setTransfers] = useState<DataTransferReceipt[]>([]);
   const [tasks, setTasks] = useState<ClientTaskRecord[]>([]);
+  const [dmsDocs, setDmsDocs] = useState<DmsDocRecord[]>([]);
+  const [vatReturns, setVatReturns] = useState<VatReturnRecord[]>([]);
+  const [serviceTaxReturns, setServiceTaxReturns] = useState<ServiceTaxRecord[]>([]);
+  const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
+  const [auditChecks, setAuditChecks] = useState<AuditChecksSummary | null>(null);
   const [sftRows, setSftRows] = useState<SftCandidateRow[]>([]);
   const [sftExposure, setSftExposure] = useState(0);
   const [scannedCount, setScannedCount] = useState(0);
@@ -194,6 +222,11 @@ export function ComplianceSuiteHub({
         setRocFilings(Array.isArray(json.store.rocFilings) ? json.store.rocFilings : []);
         setTransfers(Array.isArray(json.store.transfers) ? json.store.transfers : []);
         setTasks(Array.isArray(json.store.tasks) ? json.store.tasks : []);
+        setDmsDocs(Array.isArray(json.store.dmsDocs) ? json.store.dmsDocs : []);
+        setVatReturns(Array.isArray(json.store.vatReturns) ? json.store.vatReturns : []);
+        setServiceTaxReturns(Array.isArray(json.store.serviceTaxReturns) ? json.store.serviceTaxReturns : []);
+        if (json.storageStats) setStorageStats(json.storageStats);
+        if (json.auditChecks) setAuditChecks(json.auditChecks);
         setSftRows(Array.isArray(json.sft?.rows) ? json.sft.rows : []);
         setSftExposure(Number(json.sft?.totalExposure || 0));
         setScannedCount(Number(json.postedVouchersScanned || 0));
@@ -555,13 +588,18 @@ export function ComplianceSuiteHub({
         <div className="flex flex-wrap gap-1.5 bg-slate-100 p-1 rounded-lg">
           {(
             [
-              ["home", "Home & Data Transfer", ArrowLeftRight],
-              ["tasks", `Tasks & Calendar (${tasks.length})`, CalendarCheck2],
-              ["letters", "Client Letters", Mail],
-              ["roc", `ROC / MCA (${rocFilings.length})`, Building2],
-              ["cma", "CMA Data (Bank Loan)", Calculator],
-              ["sft", `SFT Form 61A (${sftRows.length})`, FileWarning],
-              ["xbrl", "XBRL (Sch-III / Ind AS)", FileCode2],
+              ["home", "17-App Launcher", ArrowLeftRight],
+              ["tasks", `Tasks (${tasks.length})`, CalendarCheck2],
+              ["letters", "Letters", Mail],
+              ["dms", `DMS (${dmsDocs.length})`, FolderLock],
+              ["chk", "Chk Verifier", ShieldCheck],
+              ["roc", `ROC (${rocFilings.length})`, Building2],
+              ["cma", "CMA", Calculator],
+              ["sft", `SFT (${sftRows.length})`, FileWarning],
+              ["xbrl", "XBRL", FileCode2],
+              ["vat", `VAT (${vatReturns.length})`, History],
+              ["serve", `Serve ST-3 (${serviceTaxReturns.length})`, Archive],
+              ["space", "Space", HardDrive],
             ] as const
           ).map(([id, lbl, Icon]) => (
             <button
@@ -582,6 +620,35 @@ export function ComplianceSuiteHub({
       {/* ==================== HOME & AUTHENTICATED DATA TRANSFER ==================== */}
       {subTab === "home" && (
         <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-slate-900">All 17 Integrated Apps — Launch Inside ERP or Standalone Suite</div>
+              <span className="text-[10px] text-slate-500">ON = Ready • N/A = Not applicable for company profile • OLD = Legacy pre-GST</span>
+            </div>
+            <SuiteAppLauncher
+              applicability={applicability}
+              onSelectTile={(tile: LauncherTileKey) => {
+                if (tile === "roc" || tile === "cma" || tile === "sft" || tile === "xbrl" || tile === "dms" || tile === "chk" || tile === "vat" || tile === "serve" || tile === "space") {
+                  setSubTab(tile);
+                } else if (tile === "tax" || tile === "as26") {
+                  onNavigateModule("itr");
+                } else if (tile === "tds") {
+                  onNavigateModule("tds");
+                } else if (tile === "gst") {
+                  onNavigateModule("gst");
+                } else if (tile === "bal") {
+                  onNavigateModule("audit");
+                } else if (tile === "pay") {
+                  onNavigateModule("payroll");
+                } else if (tile === "brs") {
+                  onNavigateModule("bank");
+                } else {
+                  onNavigateModule("erp");
+                }
+              }}
+            />
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {enabledCatalog.map((svc) => {
               const isApp = applicability.applicableServices[svc.key];
@@ -1155,6 +1222,81 @@ export function ComplianceSuiteHub({
             <textarea rows={12} value={letterBody} onChange={(e) => setLetterBody(e.target.value)} className="mt-0.5 w-full rounded-lg border border-slate-300 p-3 font-sans text-xs leading-relaxed text-slate-800" />
           </label>
         </div>
+      )}
+
+      {/* ==================== 5 NEW MODULES: DMS, CHK, VAT, SERVE, SPACE ==================== */}
+      {subTab === "dms" && (
+        <DmsVaultPanel
+          tenantId={tenantId}
+          entityName={entity?.name || "Company"}
+          busy={busy}
+          setBusy={setBusy}
+          onStatus={onStatus}
+          onError={onError}
+          docs={dmsDocs}
+          onUpdated={setDmsDocs}
+        />
+      )}
+
+      {subTab === "chk" && (
+        <AuditVerifierChkPanel
+          audit={auditChecks}
+          applicability={applicability}
+          totalAssets={totalAssets}
+          totalLiabilities={totalLiabilities}
+          totalEquity={totalEquity}
+          onJump={(target) => {
+            if (target === "gst") onNavigateModule("gst");
+            else if (target === "itr") onNavigateModule("itr");
+            else if (target === "parties") onNavigateModule("parties");
+            else setSubTab(target);
+          }}
+        />
+      )}
+
+      {subTab === "vat" && (
+        <LegacyVatPanel
+          tenantId={tenantId}
+          entityName={entity?.name || "Company"}
+          busy={busy}
+          setBusy={setBusy}
+          onStatus={onStatus}
+          onError={onError}
+          records={vatReturns}
+          onUpdated={setVatReturns}
+        />
+      )}
+
+      {subTab === "serve" && (
+        <LegacyServiceTaxPanel
+          tenantId={tenantId}
+          entityName={entity?.name || "Company"}
+          busy={busy}
+          setBusy={setBusy}
+          onStatus={onStatus}
+          onError={onError}
+          records={serviceTaxReturns}
+          onUpdated={setServiceTaxReturns}
+        />
+      )}
+
+      {subTab === "space" && (
+        <CloudSpacePanel
+          entityName={entity?.name || "Company"}
+          stats={storageStats}
+          fullBackupPayload={{
+            exportedAt: new Date().toISOString(),
+            entity: entity?.name,
+            profile,
+            tasks,
+            rocFilings,
+            dmsDocs,
+            vatReturns,
+            serviceTaxReturns,
+            transfers,
+          }}
+          onOpenByos={() => onNavigateModule("resources")}
+        />
       )}
     </div>
   );

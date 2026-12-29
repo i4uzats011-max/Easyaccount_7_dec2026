@@ -82,9 +82,11 @@ import { formatApiError } from "@/lib/format-error";
 import {
   COMPLIANCE_SERVICE_CATALOG,
   DEFAULT_COMPLIANCE_PROFILE,
+  computeCompanyProfileApplicability,
   type ComplianceServiceKey,
   type ComplianceSuiteProfile,
   type DashboardMode,
+  type LauncherTileKey,
 } from "@/lib/compliance-suite";
 import { useAppDispatch } from "@/store";
 import { notifySaveSuccess } from "@/store/erpSlice";
@@ -114,6 +116,8 @@ import type { ItTab } from "./IncomeTaxWorkspacePanel";
 const InvoiceDesignerPanel = dynamic(() => import("./InvoiceDesignerPanel").then((m) => m.InvoiceDesignerPanel), { ssr: false, loading: TabLoadingCard });
 const UtilitiesPanel = dynamic(() => import("./UtilitiesPanel").then((m) => m.UtilitiesPanel), { ssr: false, loading: TabLoadingCard });
 const ComplianceSuiteHub = dynamic(() => import("./ComplianceSuiteHub").then((m) => m.ComplianceSuiteHub), { ssr: false, loading: TabLoadingCard });
+import type { SuiteTab } from "./ComplianceSuiteHub";
+import { SuiteAppLauncher } from "./SuiteAppLauncher";
 import { LiveVouchersFeed } from "./LiveVouchersFeed";
 const LedgerReconcilePanel = dynamic(() => import("./LedgerReconcilePanel").then((m) => m.LedgerReconcilePanel), { ssr: false, loading: TabLoadingCard });
 const PanPartyConsolidationPanel = dynamic(() => import("./PanPartyConsolidationPanel").then((m) => m.PanPartyConsolidationPanel), { ssr: false, loading: TabLoadingCard });
@@ -317,6 +321,31 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [showDashAnalytics, setShowDashAnalytics] = useState(false);
   const [showDashAnomaly, setShowDashAnomaly] = useState(false);
   const [showDashAcademy, setShowDashAcademy] = useState(false);
+  const [showDashLauncher, setShowDashLauncher] = useState(false);
+  const [suiteSubTab, setSuiteSubTab] = useState<SuiteTab>("home");
+  function openLauncherTile(tile: LauncherTileKey) {
+    if (tile === "roc" || tile === "cma" || tile === "sft" || tile === "xbrl" || tile === "dms" || tile === "chk" || tile === "vat" || tile === "serve" || tile === "space") {
+      setSuiteSubTab(tile);
+      setActiveTab("compliance_suite");
+    } else if (tile === "tax" || tile === "as26") {
+      setItSubSection("it_computation");
+      setActiveTab("statutory");
+    } else if (tile === "tds") {
+      setItSubSection("tds");
+      setActiveTab("statutory");
+    } else if (tile === "gst") {
+      setActiveTab("gst");
+    } else if (tile === "bal") {
+      setItSubSection("balance_sheet");
+      setActiveTab("statutory");
+    } else if (tile === "pay") {
+      setActiveTab("payroll");
+    } else if (tile === "brs") {
+      setActiveTab("bank");
+    } else {
+      setActiveTab("vouchers");
+    }
+  }
   useEffect(() => {
     const tid = data.activeTenant?.id;
     if (!tid) return;
@@ -3137,6 +3166,15 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
+                      onClick={() => setShowDashLauncher((v) => !v)}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
+                        showDashLauncher ? "border-[#4c3cce] bg-indigo-50 text-[#4c3cce]" : "border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700"
+                      }`}
+                    >
+                      {showDashLauncher ? "Hide 17 Apps ▴" : "17 Apps Grid ▾"}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setProfileDrawerOpen((v) => !v)}
                       className="rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
                     >
@@ -3144,7 +3182,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setActiveTab("compliance_suite")}
+                      onClick={() => {
+                        setSuiteSubTab("home");
+                        setActiveTab("compliance_suite");
+                      }}
                       className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-2.5 py-1 text-[11px] font-bold text-white"
                     >
                       CA Suite →
@@ -3205,37 +3246,47 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 )}
               </div>
 
+              {showDashLauncher && (() => {
+                const actEnt = entities.find((e) => e.id === voucherEntityId) ?? entities[0] ?? null;
+                const ef = parseEntityFeatures(actEnt?.feature_flags);
+                const appInfo = computeCompanyProfileApplicability({
+                  constitution: ef.legalConstitution || "PROPRIETORSHIP",
+                  isGstRegistered: Boolean(actEnt?.is_gst_registered),
+                  tdsEnabled: Boolean(ef.tds),
+                  importExportEnabled: Boolean(ef.importExport),
+                });
+                return (
+                  <div className="bg-white border border-slate-200 rounded-xl p-3 shadow-sm space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-bold text-slate-900">17-App ERP &amp; Compliance Suite Launcher</span>
+                      <span className="text-slate-500">{appInfo.summaryNote}</span>
+                    </div>
+                    <SuiteAppLauncher applicability={appInfo} compact onSelectTile={openLauncherTile} />
+                  </div>
+                );
+              })()}
+
               {complianceProfile.mode === "COMPLIANCE_SUITE" ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {COMPLIANCE_SERVICE_CATALOG.filter((s) => complianceProfile.services.includes(s.key)).map((svc) => (
-                    <button
-                      key={svc.key}
-                      type="button"
-                      onClick={() => {
-                        if (svc.key === "erp") setActiveTab("vouchers");
-                        else if (svc.key === "gst") setActiveTab("gst");
-                        else if (svc.key === "itr") {
-                          setItSubSection("it_computation");
-                          setActiveTab("statutory");
-                        } else if (svc.key === "tds") {
-                          setItSubSection("tds");
-                          setActiveTab("statutory");
-                        } else if (svc.key === "audit") {
-                          setItSubSection("balance_sheet");
-                          setActiveTab("statutory");
-                        } else {
-                          setActiveTab("compliance_suite");
-                        }
-                      }}
-                      className="text-left bg-white border border-slate-200 hover:border-[#4c3cce] rounded-xl p-3.5 shadow-sm transition space-y-1"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-slate-900">{svc.label}</span>
-                        <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[9px] font-bold text-[#4c3cce]">{svc.badge}</span>
+                <div className="space-y-3">
+                  {(() => {
+                    const actEnt = entities.find((e) => e.id === voucherEntityId) ?? entities[0] ?? null;
+                    const ef = parseEntityFeatures(actEnt?.feature_flags);
+                    const appInfo = computeCompanyProfileApplicability({
+                      constitution: ef.legalConstitution || "PROPRIETORSHIP",
+                      isGstRegistered: Boolean(actEnt?.is_gst_registered),
+                      tdsEnabled: Boolean(ef.tds),
+                      importExportEnabled: Boolean(ef.importExport),
+                    });
+                    return (
+                      <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-bold text-slate-900">Your Compliance &amp; ERP Launcher</span>
+                          <span className="text-[11px] text-[#4c3cce] font-semibold">{appInfo.summaryNote}</span>
+                        </div>
+                        <SuiteAppLauncher applicability={appInfo} onSelectTile={openLauncherTile} />
                       </div>
-                      <p className="text-[11px] text-slate-500">{svc.description}</p>
-                    </button>
-                  ))}
+                    );
+                  })()}
                 </div>
               ) : (
               <>
@@ -5566,9 +5617,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 totalLiabilities={liabTotal}
                 totalEquity={eqTotal}
                 netProfit={data.financials?.pnl?.netProfit ?? 0}
+                initialSubTab={suiteSubTab}
                 onNavigateModule={(modKey) => {
                   if (modKey === "erp") setActiveTab("vouchers");
                   else if (modKey === "gst") setActiveTab("gst");
+                  else if (modKey === "payroll") setActiveTab("payroll");
+                  else if (modKey === "bank") setActiveTab("bank");
+                  else if (modKey === "parties") setActiveTab("parties");
+                  else if (modKey === "resources") setActiveTab("resources");
                   else if (modKey === "itr") {
                     setItSubSection("it_computation");
                     setActiveTab("statutory");

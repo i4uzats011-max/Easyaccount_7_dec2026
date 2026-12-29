@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { NextResponse, connection } from "next/server";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { db, mlModelRegistry, vouchers } from "@/db";
+import { db, mlModelRegistry, partyProfiles, voucherAttachments, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
@@ -15,7 +15,10 @@ import {
   type ComplianceServiceKey,
   type ComplianceSuiteProfile,
   type DataTransferReceipt,
+  type DmsDocRecord,
   type RocFilingRecord,
+  type ServiceTaxRecord,
+  type VatReturnRecord,
 } from "@/lib/compliance-suite";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -30,6 +33,9 @@ interface ComplianceSuiteStore {
   cmaSnapshots: Array<{ id: string; entityId: string; savedAt: string; input: Record<string, unknown>; rows: unknown[] }>;
   transfers: DataTransferReceipt[];
   tasks: ClientTaskRecord[];
+  dmsDocs: DmsDocRecord[];
+  vatReturns: VatReturnRecord[];
+  serviceTaxReturns: ServiceTaxRecord[];
 }
 
 function emptyStore(): ComplianceSuiteStore {
@@ -39,6 +45,23 @@ function emptyStore(): ComplianceSuiteStore {
     cmaSnapshots: [],
     transfers: [],
     tasks: [],
+    dmsDocs: [],
+    vatReturns: [],
+    serviceTaxReturns: [],
+  };
+}
+
+function normalizeStore(raw: Partial<ComplianceSuiteStore> | null | undefined): ComplianceSuiteStore {
+  const r = raw && typeof raw === "object" ? raw : {};
+  return {
+    profile: r.profile?.mode ? r.profile : DEFAULT_COMPLIANCE_PROFILE,
+    rocFilings: Array.isArray(r.rocFilings) ? r.rocFilings : [],
+    cmaSnapshots: Array.isArray(r.cmaSnapshots) ? r.cmaSnapshots : [],
+    transfers: Array.isArray(r.transfers) ? r.transfers : [],
+    tasks: Array.isArray(r.tasks) ? r.tasks : [],
+    dmsDocs: Array.isArray(r.dmsDocs) ? r.dmsDocs : [],
+    vatReturns: Array.isArray(r.vatReturns) ? r.vatReturns : [],
+    serviceTaxReturns: Array.isArray(r.serviceTaxReturns) ? r.serviceTaxReturns : [],
   };
 }
 
@@ -49,14 +72,7 @@ async function loadStore(tenantId: string): Promise<ComplianceSuiteStore> {
     .where(eq(mlModelRegistry.model_key, storeKey(tenantId)))
     .limit(1);
   if (!row?.jsonb || typeof row.jsonb !== "object") return emptyStore();
-  const raw = row.jsonb as Partial<ComplianceSuiteStore>;
-  return {
-    profile: raw.profile?.mode ? raw.profile : DEFAULT_COMPLIANCE_PROFILE,
-    rocFilings: Array.isArray(raw.rocFilings) ? raw.rocFilings : [],
-    cmaSnapshots: Array.isArray(raw.cmaSnapshots) ? raw.cmaSnapshots : [],
-    transfers: Array.isArray(raw.transfers) ? raw.transfers : [],
-    tasks: Array.isArray(raw.tasks) ? raw.tasks : [],
-  };
+  return normalizeStore(row.jsonb as Partial<ComplianceSuiteStore>);
 }
 
 async function mutateStoreLocked(
@@ -67,16 +83,7 @@ async function mutateStoreLocked(
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${key}))`);
     const [row] = await tx.select().from(mlModelRegistry).where(eq(mlModelRegistry.model_key, key)).limit(1);
-    const raw = (row?.parameters_jsonb && typeof row.parameters_jsonb === "object"
-      ? row.parameters_jsonb
-      : {}) as Partial<ComplianceSuiteStore>;
-    const cur: ComplianceSuiteStore = {
-      profile: raw.profile?.mode ? raw.profile : DEFAULT_COMPLIANCE_PROFILE,
-      rocFilings: Array.isArray(raw.rocFilings) ? raw.rocFilings : [],
-      cmaSnapshots: Array.isArray(raw.cmaSnapshots) ? raw.cmaSnapshots : [],
-      transfers: Array.isArray(raw.transfers) ? raw.transfers : [],
-      tasks: Array.isArray(raw.tasks) ? raw.tasks : [],
-    };
+    const cur = normalizeStore(row?.parameters_jsonb as Partial<ComplianceSuiteStore> | undefined);
     const next = fn(cur);
     const jsonText = JSON.stringify(next);
     if (row) {
@@ -144,10 +151,59 @@ export async function GET(request: Request) {
 
   const sft = scanVouchersForSft61A(vList);
 
+  const [vCntRes, pCntRes, attCntRes, missingGstPartyRes] = await Promise.all([
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(vouchers)
+      .where(
+        effectiveEntityId
+          ? and(eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, effectiveEntityId))
+          : eq(vouchers.tenant_id, tenantId)
+      ),
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(partyProfiles)
+      .where(eq(partyProfiles.tenant_id, tenantId)),
+    db
+      .select({ count: sql<number>`count(*)::int`, bytes: sql<number>`coalesce(sum(file_size), 0)::bigint` })
+      .from(voucherAttachments)
+      .where(eq(voucherAttachments.tenant_id, tenantId))
+      .catch(() => [{ count: 0, bytes: 0 }]),
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(partyProfiles)
+      .where(and(eq(partyProfiles.tenant_id, tenantId), sql`coalesce(gstin, '') = '' AND coalesce(pan, '') = ''`))
+      .catch(() => [{ count: 0 }]),
+  ]);
+
+  const storageStats = {
+    totalVouchers: Number(vCntRes[0]?.count || 0),
+    totalParties: Number(pCntRes[0]?.count || 0),
+    totalAttachments: Number(attCntRes[0]?.count || 0),
+    attachmentsBytes: Number(attCntRes[0]?.bytes || 0),
+    dmsRecords: store.dmsDocs.length,
+    rocRecords: store.rocFilings.length,
+    vatRecords: store.vatReturns.length,
+    serviceTaxRecords: store.serviceTaxReturns.length,
+    tasksCount: store.tasks.length,
+  };
+
+  const auditChecks = {
+    openTasks: store.tasks.filter((t) => t.status !== "DONE").length,
+    sftTriggers: sft.rows.length,
+    sftExposure: sft.totalExposure,
+    partiesMissingTaxId: Number(missingGstPartyRes[0]?.count || 0),
+    pendingRoc: store.rocFilings.filter((r) => r.status !== "FILED").length,
+    openVat: store.vatReturns.filter((v) => v.status !== "FILED").length,
+    openServiceTax: store.serviceTaxReturns.filter((s) => s.status === "OPEN" || s.status === "APPEAL").length,
+  };
+
   return NextResponse.json({
     ok: true,
     store,
     sft,
+    storageStats,
+    auditChecks,
     postedVouchersScanned: vList.length,
   });
 }
@@ -221,6 +277,62 @@ const actionSchema = z.discriminatedUnion("action", [
     constitution: z.string().max(40).optional(),
     isGstRegistered: z.boolean().optional(),
     tdsEnabled: z.boolean().optional(),
+  }),
+  z.object({
+    action: z.literal("upsert_dms_doc"),
+    tenantId: z.string().uuid(),
+    id: z.string().max(80).optional(),
+    title: z.string().min(2).max(160),
+    category: z.enum(["ITR", "GST", "TDS", "AUDIT", "ROC", "CUSTOMS", "BANK", "KYC", "OTHER"]).default("OTHER"),
+    fy: z.string().max(16).default("2025-26"),
+    refNo: z.string().max(64).optional().default(""),
+    fileUrl: z.string().max(400).optional().default(""),
+    tags: z.string().max(160).optional().default(""),
+    notes: z.string().max(400).optional().default(""),
+  }),
+  z.object({
+    action: z.literal("delete_dms_doc"),
+    tenantId: z.string().uuid(),
+    id: z.string().min(2).max(80),
+  }),
+  z.object({
+    action: z.literal("upsert_vat_return"),
+    tenantId: z.string().uuid(),
+    id: z.string().max(80).optional(),
+    stateName: z.string().min(2).max(60),
+    returnType: z.enum(["DVAT-16", "VAT-200", "FORM-231", "CST-I", "ASSESSMENT", "OTHER"]).default("DVAT-16"),
+    period: z.string().min(2).max(32),
+    grossTurnover: z.number().nonnegative().default(0),
+    taxableTurnover: z.number().nonnegative().default(0),
+    outputVat: z.number().nonnegative().default(0),
+    inputVatCredit: z.number().nonnegative().default(0),
+    status: z.enum(["PENDING", "DRAFT", "FILED", "APPEAL"]).default("PENDING"),
+    remarks: z.string().max(300).optional().default(""),
+  }),
+  z.object({
+    action: z.literal("delete_vat_return"),
+    tenantId: z.string().uuid(),
+    id: z.string().min(2).max(80),
+  }),
+  z.object({
+    action: z.literal("upsert_service_tax"),
+    tenantId: z.string().uuid(),
+    id: z.string().max(80).optional(),
+    stcNumber: z.string().max(32).optional().default(""),
+    period: z.string().min(2).max(40),
+    serviceCategory: z.string().max(120).optional().default("General Taxable Service"),
+    taxableValue: z.number().nonnegative().default(0),
+    serviceTaxAmount: z.number().nonnegative().default(0),
+    cenvatCredit: z.number().nonnegative().default(0),
+    interestPenalty: z.number().nonnegative().default(0),
+    noticeRef: z.string().max(80).optional().default(""),
+    status: z.enum(["OPEN", "FILED", "SVLDRS_CLOSED", "APPEAL"]).default("OPEN"),
+    remarks: z.string().max(300).optional().default(""),
+  }),
+  z.object({
+    action: z.literal("delete_service_tax"),
+    tenantId: z.string().uuid(),
+    id: z.string().min(2).max(80),
   }),
   z.object({
     action: z.literal("authenticated_transfer"),
@@ -380,6 +492,107 @@ export async function POST(request: Request) {
           .slice(0, 300),
       };
     });
+    return NextResponse.json({ ok: true, store: next });
+  }
+
+  if (d.action === "upsert_dms_doc") {
+    const safeUrl = d.fileUrl.trim();
+    if (safeUrl && !/^(https?:\/\/|\/)/i.test(safeUrl)) {
+      return NextResponse.json({ error: "Document link must start with https://, http://, or /" }, { status: 400 });
+    }
+    const rec: DmsDocRecord = {
+      id: d.id?.trim() || `dms_${crypto.randomUUID().slice(0, 8)}`,
+      title: d.title.trim(),
+      category: d.category,
+      fy: d.fy.trim(),
+      refNo: d.refNo.trim(),
+      fileUrl: safeUrl,
+      tags: d.tags.trim(),
+      notes: d.notes.trim(),
+      updatedAt: new Date().toISOString(),
+    };
+    const next = await mutateStoreLocked(d.tenantId, (cur) => ({
+      ...cur,
+      dmsDocs: [rec, ...cur.dmsDocs.filter((x) => x.id !== rec.id)].slice(0, 500),
+    }));
+    await appendTamperEvidentAuditLog({
+      tenantId: d.tenantId,
+      actorUserId: user.id,
+      actorEmail: user.email,
+      action: "DMS_DOC_UPSERTED",
+      resourceType: "DMS_VAULT",
+      resourceId: rec.id,
+      summary: `DMS [${rec.category}/${rec.fy}] ${rec.title}`,
+      after: rec as unknown as Record<string, unknown>,
+    });
+    return NextResponse.json({ ok: true, doc: rec, store: next });
+  }
+
+  if (d.action === "delete_dms_doc") {
+    const next = await mutateStoreLocked(d.tenantId, (cur) => ({
+      ...cur,
+      dmsDocs: cur.dmsDocs.filter((x) => x.id !== d.id),
+    }));
+    return NextResponse.json({ ok: true, store: next });
+  }
+
+  if (d.action === "upsert_vat_return") {
+    const rec: VatReturnRecord = {
+      id: d.id?.trim() || `vat_${crypto.randomUUID().slice(0, 8)}`,
+      stateName: d.stateName.trim(),
+      returnType: d.returnType,
+      period: d.period.trim(),
+      grossTurnover: d.grossTurnover,
+      taxableTurnover: d.taxableTurnover,
+      outputVat: d.outputVat,
+      inputVatCredit: d.inputVatCredit,
+      netPayable: Math.round((d.outputVat - d.inputVatCredit) * 100) / 100,
+      status: d.status,
+      remarks: d.remarks.trim(),
+      updatedAt: new Date().toISOString(),
+    };
+    const next = await mutateStoreLocked(d.tenantId, (cur) => ({
+      ...cur,
+      vatReturns: [rec, ...cur.vatReturns.filter((x) => x.id !== rec.id)].slice(0, 200),
+    }));
+    return NextResponse.json({ ok: true, vatReturn: rec, store: next });
+  }
+
+  if (d.action === "delete_vat_return") {
+    const next = await mutateStoreLocked(d.tenantId, (cur) => ({
+      ...cur,
+      vatReturns: cur.vatReturns.filter((x) => x.id !== d.id),
+    }));
+    return NextResponse.json({ ok: true, store: next });
+  }
+
+  if (d.action === "upsert_service_tax") {
+    const rec: ServiceTaxRecord = {
+      id: d.id?.trim() || `st3_${crypto.randomUUID().slice(0, 8)}`,
+      stcNumber: d.stcNumber.trim().toUpperCase(),
+      period: d.period.trim(),
+      serviceCategory: d.serviceCategory.trim(),
+      taxableValue: d.taxableValue,
+      serviceTaxAmount: d.serviceTaxAmount,
+      cenvatCredit: d.cenvatCredit,
+      interestPenalty: d.interestPenalty,
+      noticeRef: d.noticeRef.trim(),
+      status: d.status,
+      remarks: d.remarks.trim(),
+      updatedAt: new Date().toISOString(),
+    };
+    const next = await mutateStoreLocked(d.tenantId, (cur) => ({
+      ...cur,
+      serviceTaxReturns: [rec, ...cur.serviceTaxReturns.filter((x) => x.id !== rec.id)].slice(0, 200),
+    }));
+    return NextResponse.json({ ok: true, serviceTax: rec, store: next });
+  }
+
+  if (d.action === "delete_service_tax") {
+    const next = await mutateStoreLocked(d.tenantId, (cur) => ({
+      ...cur,
+      serviceTaxReturns: cur.serviceTaxReturns.filter((x) => x.id !== d.id),
+    }));
     return NextResponse.json({ ok: true, store: next });
   }
 

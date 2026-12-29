@@ -697,3 +697,96 @@ export function renderClientLetter(
   return { subject: repl(template.subject), body: repl(template.body) };
 }
 
+// ==================== DMS VAULT, LEGACY VAT & SERVICE TAX (ST-3) ====================
+export interface DmsDocRecord {
+  id: string;
+  title: string;
+  category: "ITR" | "GST" | "TDS" | "AUDIT" | "ROC" | "CUSTOMS" | "BANK" | "KYC" | "OTHER";
+  fy: string;
+  refNo: string;
+  fileUrl: string;
+  tags: string;
+  notes: string;
+  updatedAt: string;
+}
+
+export interface VatReturnRecord {
+  id: string;
+  stateName: string;
+  returnType: "DVAT-16" | "VAT-200" | "FORM-231" | "CST-I" | "ASSESSMENT" | "OTHER";
+  period: string;
+  grossTurnover: number;
+  taxableTurnover: number;
+  outputVat: number;
+  inputVatCredit: number;
+  netPayable: number;
+  status: "PENDING" | "DRAFT" | "FILED" | "APPEAL";
+  remarks: string;
+  updatedAt: string;
+}
+
+export interface ServiceTaxRecord {
+  id: string;
+  stcNumber: string;
+  period: string;
+  serviceCategory: string;
+  taxableValue: number;
+  serviceTaxAmount: number;
+  cenvatCredit: number;
+  interestPenalty: number;
+  noticeRef: string;
+  status: "OPEN" | "FILED" | "SVLDRS_CLOSED" | "APPEAL";
+  remarks: string;
+  updatedAt: string;
+}
+
+// ==================== 17-TILE INTEGRATED SUITE LAUNCHER ====================
+export type LauncherTileKey =
+  | "tax"
+  | "tds"
+  | "gst"
+  | "roc"
+  | "bal"
+  | "pay"
+  | "dms"
+  | "xbrl"
+  | "cma"
+  | "sft"
+  | "bill"
+  | "chk"
+  | "vat"
+  | "serve"
+  | "space"
+  | "as26"
+  | "brs";
+
+export interface LauncherTileMeta {
+  key: LauncherTileKey;
+  label: string;
+  subtitle: string;
+  badge: "CORE" | "TAX" | "MCA" | "AUDIT" | "FIN" | "VAULT" | "LEGACY";
+  tone: string;
+  serviceKey?: ComplianceServiceKey;
+}
+
+export const LAUNCHER_17_TILES: LauncherTileMeta[] = [
+  { key: "tax", label: "Tax", subtitle: "ITR & 51 ITD Forms", badge: "TAX", tone: "amber", serviceKey: "itr" },
+  { key: "tds", label: "TDS", subtitle: "24Q/26Q/27Q & FVU", badge: "TAX", tone: "indigo", serviceKey: "tds" },
+  { key: "gst", label: "GST", subtitle: "34 Tools & 6 Ledgers", badge: "TAX", tone: "blue", serviceKey: "gst" },
+  { key: "roc", label: "ROC", subtitle: "MCA 12 Forms & SRN", badge: "MCA", tone: "purple", serviceKey: "roc" },
+  { key: "bal", label: "Bal", subtitle: "Sch-III BS & 3CD", badge: "AUDIT", tone: "sky", serviceKey: "audit" },
+  { key: "pay", label: "Pay", subtitle: "Payroll, EPF & ESIC", badge: "CORE", tone: "emerald" },
+  { key: "dms", label: "DMS", subtitle: "Client Doc Vault", badge: "VAULT", tone: "slate" },
+  { key: "xbrl", label: "XBRL", subtitle: "Ind AS / I-GAAP XML", badge: "MCA", tone: "violet", serviceKey: "xbrl" },
+  { key: "cma", label: "CMA", subtitle: "Form I–V & MPBF", badge: "FIN", tone: "teal", serviceKey: "cma" },
+  { key: "sft", label: "SFT", subtitle: "Form 61A Scanner", badge: "TAX", tone: "rose", serviceKey: "sft" },
+  { key: "bill", label: "Bill", subtitle: "Sales/Purchase Entry", badge: "CORE", tone: "indigo", serviceKey: "erp" },
+  { key: "chk", label: "Chk", subtitle: "Unified Audit Check", badge: "AUDIT", tone: "emerald" },
+  { key: "vat", label: "VAT", subtitle: "State VAT / Non-GST", badge: "LEGACY", tone: "orange" },
+  { key: "serve", label: "Serve", subtitle: "Service Tax ST-3", badge: "LEGACY", tone: "amber" },
+  { key: "space", label: "Space", subtitle: "Storage & Backup", badge: "VAULT", tone: "cyan" },
+  { key: "as26", label: "26AS", subtitle: "26AS / AIS / TIS", badge: "TAX", tone: "indigo", serviceKey: "itr" },
+  { key: "brs", label: "BRS", subtitle: "Bank Reconciliation", badge: "CORE", tone: "emerald" },
+];
+
+

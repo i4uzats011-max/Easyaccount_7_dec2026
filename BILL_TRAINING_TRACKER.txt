@@ -123,6 +123,11 @@ TASK 3 — INCOME TAX COMPLIANCES, TDS, 3CB/3CD & ITR FILING
                   TR-6 ECL Challan, CHA/CFS, Marine Ins., DGFT Scrip + read-only ETA-USI structural
                   knowledge (KG/CBM volumetric formula 60-950 clamp/245 default & bilingual Chinese/
                   English UQC normalizer) wired into /api/ml/parse-document.
+                  + 17-Tile ERP & Compliance Suite App Launcher (SuiteAppLauncher.tsx) inside
+                  both Home Dashboard & CA Suite (Tax, TDS, GST, ROC, Bal, Pay, DMS, XBRL, CMA,
+                  SFT, Bill, Chk, VAT, Serve ST-3, Space, 26AS, BRS) + 5 new PostgreSQL JSONB
+                  modules: DMS Vault, Chk Unified Audit Verifier, Legacy State VAT, Legacy
+                  Service Tax (ST-3/SVLDRS), and Cloud Space Backup & Telemetry.
                   (Official ITD e-filing utility upload schema check remains manual.)
 
 ====================================================================
