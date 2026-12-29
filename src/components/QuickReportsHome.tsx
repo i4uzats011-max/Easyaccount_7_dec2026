@@ -1364,6 +1364,8 @@ export function QuickReportsHome({
                             <option value="PURCHASE">Purchase</option>
                             <option value="PAYMENT">Payment (Bank)</option>
                             <option value="RECEIPT">Receipt (Bank)</option>
+                            <option value="CASH_PAYMENT">Cash Payment</option>
+                            <option value="CASH_RECEIPT">Cash Receipt</option>
                             <option value="CONTRA">Contra (Transfer)</option>
                             <option value="JOURNAL">Journal</option>
                             <option value="CREDIT_NOTE">Credit Note</option>
@@ -1998,6 +2000,8 @@ export function QuickReportsHome({
                     <option value="PURCHASE">Purchase Bill</option>
                     <option value="PAYMENT">Payment (Bank)</option>
                     <option value="RECEIPT">Receipt (Bank)</option>
+                    <option value="CASH_PAYMENT">Cash Payment</option>
+                    <option value="CASH_RECEIPT">Cash Receipt</option>
                     <option value="CONTRA">Contra (Transfer)</option>
                     <option value="JOURNAL">Journal Entry</option>
                     <option value="CREDIT_NOTE">Credit Note</option>
@@ -2512,6 +2516,14 @@ export function QuickReportsHome({
                                 <div className="inline-flex items-center gap-1">
                                   <button
                                     type="button"
+                                    onClick={() => onOpenVoucher(ln.voucherId, "alter")}
+                                    title="Alter / edit voucher"
+                                    className="rounded border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce]"
+                                  >
+                                    Alter
+                                  </button>
+                                  <button
+                                    type="button"
                                     disabled={vchBusyId === ln.voucherId}
                                     onClick={() => void handleRowVoucherAction("cancel", ln.voucherId, ln.voucherNumber)}
                                     title="Cancel voucher (sets CANCELLED, keeps serial for GSTR-1 Table 13)"
@@ -2773,6 +2785,14 @@ export function QuickReportsHome({
                               <td className="py-1.5 px-2 text-slate-500 max-w-[220px] truncate">{v.narration}</td>
                               <td className="py-1.5 px-2 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                                 <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenVoucher(v.voucherId, "alter")}
+                                    title="Alter / edit voucher"
+                                    className="rounded border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce]"
+                                  >
+                                    Alter
+                                  </button>
                                   {v.status !== "CANCELLED" && (
                                     <button
                                       type="button"

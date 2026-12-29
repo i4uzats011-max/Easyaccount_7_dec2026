@@ -27,6 +27,15 @@ function isBankOrCashAccount(a: GlAccount): boolean {
   return /\b(bank|cash|hdfc|icici|sbi|axis|kotak|yes bank|pnb|bob|overdraft|od a\/c|cc a\/c)\b/i.test(txt);
 }
 
+function isCashOnlyAccount(a: GlAccount): boolean {
+  const grp = `${a.parent_group_name || ""} ${a.sub_group || ""}`.toLowerCase();
+  const nm = `${a.name || ""}`.toLowerCase();
+  if (/cash\s*credit|cc\s*a\/c|cash\s*back|cashback|cash\s*discount|cash\s*sales|cash\s*purchase/.test(`${grp} ${nm}`)) return false;
+  if (/cash[\s-]*in[\s-]*hand/.test(grp)) return true;
+  if (a.is_bank_account) return false;
+  return /\bcash\b/.test(nm) && !/\bbank\b/.test(nm);
+}
+
 function fmtInr(n: number): string {
   return Math.abs(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
@@ -48,7 +57,7 @@ export function QuickBankEntryModal({
   entities: Entity[];
   defaultEntityId: string;
   accounts: GlAccount[];
-  preset?: { entryMode?: BankEntryMode; entityId?: string; counterpartyAccountId?: string; narration?: string } | null;
+  preset?: { entryMode?: BankEntryMode; entityId?: string; counterpartyAccountId?: string; narration?: string; defaultPaymentMode?: string } | null;
   onSaved: (message: string) => void;
   onReload: () => Promise<void>;
 }) {
@@ -78,6 +87,7 @@ export function QuickBankEntryModal({
         : entities.find((e) => e.entity_role === "SUBSIDIARY")?.id || entities[0]?.id || "");
     setEntityId(initialEnt);
     if (preset?.entryMode) setEntryMode(preset.entryMode);
+    if (preset?.defaultPaymentMode) setPaymentMode(preset.defaultPaymentMode);
     if (preset?.counterpartyAccountId) setCounterpartyAccountId(preset.counterpartyAccountId);
     if (preset?.narration) setNarration(preset.narration);
     setPostingDate(todayIst());
@@ -98,9 +108,10 @@ export function QuickBankEntryModal({
   useEffect(() => {
     if (!open) return;
     if (!bankAccounts.some((b) => b.id === bankAccountId)) {
-      setBankAccountId(bankAccounts[0]?.id || "");
+      const cashHit = (preset?.defaultPaymentMode || paymentMode) === "Cash" ? bankAccounts.find(isCashOnlyAccount) : null;
+      setBankAccountId(cashHit?.id || bankAccounts[0]?.id || "");
     }
-  }, [open, bankAccounts, bankAccountId]);
+  }, [open, bankAccounts, bankAccountId, preset?.defaultPaymentMode, paymentMode]);
 
   const counterpartyCandidates = useMemo(() => {
     const pool = entryMode === "CONTRA" ? bankAccounts : entityAccounts;
@@ -242,14 +253,14 @@ export function QuickBankEntryModal({
   if (!open) return null;
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Easy Bank Entry" className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/60 p-3">
+    <div role="dialog" aria-modal="true" aria-label="Easy Bank and Cash Entry" className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/60 p-3">
       <div className="w-full max-w-2xl max-h-[92vh] bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden text-xs">
         <div className="bg-[#1c1f2e] text-white px-5 py-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Landmark className="h-4 w-4 text-emerald-400" />
             <div>
-              <div className="font-bold text-sm">Easy Bank Entry</div>
-              <div className="text-[10px] text-slate-300">Fast Payment, Receipt &amp; Contra (Auto-linked to BRS &amp; Double-Entry)</div>
+              <div className="font-bold text-sm">Easy Bank / Cash Entry</div>
+              <div className="text-[10px] text-slate-300">Fast Payment, Receipt &amp; Contra (Auto-linked to Cash Book, BRS &amp; Double-Entry)</div>
             </div>
           </div>
           <button type="button" onClick={onClose} className="text-slate-300 hover:text-white" aria-label="Close bank entry">
@@ -427,7 +438,14 @@ export function QuickBankEntryModal({
               <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Payment Mode</label>
               <select
                 value={paymentMode}
-                onChange={(e) => setPaymentMode(e.target.value)}
+                onChange={(e) => {
+                  const nextMode = e.target.value;
+                  setPaymentMode(nextMode);
+                  if (nextMode === "Cash") {
+                    const cashHit = bankAccounts.find(isCashOnlyAccount);
+                    if (cashHit) setBankAccountId(cashHit.id);
+                  }
+                }}
                 className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-semibold"
               >
                 {PAYMENT_MODES.map((pm) => <option key={pm} value={pm}>{pm}</option>)}
@@ -455,6 +473,11 @@ export function QuickBankEntryModal({
           </div>
 
           {/* Live Balanced Double-Entry Preview */}
+          {paymentMode === "Cash" && entryMode === "PAYMENT" && inrTotal > 10000 && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-950">
+              ⚠️ Sec 40A(3) Check: Cash payment exceeds ₹10,000 in a day — 100% disallowance risk in Form 3CD Clause 21(d) unless exempted under Rule 6DD.
+            </div>
+          )}
           <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <div>
               <span className="font-bold text-indigo-800">Dr</span>{" "}
@@ -490,7 +513,7 @@ export function QuickBankEntryModal({
             className="rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 px-5 py-2 font-bold text-white inline-flex items-center gap-1.5 shadow-sm"
           >
             {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-            Save Bank Entry
+            Save {paymentMode === "Cash" ? "Cash Entry" : "Bank Entry"}
           </button>
         </div>
       </div>

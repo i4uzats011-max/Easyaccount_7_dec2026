@@ -210,7 +210,35 @@ async function loadTenantDataset(opts: ReportFilterOptions): Promise<LoadedDatas
     vchWhereParts.push(lte(vouchers.posting_date, to));
   }
   const vTypeUpper = (opts.voucherType || "ALL").toUpperCase();
-  if (isRegisterColumnar && vTypeUpper !== "ALL") {
+  const isCashBook = vTypeUpper === "CASH_BOOK" && (isRegisterColumnar || mode === "register_monthly");
+  if (isCashBook) {
+    const cashScopeSql = hasEntityScope
+      ? sql`AND jl.entity_id IN (${sql.join(scopeIds!.map((id) => sql`${id}::uuid`), sql`, `)})`
+      : sql``;
+    const cashRes = await db.execute(sql`
+      SELECT DISTINCT jl.voucher_id::text AS voucher_id
+      FROM journal_lines jl
+      INNER JOIN chart_of_accounts a ON a.id = jl.account_id
+      INNER JOIN vouchers v ON v.id = jl.voucher_id
+      WHERE jl.tenant_id = ${opts.tenantId}::uuid
+        AND v.posting_date >= ${from}
+        AND v.posting_date <= ${to}
+        ${cashScopeSql}
+        AND (
+          (COALESCE(a.parent_group_name,'') || ' ' || COALESCE(a.sub_group,'')) ~* 'cash[\\s-]*in[\\s-]*hand'
+          OR (
+            COALESCE(a.is_bank_account, false) = false
+            AND COALESCE(a.name,'') ~* '\\ycash\\y'
+            AND (COALESCE(a.parent_group_name,'') || ' ' || COALESCE(a.sub_group,'') || ' ' || COALESCE(a.name,'')) !~* 'bank|cash\\s*credit|cc\\s*a/c|cash\\s*back|cashback|cash\\s*discount|cash\\s*sales|cash\\s*purchase'
+          )
+        )
+      LIMIT 5000
+    `);
+    const cashVchIds = ((cashRes.rows ?? []) as Array<{ voucher_id: string }>).map((r) => r.voucher_id);
+    vchWhereParts.push(
+      inArray(vouchers.id, cashVchIds.length > 0 ? cashVchIds : ["00000000-0000-0000-0000-000000000000"])
+    );
+  } else if (isRegisterColumnar && vTypeUpper !== "ALL") {
     vchWhereParts.push(eq(vouchers.voucher_type, vTypeUpper as Voucher["voucher_type"]));
   }
   if (isRegisterColumnar && opts.hideCancelled) {
@@ -1434,7 +1462,7 @@ interface TrialBalanceTreeNode {
     const vType = (opts.voucherType || "ALL").toUpperCase();
     const q = (opts.search || "").trim().toLowerCase();
     const typeFiltered = ds.vouchers.filter((v) => {
-      if (vType !== "ALL" && v.voucher_type !== vType) return false;
+      if (vType !== "ALL" && vType !== "CASH_BOOK" && v.voucher_type !== vType) return false;
       if (opts.hideCancelled && v.status === "CANCELLED") return false;
       if (q && !`${v.voucher_number} ${v.party_name} ${v.narration} ${v.supplier_invoice_no} ${v.party_gstin}`.toLowerCase().includes(q)) return false;
       return true;
@@ -1444,7 +1472,7 @@ interface TrialBalanceTreeNode {
       const valueTypes = new Set([
         "SALES", "PURCHASE", "CREDIT_NOTE", "DEBIT_NOTE",
         "RECEIPT", "PAYMENT", "CONTRA", "JOURNAL", "EXPENSE",
-        "STOCK_JOURNAL", "MANUFACTURING", "BANK", "PAYROLL", "INTER_BRANCH",
+        "STOCK_JOURNAL", "MANUFACTURING", "BANK", "PAYROLL", "INTER_BRANCH", "CASH_BOOK",
       ]);
       const isValueMode = valueTypes.has(vType);
       const isCreditSide = vType === "SALES" || vType === "DEBIT_NOTE" || vType === "RECEIPT" || vType === "CONTRA";

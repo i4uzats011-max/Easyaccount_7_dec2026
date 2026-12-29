@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { matchEntityByDocument } from "@/lib/entity-matcher";
 import { csvSafeCell } from "@/lib/csv-safe";
+import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 import type { SealedLiveQuery } from "@neon/realtime/client";
 import {
   Activity,
@@ -435,7 +436,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [showQuickBankModal, setShowQuickBankModal] = useState(false);
-  const [bankEntryPreset, setBankEntryPreset] = useState<{ entryMode?: "PAYMENT" | "RECEIPT" | "CONTRA"; entityId?: string; counterpartyAccountId?: string; narration?: string } | null>(null);
+  const [bankEntryPreset, setBankEntryPreset] = useState<{ entryMode?: "PAYMENT" | "RECEIPT" | "CONTRA"; entityId?: string; counterpartyAccountId?: string; narration?: string; defaultPaymentMode?: string } | null>(null);
   const [showSubCoRecoModal, setShowSubCoRecoModal] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -785,8 +786,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     gstFilingStatus?: string | null;
     description?: string;
     note?: string;
+    status?: string;
   }>>([]);
   const [ledgerViewerLoading, setLedgerViewerLoading] = useState(false);
+  const [ledgerViewerTick, setLedgerViewerTick] = useState(0);
+  const [ledgerViewerBusyId, setLedgerViewerBusyId] = useState<string | null>(null);
+  const [ledgerViewerActionMsg, setLedgerViewerActionMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const openPartyLedgerViewer = (targetPartyName: string, explicitAccountId?: string) => {
     const clean = targetPartyName.trim();
@@ -850,7 +855,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [ledgerViewer, data.activeTenant?.id, selectedEntityId]);
+  }, [ledgerViewer, data.activeTenant?.id, selectedEntityId, ledgerViewerTick]);
 
   useEffect(() => {
     if (activeTab === lastTrackedTabRef.current) return;
@@ -2769,6 +2774,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           { key: "reg_credit_note", label: "Credit Note Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_credit_note"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_credit_note" },
                           { key: "reg_debit_note", label: "Debit Note Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_debit_note"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_debit_note" },
                           { key: "reg_journal", label: "Journal Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_journal"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_journal" },
+                          { key: "reg_cash_book", label: "Cash Book", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_cash_book"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_cash_book" },
                           { key: "reg_payment", label: "Payment Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_payment"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_payment" },
                           { key: "reg_receipt", label: "Receipt Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_receipt"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_receipt" },
                           { key: "reg_contra", label: "Contra Register", run: () => { setReportsViewMode("hub"); setDisplayReportId("reg_contra"); }, activeSub: reportsViewMode === "hub" && displayReportId === "reg_contra" },
@@ -3075,9 +3081,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               type="button"
               onClick={() => { setBankEntryPreset(null); setShowQuickBankModal(true); }}
               className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
-              title="Easy Bank Entry — Payment / Receipt / Contra"
+              title="Easy Bank / Cash Book Entry — Payment / Receipt / Contra"
             >
-              + Bank Entry
+              + Bank / Cash
             </button>
             <button
               type="button"
@@ -5776,12 +5782,26 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   }}
                   onMakeEntryFromLedger={(opts) => {
                     const vt = opts.voucherType.toUpperCase();
-                    if (vt === "PAYMENT" || vt === "RECEIPT" || vt === "CONTRA" || vt === "BANK") {
+                    if (
+                      vt === "PAYMENT" ||
+                      vt === "RECEIPT" ||
+                      vt === "CONTRA" ||
+                      vt === "BANK" ||
+                      vt === "CASH_PAYMENT" ||
+                      vt === "CASH_RECEIPT"
+                    ) {
+                      const isCash = vt === "CASH_PAYMENT" || vt === "CASH_RECEIPT";
                       setBankEntryPreset({
-                        entryMode: vt === "RECEIPT" ? "RECEIPT" : vt === "CONTRA" ? "CONTRA" : "PAYMENT",
+                        entryMode:
+                          vt === "RECEIPT" || vt === "CASH_RECEIPT"
+                            ? "RECEIPT"
+                            : vt === "CONTRA"
+                              ? "CONTRA"
+                              : "PAYMENT",
                         entityId: opts.entityId,
                         counterpartyAccountId: opts.ledgerId,
                         narration: opts.narration,
+                        defaultPaymentMode: isCash ? "Cash" : undefined,
                       });
                       setShowQuickBankModal(true);
                       return;
@@ -7567,6 +7587,55 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    defaultValue=""
+                    onChange={(e) => {
+                      const vt = e.target.value;
+                      e.target.value = "";
+                      if (!vt) return;
+                      const entId = selectedEntityId && selectedEntityId !== "ALL" ? selectedEntityId : undefined;
+                      const lId = resolvedToggleAccountId || ledgerViewer.accountId || undefined;
+                      const lName = effectivePartyName || ledgerViewer.name;
+                      setLedgerViewer(null);
+                      if (vt === "PAYMENT" || vt === "RECEIPT" || vt === "CONTRA" || vt === "CASH_PAYMENT" || vt === "CASH_RECEIPT") {
+                        const isCash = vt === "CASH_PAYMENT" || vt === "CASH_RECEIPT";
+                        setBankEntryPreset({
+                          entryMode: vt === "RECEIPT" || vt === "CASH_RECEIPT" ? "RECEIPT" : vt === "CONTRA" ? "CONTRA" : "PAYMENT",
+                          entityId: entId,
+                          counterpartyAccountId: lId,
+                          defaultPaymentMode: isCash ? "Cash" : undefined,
+                        });
+                        setShowQuickBankModal(true);
+                        return;
+                      }
+                      setAlteringVoucher(null);
+                      if (entId) setVoucherEntityId(entId);
+                      if (lId) {
+                        if (vt === "SALES" || vt === "CREDIT_NOTE") setDebitAccountId(lId);
+                        else if (vt === "PURCHASE" || vt === "DEBIT_NOTE") setCreditAccountId(lId);
+                        else setDebitAccountId(lId);
+                      }
+                      if (lName) setPartyName(lName);
+                      if (vt === "SALES" || vt === "PURCHASE" || vt === "JOURNAL" || vt === "CREDIT_NOTE" || vt === "DEBIT_NOTE") {
+                        setVoucherType(vt);
+                      }
+                      setActiveTab("vouchers");
+                    }}
+                    aria-label="Create entry from ledger"
+                    className="rounded bg-emerald-500 hover:bg-emerald-400 px-2 py-1 text-[11px] font-bold text-slate-950 cursor-pointer"
+                  >
+                    <option value="">+ Create Entry ▾</option>
+                    <option value="SALES">Sales Invoice</option>
+                    <option value="PURCHASE">Purchase Bill</option>
+                    <option value="PAYMENT">Payment (Bank)</option>
+                    <option value="RECEIPT">Receipt (Bank)</option>
+                    <option value="CASH_PAYMENT">Cash Payment</option>
+                    <option value="CASH_RECEIPT">Cash Receipt</option>
+                    <option value="CONTRA">Contra (Transfer)</option>
+                    <option value="JOURNAL">Journal Entry</option>
+                    <option value="CREDIT_NOTE">Credit Note</option>
+                    <option value="DEBIT_NOTE">Debit Note</option>
+                  </select>
                   {effectivePartyName && resolvedToggleAccountId && (
                     <div className="inline-flex rounded-lg border border-slate-600 bg-slate-800 p-0.5 text-[10px] font-semibold">
                       <button
@@ -7676,6 +7745,18 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 )}
               </div>
               <div className="max-h-[65vh] overflow-y-auto p-4 space-y-3">
+                {ledgerViewerActionMsg && (
+                  <div
+                    className={`rounded-lg border px-3 py-1.5 text-[11px] flex items-center justify-between ${
+                      ledgerViewerActionMsg.kind === "err"
+                        ? "bg-rose-50 border-rose-200 text-rose-800"
+                        : "bg-emerald-50 border-emerald-200 text-emerald-800"
+                    }`}
+                  >
+                    <span>{ledgerViewerActionMsg.text}</span>
+                    <button type="button" onClick={() => setLedgerViewerActionMsg(null)} className="font-bold">×</button>
+                  </div>
+                )}
                 {/* Party FIFO 180-Day Summary Strip */}
                 {partyFifo && (
                   <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -7804,7 +7885,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         <th className="py-2 px-3 text-right">Debit (₹)</th>
                         <th className="py-2 px-3 text-right">Credit (₹)</th>
                         <th className="py-2 px-3 text-right">Balance</th>
-                        <th className="py-2 px-3 text-right">Open</th>
+                        <th className="py-2 px-3 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -7829,6 +7910,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           </td>
                           <td className="py-2 px-3">
                             <div>{row.voucherType}</div>
+                            {row.status === "CANCELLED" && (
+                              <span className="inline-block mt-0.5 rounded bg-rose-100 px-1.5 py-0.5 text-[9px] font-bold text-rose-800">
+                                CANCELLED
+                              </span>
+                            )}
                             {row.gstOk && (
                               <span className="inline-block mt-0.5 rounded bg-emerald-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
                                 GST Reconciled ✓
@@ -7852,33 +7938,103 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           <td className="py-2 px-3 text-right font-mono font-bold text-slate-900">
                             ₹{fmt(Math.abs(row.running))} {row.running >= 0 ? "Dr" : "Cr"}
                           </td>
-                          <td className="py-2 px-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const v =
-                                  (data.workspace?.vouchers ?? []).find((x) => x.id === targetVchId) ??
-                                  (listVouchers ?? []).find((x) => x.id === targetVchId) ??
-                                  null;
-                                setLedgerViewer(null);
-                                if (v) {
-                                  void openVoucherInStudio(v);
-                                } else if (targetVchId) {
-                                  const tId = data.activeTenant?.id;
-                                  if (tId) {
-                                    fetch(`/api/accounting/vouchers?tenantId=${encodeURIComponent(tId)}&voucherId=${encodeURIComponent(targetVchId)}`, { cache: "no-store" })
-                                      .then((r) => (r.ok ? r.json() : null))
-                                      .then((j) => {
-                                        if (j?.voucher) void openVoucherInStudio(j.voucher as Voucher);
-                                      })
-                                      .catch(() => {});
+                          <td className="py-2 px-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const v =
+                                    (data.workspace?.vouchers ?? []).find((x) => x.id === targetVchId) ??
+                                    (listVouchers ?? []).find((x) => x.id === targetVchId) ??
+                                    null;
+                                  setLedgerViewer(null);
+                                  if (v) {
+                                    void openVoucherInStudio(v);
+                                  } else if (targetVchId) {
+                                    const tId = data.activeTenant?.id;
+                                    if (tId) {
+                                      fetch(`/api/accounting/vouchers?tenantId=${encodeURIComponent(tId)}&voucherId=${encodeURIComponent(targetVchId)}`, { cache: "no-store" })
+                                        .then((r) => (r.ok ? r.json() : null))
+                                        .then((j) => {
+                                          if (j?.voucher) void openVoucherInStudio(j.voucher as Voucher);
+                                        })
+                                        .catch(() => {});
+                                    }
                                   }
-                                }
-                              }}
-                              className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-semibold text-[#4c3cce] hover:bg-indigo-100"
-                            >
-                              Edit →
-                            </button>
+                                }}
+                                className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                              >
+                                Alter →
+                              </button>
+                              {data.activeTenant?.id && targetVchId && row.status !== "CANCELLED" && (
+                                <button
+                                  type="button"
+                                  disabled={ledgerViewerBusyId === targetVchId}
+                                  onClick={async () => {
+                                    const tId = data.activeTenant?.id;
+                                    if (!tId) return;
+                                    setLedgerViewerBusyId(targetVchId);
+                                    setLedgerViewerActionMsg(null);
+                                    try {
+                                      const res = await cancelOrDeleteVoucher({
+                                        tenantId: tId,
+                                        voucherId: targetVchId,
+                                        voucherNumber: row.voucherNo,
+                                        action: "cancel" as VoucherRowAction,
+                                      });
+                                      if (res.ok) {
+                                        setLedgerViewerActionMsg({ kind: "ok", text: res.message });
+                                        setStatusBanner(res.message);
+                                        setLedgerViewerTick((n) => n + 1);
+                                        void reloadWorkspace();
+                                      } else if (!res.aborted) {
+                                        setLedgerViewerActionMsg({ kind: "err", text: res.error });
+                                      }
+                                    } finally {
+                                      setLedgerViewerBusyId(null);
+                                    }
+                                  }}
+                                  title="Cancel voucher (sets CANCELLED, keeps serial for GSTR-1 Table 13)"
+                                  className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-40"
+                                >
+                                  Cancel
+                                </button>
+                              )}
+                              {data.activeTenant?.id && targetVchId && (
+                                <button
+                                  type="button"
+                                  disabled={ledgerViewerBusyId === targetVchId}
+                                  onClick={async () => {
+                                    const tId = data.activeTenant?.id;
+                                    if (!tId) return;
+                                    setLedgerViewerBusyId(targetVchId);
+                                    setLedgerViewerActionMsg(null);
+                                    try {
+                                      const res = await cancelOrDeleteVoucher({
+                                        tenantId: tId,
+                                        voucherId: targetVchId,
+                                        voucherNumber: row.voucherNo,
+                                        action: "delete" as VoucherRowAction,
+                                      });
+                                      if (res.ok) {
+                                        setLedgerViewerActionMsg({ kind: "ok", text: res.message });
+                                        setStatusBanner(res.message);
+                                        setLedgerViewerTick((n) => n + 1);
+                                        void reloadWorkspace();
+                                      } else if (!res.aborted) {
+                                        setLedgerViewerActionMsg({ kind: "err", text: res.error });
+                                      }
+                                    } finally {
+                                      setLedgerViewerBusyId(null);
+                                    }
+                                  }}
+                                  title="Permanently delete voucher (requires Delete permission)"
+                                  className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-800 hover:bg-rose-100 disabled:opacity-40"
+                                >
+                                  Del
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                         );

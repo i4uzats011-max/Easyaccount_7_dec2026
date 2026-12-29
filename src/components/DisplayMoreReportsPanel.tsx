@@ -83,6 +83,7 @@ const REPORT_MENU: ReportNavEntry[] = [
   { id: "reg_purchase", label: "Purchase Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "PURCHASE" },
   { id: "reg_credit_note", label: "Credit Note Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "CREDIT_NOTE" },
   { id: "reg_debit_note", label: "Debit Note Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "DEBIT_NOTE" },
+  { id: "reg_cash_book", label: "Cash Book", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_columnar", voucherType: "CASH_BOOK" },
   { id: "reg_payment", label: "Payment Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "PAYMENT" },
   { id: "reg_receipt", label: "Receipt Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "RECEIPT" },
   { id: "reg_contra", label: "Contra Register", category: "ACCOUNTING", subGroup: "Voucher Registers", apiMode: "register_monthly", voucherType: "CONTRA" },
@@ -275,7 +276,7 @@ export function DisplayMoreReportsPanel({
   const effectiveApiMode = apiModeOverride || activeEntry.apiMode;
   const effectiveVoucherType = voucherTypeOverride || activeEntry.voucherType || "ALL";
   const effectiveSubView =
-    apiModeOverride === "register_columnar"
+    apiModeOverride === "register_columnar" || activeEntry.id === "reg_cash_book"
       ? "register_columnar"
       : activeEntry.id.startsWith("reg_")
         ? "register_monthly"
