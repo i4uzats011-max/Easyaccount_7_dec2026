@@ -296,7 +296,7 @@ export function VoucherAlterationModal({
           setPublicShareId(v.public_share_id || "");
 
           const hdrCurr = (v.currency_code || "INR").toUpperCase();
-          const hdrFx = Math.max(0.0001, Number(v.exchange_rate || 1) || 1);
+          const hdrFx = Math.max(0.0001, Number(Number(v.exchange_rate || 1).toFixed(4)) || 1);
           setIsImport(Boolean(v.is_import || (v.voucher_type === "PURCHASE" && v.bill_of_entry_no)));
           setBillOfEntryNo(v.bill_of_entry_no || "");
           setBillOfEntryDate(v.bill_of_entry_date || "");
