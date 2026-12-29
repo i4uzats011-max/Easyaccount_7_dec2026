@@ -49,6 +49,84 @@ interface GstReconCockpitProps {
   initialReturnType?: GstReturnKind;
 }
 
+function isoToMmYyyy(iso: string): string {
+  const m = (iso || "").match(/^(\d{4})-(\d{2})-\d{2}$/);
+  return m ? `${m[2]}${m[1]}` : "";
+}
+
+function isoToDmy(iso: string): string {
+  const m = (iso || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : iso;
+}
+
+function monthEndIso(yy: number, mm: number): string {
+  const last = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+  return `${yy}-${String(mm).padStart(2, "0")}-${String(last).padStart(2, "0")}`;
+}
+
+function mmYyyyToLabel(mmYyyy: string): string {
+  if (!/^\d{6}$/.test(mmYyyy)) return "";
+  const mm = Number(mmYyyy.slice(0, 2));
+  const yy = Number(mmYyyy.slice(2, 6));
+  const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return mm >= 1 && mm <= 12 ? `${names[mm - 1]} ${yy}` : "";
+}
+
+function isRealIso(y: number, m: number, d: number): boolean {
+  if (y < 2017 || y > 2035 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function parseFlexibleDateToIso(raw: string, edge: "start" | "end"): string | null {
+  const s = (raw || "").trim();
+  if (!s) return null;
+  // YYYY-MM-DD or YYYY/MM/DD
+  const ymd = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (ymd) {
+    const y = Number(ymd[1]), m = Number(ymd[2]), d = Number(ymd[3]);
+    return isRealIso(y, m, d) ? `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}` : null;
+  }
+  // DD-MM-YYYY, DD/MM/YYYY, D-M-YY
+  const dmy = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/);
+  if (dmy) {
+    const d = Number(dmy[1]), m = Number(dmy[2]);
+    let y = Number(dmy[3]);
+    if (dmy[3].length === 2) y = y >= 70 ? 1900 + y : 2000 + y;
+    return isRealIso(y, m, d) ? `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}` : null;
+  }
+  // 8-digit DDMMYYYY
+  if (/^\d{8}$/.test(s)) {
+    const d = Number(s.slice(0, 2)), m = Number(s.slice(2, 4)), y = Number(s.slice(4, 8));
+    return isRealIso(y, m, d) ? `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}` : null;
+  }
+  // 6-digit MMYYYY
+  if (/^\d{6}$/.test(s)) {
+    const m = Number(s.slice(0, 2)), y = Number(s.slice(2, 6));
+    if (y >= 2017 && y <= 2035 && m >= 1 && m <= 12) {
+      return edge === "start" ? `${y}-${String(m).padStart(2, "0")}-01` : monthEndIso(y, m);
+    }
+    return null;
+  }
+  // Month name formats: "01 Apr 2026", "Apr-2026", "Apr 26"
+  const months: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  const dMonY = s.match(/^(\d{1,2})[\s-/]+([a-z]{3})[a-z]*[\s-/]+(\d{2}|\d{4})$/i);
+  if (dMonY && months[dMonY[2].toLowerCase()]) {
+    const d = Number(dMonY[1]), m = months[dMonY[2].toLowerCase()];
+    const y = dMonY[3].length === 2 ? 2000 + Number(dMonY[3]) : Number(dMonY[3]);
+    return isRealIso(y, m, d) ? `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}` : null;
+  }
+  const monY = s.match(/^([a-z]{3})[a-z]*[\s-/]+(\d{2}|\d{4})$/i);
+  if (monY && months[monY[1].toLowerCase()]) {
+    const m = months[monY[1].toLowerCase()];
+    const y = monY[2].length === 2 ? 2000 + Number(monY[2]) : Number(monY[2]);
+    if (y >= 2017 && y <= 2035) {
+      return edge === "start" ? `${y}-${String(m).padStart(2, "0")}-01` : monthEndIso(y, m);
+    }
+  }
+  return null;
+}
+
 function expandMmYyyyRange(fromStr: string, toStr: string, maxMonths = 36): string[] {
   const parse = (s: string) => {
     const clean = (s || "").replace(/\D/g, "");
@@ -146,8 +224,17 @@ export function GstReconCockpit({
     const m = ist.getUTCMonth();
     const y = ist.getUTCFullYear();
     const fyStartY = m >= 3 ? y : y - 1;
+    const prevIdx = y * 12 + m - 2;
+    const last3StartIso = `${Math.floor(prevIdx / 12)}-${String((prevIdx % 12) + 1).padStart(2, "0")}-01`;
     return {
       currentMmYyyy: `${String(m + 1).padStart(2, "0")}${y}`,
+      currentMonthStartIso: `${y}-${String(m + 1).padStart(2, "0")}-01`,
+      currentMonthEndIso: monthEndIso(y, m + 1),
+      last3StartIso,
+      currentFyStartIso: `${fyStartY}-04-01`,
+      currentFyEndIso: `${fyStartY + 1}-03-31`,
+      prevFyStartIso: `${fyStartY - 1}-04-01`,
+      prevFyEndIso: `${fyStartY}-03-31`,
       currentFyStart: `04${fyStartY}`,
       currentFyEnd: `03${fyStartY + 1}`,
       prevFyStart: `04${fyStartY - 1}`,
@@ -155,10 +242,22 @@ export function GstReconCockpit({
       fyStartY,
     };
   });
-  const currentMmYyyy = istPeriodDefaults.currentMmYyyy;
-  const currentFyStart = istPeriodDefaults.currentFyStart;
-  const [exchangeFromPeriod, setExchangeFromPeriod] = useState(currentFyStart);
-  const [exchangeToPeriod, setExchangeToPeriod] = useState(retPeriod || currentMmYyyy);
+  const initFromIso = /^\d{4}-\d{2}-\d{2}$/.test(fromDate) ? fromDate : istPeriodDefaults.currentFyStartIso;
+  const initToIso = /^\d{4}-\d{2}-\d{2}$/.test(toDate) ? toDate : istPeriodDefaults.currentMonthEndIso;
+  const [exchangeFromIso, setExchangeFromIso] = useState(initFromIso);
+  const [exchangeToIso, setExchangeToIso] = useState(initToIso);
+  const [exchangeFromText, setExchangeFromText] = useState(() => isoToDmy(initFromIso));
+  const [exchangeToText, setExchangeToText] = useState(() => isoToDmy(initToIso));
+  const exchangeFromPeriod = isoToMmYyyy(exchangeFromIso);
+  const exchangeToPeriod = isoToMmYyyy(exchangeToIso);
+  const fromTextValid = !exchangeFromText.trim() || Boolean(parseFlexibleDateToIso(exchangeFromText, "start"));
+  const toTextValid = !exchangeToText.trim() || Boolean(parseFlexibleDateToIso(exchangeToText, "end"));
+  const setExchangeDatePair = (fIso: string, tIso: string) => {
+    setExchangeFromIso(fIso);
+    setExchangeFromText(isoToDmy(fIso));
+    setExchangeToIso(tIso);
+    setExchangeToText(isoToDmy(tIso));
+  };
   const [showApiPathGuide, setShowApiPathGuide] = useState(false);
   const [bulkSyncing, setBulkSyncing] = useState(false);
   const [bulkProgressText, setBulkProgressText] = useState("");
@@ -763,32 +862,23 @@ export function GstReconCockpit({
           <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
             <span className="font-bold uppercase text-slate-500 mr-1">Range Presets:</span>
             {[
-              { label: "Active Month", f: exchangeToPeriod || currentMmYyyy, t: exchangeToPeriod || currentMmYyyy },
-              {
-                label: "Last 3M",
-                f: (() => {
-                  const mm = Number((currentMmYyyy || "042026").slice(0, 2));
-                  const yy = Number((currentMmYyyy || "042026").slice(2, 6));
-                  const idx = yy * 12 + (mm - 1) - 2;
-                  return `${String((idx % 12) + 1).padStart(2, "0")}${Math.floor(idx / 12)}`;
-                })(),
-                t: currentMmYyyy,
-              },
-              { label: `FY ${istPeriodDefaults.fyStartY}-${String((istPeriodDefaults.fyStartY + 1) % 100).padStart(2, "0")}`, f: istPeriodDefaults.currentFyStart, t: istPeriodDefaults.currentFyEnd },
-              { label: `FY ${istPeriodDefaults.fyStartY - 1}-${String(istPeriodDefaults.fyStartY % 100).padStart(2, "0")}`, f: istPeriodDefaults.prevFyStart, t: istPeriodDefaults.prevFyEnd },
+              { label: "Active Month", f: `${exchangeToIso.slice(0, 7)}-01`, t: monthEndIso(Number(exchangeToIso.slice(0, 4)) || istPeriodDefaults.fyStartY, Number(exchangeToIso.slice(5, 7)) || 12) },
+              { label: "Last 3M", f: istPeriodDefaults.last3StartIso, t: istPeriodDefaults.currentMonthEndIso },
+              { label: `FY ${istPeriodDefaults.fyStartY}-${String((istPeriodDefaults.fyStartY + 1) % 100).padStart(2, "0")}`, f: istPeriodDefaults.currentFyStartIso, t: istPeriodDefaults.currentFyEndIso },
+              { label: `FY ${istPeriodDefaults.fyStartY - 1}-${String(istPeriodDefaults.fyStartY % 100).padStart(2, "0")}`, f: istPeriodDefaults.prevFyStartIso, t: istPeriodDefaults.prevFyEndIso },
             ].map((pr) => (
               <button
                 key={pr.label}
                 type="button"
-                onClick={() => { setExchangeFromPeriod(pr.f); setExchangeToPeriod(pr.t); }}
+                onClick={() => setExchangeDatePair(pr.f, pr.t)}
                 className="rounded border border-slate-300 bg-white hover:bg-indigo-50 hover:border-indigo-300 px-2 py-0.5 font-semibold text-slate-700"
               >
-                {pr.label} ({pr.f}→{pr.t})
+                {pr.label} ({isoToDmy(pr.f)} → {isoToDmy(pr.t)})
               </button>
             ))}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-start">
             <div>
               <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Return Scope</label>
               <select
@@ -805,49 +895,113 @@ export function GstReconCockpit({
               </select>
             </div>
             <div>
-              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">From Period (MMYYYY)</label>
-              <input
-                value={exchangeFromPeriod}
-                onChange={(e) => setExchangeFromPeriod(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                placeholder={currentFyStart}
-                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
-              />
+              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">From Date (Type or Calendar)</label>
+              <div className={`flex items-center rounded-lg border bg-white overflow-hidden ${fromTextValid ? "border-slate-300 focus-within:border-[#4c3cce]" : "border-rose-400 bg-rose-50/40"}`}>
+                <input
+                  type="text"
+                  value={exchangeFromText}
+                  onChange={(e) => {
+                    const txt = e.target.value;
+                    setExchangeFromText(txt);
+                    const iso = parseFlexibleDateToIso(txt, "start");
+                    if (iso) setExchangeFromIso(iso);
+                  }}
+                  onBlur={() => {
+                    const iso = parseFlexibleDateToIso(exchangeFromText, "start");
+                    if (iso) { setExchangeFromIso(iso); setExchangeFromText(isoToDmy(iso)); }
+                  }}
+                  placeholder="DD-MM-YYYY (e.g. 01-04-2026)"
+                  className="w-full min-w-0 px-2.5 py-1.5 font-mono text-xs outline-none bg-transparent"
+                />
+                <label className="relative px-2 py-1.5 cursor-pointer text-[#4c3cce] hover:bg-indigo-50 border-l border-slate-200 shrink-0" title="Pick From Date from calendar">
+                  <Calendar className="h-3.5 w-3.5" />
+                  <input
+                    type="date"
+                    value={exchangeFromIso}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        setExchangeFromIso(e.target.value);
+                        setExchangeFromText(isoToDmy(e.target.value));
+                      }
+                    }}
+                    className="absolute inset-0 opacity-0 cursor-pointer"
+                    aria-label="Pick From Date from calendar"
+                  />
+                </label>
+              </div>
+              <div className={`text-[10px] mt-0.5 font-mono ${fromTextValid ? "text-slate-500" : "text-rose-600 font-semibold"}`}>
+                {fromTextValid ? `Period: ${exchangeFromPeriod} (${mmYyyyToLabel(exchangeFromPeriod)})` : "Use DD-MM-YYYY, 1-4-26, Apr-26, or calendar"}
+              </div>
             </div>
             <div>
-              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">To Period (MMYYYY)</label>
-              <input
-                value={exchangeToPeriod}
-                onChange={(e) => setExchangeToPeriod(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                placeholder={currentMmYyyy}
-                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
-              />
+              <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">To Date (Type or Calendar)</label>
+              <div className={`flex items-center rounded-lg border bg-white overflow-hidden ${toTextValid ? "border-slate-300 focus-within:border-[#4c3cce]" : "border-rose-400 bg-rose-50/40"}`}>
+                <input
+                  type="text"
+                  value={exchangeToText}
+                  onChange={(e) => {
+                    const txt = e.target.value;
+                    setExchangeToText(txt);
+                    const iso = parseFlexibleDateToIso(txt, "end");
+                    if (iso) setExchangeToIso(iso);
+                  }}
+                  onBlur={() => {
+                    const iso = parseFlexibleDateToIso(exchangeToText, "end");
+                    if (iso) { setExchangeToIso(iso); setExchangeToText(isoToDmy(iso)); }
+                  }}
+                  placeholder="DD-MM-YYYY (e.g. 31-12-2026)"
+                  className="w-full min-w-0 px-2.5 py-1.5 font-mono text-xs outline-none bg-transparent"
+                />
+                <label className="relative px-2 py-1.5 cursor-pointer text-[#4c3cce] hover:bg-indigo-50 border-l border-slate-200 shrink-0" title="Pick To Date from calendar">
+                  <Calendar className="h-3.5 w-3.5" />
+                  <input
+                    type="date"
+                    value={exchangeToIso}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        setExchangeToIso(e.target.value);
+                        setExchangeToText(isoToDmy(e.target.value));
+                      }
+                    }}
+                    className="absolute inset-0 opacity-0 cursor-pointer"
+                    aria-label="Pick To Date from calendar"
+                  />
+                </label>
+              </div>
+              <div className={`text-[10px] mt-0.5 font-mono ${toTextValid ? "text-slate-500" : "text-rose-600 font-semibold"}`}>
+                {toTextValid ? `Period: ${exchangeToPeriod} (${mmYyyyToLabel(exchangeToPeriod)})` : "Use DD-MM-YYYY, 31-12-26, Dec-26, or calendar"}
+              </div>
             </div>
+            <div className="sm:pt-5">
             {bulkSyncing ? (
               <button
                 type="button"
                 onClick={() => { stopSyncRef.current = true; }}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 px-3 py-1.5 font-semibold text-white"
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 px-3 py-1.5 font-semibold text-white"
               >
                 <Square className="h-3 w-3" /> Stop Sync
               </button>
             ) : (
               <button
                 type="button"
-                disabled={plannedPeriods.length === 0}
+                disabled={plannedPeriods.length === 0 || !fromTextValid || !toTextValid}
                 onClick={() => void runMultiPeriodApiImport()}
-                className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] disabled:opacity-40 px-3 py-1.5 font-semibold text-white"
+                className="w-full rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] disabled:opacity-40 px-3 py-1.5 font-semibold text-white"
               >
                 Import API ({plannedPeriods.length}M)
               </button>
             )}
+            </div>
+            <div className="sm:pt-5">
             <button
               type="button"
               disabled={bulkSyncing}
               onClick={() => void onCallGsp("gstr2b_generate", { retPeriod: exchangeToPeriod })}
-              className="rounded-lg border border-indigo-300 bg-white px-3 py-1.5 font-semibold text-[#4c3cce] disabled:opacity-40"
+              className="w-full rounded-lg border border-indigo-300 bg-white px-3 py-1.5 font-semibold text-[#4c3cce] disabled:opacity-40"
             >
               Recompute GSTR-2B
             </button>
+            </div>
           </div>
 
           {bulkProgressText && (
