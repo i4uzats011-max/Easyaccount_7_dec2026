@@ -128,6 +128,11 @@ TASK 3 — INCOME TAX COMPLIANCES, TDS, 3CB/3CD & ITR FILING
                   SFT, Bill, Chk, VAT, Serve ST-3, Space, 26AS, BRS) + 5 new PostgreSQL JSONB
                   modules: DMS Vault, Chk Unified Audit Verifier, Legacy State VAT, Legacy
                   Service Tax (ST-3/SVLDRS), and Cloud Space Backup & Telemetry.
+                  + Unified 10-mode Multi-Client CA Practice Desk (TaxPracticeWorkbench.tsx) for
+                  non-ERP/CA users: TAX (ITR), TDS (Q1-Q4, Forms 140-26Q/138-24Q/144-27Q/143-27EQ/
+                  137-24G), BAL (Sch-III + Verify UDIN), ROC, CMA, SFT, PAY, DMS, GST, 26AS with
+                  Masked PAN toggle, All/Pending/Filed/E-Verify Pending tabs, AY/Tax Year/FY switcher,
+                  E-Proceedings tracker, local ITR JSON/XML import, Ready Reckoner & 1961<->2025 Act.
                   (Official ITD e-filing utility upload schema check remains manual.)
 
 ====================================================================

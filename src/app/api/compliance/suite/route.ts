@@ -20,6 +20,11 @@ import {
   type ServiceTaxRecord,
   type VatReturnRecord,
 } from "@/lib/compliance-suite";
+import {
+  maskPan,
+  type AssesseeClientRecord,
+  type EProceedingRecord,
+} from "@/lib/tax-workbench";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -36,6 +41,8 @@ interface ComplianceSuiteStore {
   dmsDocs: DmsDocRecord[];
   vatReturns: VatReturnRecord[];
   serviceTaxReturns: ServiceTaxRecord[];
+  assessees: AssesseeClientRecord[];
+  eProceedings: EProceedingRecord[];
 }
 
 function emptyStore(): ComplianceSuiteStore {
@@ -48,6 +55,8 @@ function emptyStore(): ComplianceSuiteStore {
     dmsDocs: [],
     vatReturns: [],
     serviceTaxReturns: [],
+    assessees: [],
+    eProceedings: [],
   };
 }
 
@@ -62,6 +71,8 @@ function normalizeStore(raw: Partial<ComplianceSuiteStore> | null | undefined): 
     dmsDocs: Array.isArray(r.dmsDocs) ? r.dmsDocs : [],
     vatReturns: Array.isArray(r.vatReturns) ? r.vatReturns : [],
     serviceTaxReturns: Array.isArray(r.serviceTaxReturns) ? r.serviceTaxReturns : [],
+    assessees: Array.isArray(r.assessees) ? r.assessees : [],
+    eProceedings: Array.isArray(r.eProceedings) ? r.eProceedings : [],
   };
 }
 
@@ -335,6 +346,56 @@ const actionSchema = z.discriminatedUnion("action", [
     id: z.string().min(2).max(80),
   }),
   z.object({
+    action: z.literal("upsert_assessee"),
+    tenantId: z.string().uuid(),
+    id: z.string().max(80).optional(),
+    codeNo: z.string().max(24).optional().default(""),
+    name: z.string().min(2).max(160),
+    signingPerson: z.string().max(160).optional().default(""),
+    pan: z.string().max(12).optional().default(""),
+    clientGroup: z.string().max(80).optional().default("General"),
+    mobile: z.string().max(20).optional().default(""),
+    email: z.string().max(120).optional().default(""),
+    constitution: z.string().max(40).optional().default("INDIVIDUAL"),
+    itrForm: z.string().max(20).optional().default("ITR-1"),
+    isDeactive: z.boolean().optional().default(false),
+    yearKey: z.string().max(24).optional().default("AY_2026_27"),
+    filingStatus: z.enum(["PENDING", "FILED", "EVERIFY_PENDING"]).optional().default("PENDING"),
+    remarks: z.string().max(300).optional().default(""),
+  }),
+  z.object({
+    action: z.literal("set_assessee_ay_status"),
+    tenantId: z.string().uuid(),
+    id: z.string().min(2).max(80),
+    yearKey: z.string().min(2).max(24),
+    filingStatus: z.enum(["PENDING", "FILED", "EVERIFY_PENDING"]),
+  }),
+  z.object({
+    action: z.literal("delete_assessee"),
+    tenantId: z.string().uuid(),
+    id: z.string().min(2).max(80),
+  }),
+  z.object({
+    action: z.literal("upsert_eproceeding"),
+    tenantId: z.string().uuid(),
+    id: z.string().max(80).optional(),
+    clientId: z.string().max(80).optional().default(""),
+    clientName: z.string().min(2).max(160),
+    pan: z.string().max(12).optional().default(""),
+    section: z.enum(["143(1)", "143(2)", "148", "142(1)", "154", "133(6)", "245", "OTHER"]).default("143(1)"),
+    din: z.string().max(60).optional().default(""),
+    ay: z.string().max(20).optional().default("2026-27"),
+    noticeDate: z.string().max(16).optional().default(""),
+    dueDate: z.string().max(16).optional().default(""),
+    status: z.enum(["OPEN", "SUBMITTED", "CLOSED", "APPEAL"]).default("OPEN"),
+    remarks: z.string().max(300).optional().default(""),
+  }),
+  z.object({
+    action: z.literal("delete_eproceeding"),
+    tenantId: z.string().uuid(),
+    id: z.string().min(2).max(80),
+  }),
+  z.object({
     action: z.literal("authenticated_transfer"),
     tenantId: z.string().uuid(),
     entityId: z.string().max(64).optional().default(""),
@@ -592,6 +653,95 @@ export async function POST(request: Request) {
     const next = await mutateStoreLocked(d.tenantId, (cur) => ({
       ...cur,
       serviceTaxReturns: cur.serviceTaxReturns.filter((x) => x.id !== d.id),
+    }));
+    return NextResponse.json({ ok: true, store: next });
+  }
+
+  if (d.action === "upsert_assessee") {
+    const cleanPan = d.pan.trim().toUpperCase();
+    const id = d.id?.trim() || `cli_${crypto.randomUUID().slice(0, 8)}`;
+    const next = await mutateStoreLocked(d.tenantId, (cur) => {
+      const existing = cur.assessees.find((x) => x.id === id);
+      const nextCode = d.codeNo.trim() || existing?.codeNo || String(cur.assessees.length + 1).padStart(2, "0");
+      const rec: AssesseeClientRecord = {
+        id,
+        codeNo: nextCode,
+        name: d.name.trim().toUpperCase(),
+        signingPerson: d.signingPerson.trim().toUpperCase(),
+        pan: cleanPan,
+        clientGroup: d.clientGroup.trim() || "General",
+        mobile: d.mobile.trim(),
+        email: d.email.trim(),
+        constitution: d.constitution.trim() || "INDIVIDUAL",
+        itrForm: d.itrForm.trim().toUpperCase() || "ITR-1",
+        isDeactive: Boolean(d.isDeactive),
+        ayStatuses: {
+          ...(existing?.ayStatuses || {}),
+          [d.yearKey]: d.filingStatus,
+        },
+        remarks: d.remarks.trim(),
+        updatedAt: new Date().toISOString(),
+      };
+      return {
+        ...cur,
+        assessees: [rec, ...cur.assessees.filter((x) => x.id !== id)]
+          .sort((a, b) => a.codeNo.localeCompare(b.codeNo, undefined, { numeric: true }))
+          .slice(0, 2000),
+      };
+    });
+    return NextResponse.json({ ok: true, store: next });
+  }
+
+  if (d.action === "set_assessee_ay_status") {
+    const next = await mutateStoreLocked(d.tenantId, (cur) => ({
+      ...cur,
+      assessees: cur.assessees.map((a) =>
+        a.id === d.id
+          ? {
+              ...a,
+              ayStatuses: { ...(a.ayStatuses || {}), [d.yearKey]: d.filingStatus },
+              updatedAt: new Date().toISOString(),
+            }
+          : a
+      ),
+    }));
+    return NextResponse.json({ ok: true, store: next });
+  }
+
+  if (d.action === "delete_assessee") {
+    const next = await mutateStoreLocked(d.tenantId, (cur) => ({
+      ...cur,
+      assessees: cur.assessees.filter((x) => x.id !== d.id),
+    }));
+    return NextResponse.json({ ok: true, store: next });
+  }
+
+  if (d.action === "upsert_eproceeding") {
+    const rec: EProceedingRecord = {
+      id: d.id?.trim() || `epr_${crypto.randomUUID().slice(0, 8)}`,
+      clientId: d.clientId,
+      clientName: d.clientName.trim().toUpperCase(),
+      panMasked: maskPan(d.pan),
+      section: d.section,
+      din: d.din.trim().toUpperCase(),
+      ay: d.ay.trim(),
+      noticeDate: d.noticeDate.trim(),
+      dueDate: d.dueDate.trim(),
+      status: d.status,
+      remarks: d.remarks.trim(),
+      updatedAt: new Date().toISOString(),
+    };
+    const next = await mutateStoreLocked(d.tenantId, (cur) => ({
+      ...cur,
+      eProceedings: [rec, ...cur.eProceedings.filter((x) => x.id !== rec.id)].slice(0, 500),
+    }));
+    return NextResponse.json({ ok: true, eProceeding: rec, store: next });
+  }
+
+  if (d.action === "delete_eproceeding") {
+    const next = await mutateStoreLocked(d.tenantId, (cur) => ({
+      ...cur,
+      eProceedings: cur.eProceedings.filter((x) => x.id !== d.id),
     }));
     return NextResponse.json({ ok: true, store: next });
   }

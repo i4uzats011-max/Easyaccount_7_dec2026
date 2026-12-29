@@ -58,8 +58,10 @@ import {
   type AuditChecksSummary,
   type StorageStats,
 } from "./SuiteExtraModules";
+import { TaxPracticeWorkbench } from "./TaxPracticeWorkbench";
+import type { AssesseeClientRecord, EProceedingRecord } from "@/lib/tax-workbench";
 
-export type SuiteTab = "home" | "roc" | "cma" | "sft" | "xbrl" | "tasks" | "letters" | "dms" | "chk" | "vat" | "serve" | "space";
+export type SuiteTab = "home" | "clients" | "roc" | "cma" | "sft" | "xbrl" | "tasks" | "letters" | "dms" | "chk" | "vat" | "serve" | "space";
 
 function fmt(n: number) {
   return (Number(n) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -123,6 +125,8 @@ export function ComplianceSuiteHub({
   const [dmsDocs, setDmsDocs] = useState<DmsDocRecord[]>([]);
   const [vatReturns, setVatReturns] = useState<VatReturnRecord[]>([]);
   const [serviceTaxReturns, setServiceTaxReturns] = useState<ServiceTaxRecord[]>([]);
+  const [assessees, setAssessees] = useState<AssesseeClientRecord[]>([]);
+  const [eProceedings, setEProceedings] = useState<EProceedingRecord[]>([]);
   const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
   const [auditChecks, setAuditChecks] = useState<AuditChecksSummary | null>(null);
   const [sftRows, setSftRows] = useState<SftCandidateRow[]>([]);
@@ -225,6 +229,8 @@ export function ComplianceSuiteHub({
         setDmsDocs(Array.isArray(json.store.dmsDocs) ? json.store.dmsDocs : []);
         setVatReturns(Array.isArray(json.store.vatReturns) ? json.store.vatReturns : []);
         setServiceTaxReturns(Array.isArray(json.store.serviceTaxReturns) ? json.store.serviceTaxReturns : []);
+        setAssessees(Array.isArray(json.store.assessees) ? json.store.assessees : []);
+        setEProceedings(Array.isArray(json.store.eProceedings) ? json.store.eProceedings : []);
         if (json.storageStats) setStorageStats(json.storageStats);
         if (json.auditChecks) setAuditChecks(json.auditChecks);
         setSftRows(Array.isArray(json.sft?.rows) ? json.sft.rows : []);
@@ -589,6 +595,7 @@ export function ComplianceSuiteHub({
           {(
             [
               ["home", "17-App Launcher", ArrowLeftRight],
+              ["clients", `Client Desk (${assessees.length})`, ShieldCheck],
               ["tasks", `Tasks (${tasks.length})`, CalendarCheck2],
               ["letters", "Letters", Mail],
               ["dms", `DMS (${dmsDocs.length})`, FolderLock],
@@ -1222,6 +1229,29 @@ export function ComplianceSuiteHub({
             <textarea rows={12} value={letterBody} onChange={(e) => setLetterBody(e.target.value)} className="mt-0.5 w-full rounded-lg border border-slate-300 p-3 font-sans text-xs leading-relaxed text-slate-800" />
           </label>
         </div>
+      )}
+
+      {/* ==================== MULTI-CLIENT CA PRACTICE DESK ==================== */}
+      {subTab === "clients" && (
+        <TaxPracticeWorkbench
+          tenantId={tenantId}
+          assessees={assessees}
+          eProceedings={eProceedings}
+          busy={busy}
+          setBusy={setBusy}
+          onAssesseesUpdated={setAssessees}
+          onEProceedingsUpdated={setEProceedings}
+          onOpenCalendar={() => setSubTab("tasks")}
+          onOpenLetters={() => setSubTab("letters")}
+          onOpenComputation={(kind) => {
+            if (kind === "roc" || kind === "cma" || kind === "sft" || kind === "dms") setSubTab(kind);
+            else if (kind === "as26") onNavigateModule("itr");
+            else if (kind === "bank") onNavigateModule("bank");
+            else onNavigateModule(kind);
+          }}
+          onStatus={onStatus}
+          onError={onError}
+        />
       )}
 
       {/* ==================== 5 NEW MODULES: DMS, CHK, VAT, SERVE, SPACE ==================== */}

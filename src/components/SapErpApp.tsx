@@ -3183,6 +3183,16 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     <button
                       type="button"
                       onClick={() => {
+                        setSuiteSubTab("clients");
+                        setActiveTab("compliance_suite");
+                      }}
+                      className="rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-800"
+                    >
+                      Client Desk →
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
                         setSuiteSubTab("home");
                         setActiveTab("compliance_suite");
                       }}
@@ -3280,8 +3290,20 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     return (
                       <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <span className="font-bold text-slate-900">Your Compliance &amp; ERP Launcher</span>
-                          <span className="text-[11px] text-[#4c3cce] font-semibold">{appInfo.summaryNote}</span>
+                          <span className="font-bold text-slate-900">Your Compliance &amp; Multi-Client Launcher</span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[11px] text-[#4c3cce] font-semibold">{appInfo.summaryNote}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSuiteSubTab("clients");
+                                setActiveTab("compliance_suite");
+                              }}
+                              className="rounded-lg bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 text-[11px] font-bold text-white"
+                            >
+                              Open Multi-Client Desk (Tax/TDS/Bal/ROC/CMA/SFT) →
+                            </button>
+                          </div>
                         </div>
                         <SuiteAppLauncher applicability={appInfo} onSelectTile={openLauncherTile} />
                       </div>
