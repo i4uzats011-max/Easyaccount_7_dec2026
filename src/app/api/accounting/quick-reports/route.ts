@@ -43,6 +43,76 @@ function entityInClause(col: SQL, entityIds: string[]): SQL {
   return sql`${col} IN (${sql.join(entityIds.map((id) => sql`${id}::uuid`), sql`, `)})`;
 }
 
+function xmlEsc(v: unknown): string {
+  return String(v ?? "")
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function excelSafe(v: unknown): string {
+  const s = String(v ?? "");
+  return s && ["=", "+", "-", "@", "\t", "\r"].includes(s[0]) ? `'${s}` : s;
+}
+
+function xlsResponse(
+  filename: string,
+  sheetName: string,
+  title: string,
+  subtitle: string,
+  headers: string[],
+  rows: Array<Array<unknown>>,
+  numCols: Set<number> = new Set(),
+  footerRow?: Array<unknown>
+) {
+  const cell = (val: unknown, isNum = false, style = "") => {
+    const st = style ? ` ss:StyleID="${style}"` : "";
+    if (isNum) {
+      const n = Number(val);
+      return `<Cell${st}><Data ss:Type="Number">${Number.isFinite(n) ? n.toFixed(2) : "0.00"}</Data></Cell>`;
+    }
+    return `<Cell${st}><Data ss:Type="String">${xmlEsc(excelSafe(val))}</Data></Cell>`;
+  };
+  const bodyRows = rows.map(
+    (r) => `<Row>${r.map((v, i) => cell(v, numCols.has(i) && v !== "" && v !== null && v !== undefined, numCols.has(i) ? "num" : "")).join("")}</Row>`
+  );
+  const footXml = footerRow
+    ? `<Row>${footerRow.map((v, i) => cell(v, numCols.has(i) && v !== "" && v !== null && v !== undefined, numCols.has(i) ? "totnum" : "tot")).join("")}</Row>`
+    : "";
+  const xml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<?mso-application progid="Excel.Sheet"?>',
+    '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">',
+    "<Styles>",
+    '<Style ss:ID="title"><Font ss:Bold="1" ss:Size="12" ss:Color="#1E3A5F"/></Style>',
+    '<Style ss:ID="sub"><Font ss:Italic="1" ss:Size="10" ss:Color="#475569"/></Style>',
+    '<Style ss:ID="hdr"><Font ss:Bold="1" ss:Color="#FFFFFF"/><Interior ss:Color="#1E3A5F" ss:Pattern="Solid"/></Style>',
+    '<Style ss:ID="num"><NumberFormat ss:Format="#,##0.00"/></Style>',
+    '<Style ss:ID="tot"><Font ss:Bold="1"/><Interior ss:Color="#E6F4EA" ss:Pattern="Solid"/></Style>',
+    '<Style ss:ID="totnum"><Font ss:Bold="1"/><Interior ss:Color="#E6F4EA" ss:Pattern="Solid"/><NumberFormat ss:Format="#,##0.00"/></Style>',
+    "</Styles>",
+    `<Worksheet ss:Name="${xmlEsc(sheetName.slice(0, 31))}"><Table>`,
+    `<Row>${cell(title, false, "title")}</Row>`,
+    `<Row>${cell(subtitle, false, "sub")}</Row>`,
+    "<Row></Row>",
+    `<Row>${headers.map((h) => cell(h, false, "hdr")).join("")}</Row>`,
+    ...bodyRows,
+    footXml,
+    "</Table></Worksheet></Workbook>",
+  ].join("\n");
+  return new NextResponse(xml, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/vnd.ms-excel; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${filename.replace(/[^a-zA-Z0-9._-]/g, "_")}"`,
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
 function csvResponse(filename: string, headers: string[], rows: Array<Array<unknown>>) {
   const body =
     "\uFEFF" +
@@ -124,9 +194,12 @@ export async function GET(request: Request) {
   const search = (url.searchParams.get("search") || "").trim();
   const includeOptional = url.searchParams.get("includeOptional") === "true";
   const page = Math.max(1, Number(url.searchParams.get("page") || "1") || 1);
-  const pageSize = Math.min(200, Math.max(10, Number(url.searchParams.get("pageSize") || "50") || 50));
+  const pageSize = Math.min(500, Math.max(10, Number(url.searchParams.get("pageSize") || "50") || 50));
   const offset = (page - 1) * pageSize;
   const exportCsv = url.searchParams.get("exportCsv") === "true";
+  const exportXls = url.searchParams.get("exportXls") === "true";
+  const isExport = exportCsv || exportXls;
+  const allDates = url.searchParams.get("allDates") === "true";
   const today = todayIstStr();
 
   const statusCond = includeOptional
@@ -295,6 +368,8 @@ export async function GET(request: Request) {
             a.entity_id,
             e.company_code AS entity_code,
             e.name AS entity_name,
+            COALESCE(e.entity_role, 'STANDALONE') AS entity_role,
+            COALESCE(pe.name, '') AS parent_entity_name,
             COALESCE(NULLIF(pg.gstin,''), NULLIF(pgg.gstin,''), '') AS gstin,
             (${signedOpeningExpr("a")} + COALESCE(agg.prior_net, 0))::numeric AS opening_net,
             COALESCE(agg.p_dr, 0)::numeric AS p_dr,
@@ -305,6 +380,7 @@ export async function GET(request: Request) {
             COALESCE(agg.last_txn_date, '') AS last_txn_date
           FROM chart_of_accounts a
           LEFT JOIN entities e ON e.id = a.entity_id
+          LEFT JOIN entities pe ON pe.id = e.parent_entity_id
           LEFT JOIN party_gst pg ON pg.entity_id = a.entity_id AND pg.name_key = LOWER(TRIM(a.name))
           LEFT JOIN party_gst_global pgg ON pgg.name_key = LOWER(TRIM(a.name))
           LEFT JOIN agg ON agg.account_id = a.id
@@ -314,7 +390,7 @@ export async function GET(request: Request) {
             AND ${pgCond}
           ORDER BY a.name ASC
         `),
-        exportCsv
+        isExport
           ? Promise.resolve([])
           : db.execute(sql`
               SELECT COALESCE(NULLIF(a.parent_group_name,''), a.sub_group, a.account_group) AS grp,
@@ -349,6 +425,8 @@ export async function GET(request: Request) {
         entityId: string;
         entityCode: string;
         entityName: string;
+        entityRole: string;
+        parentEntityName: string;
         gstin: string;
         openingNet: number;
         periodDr: number;
@@ -370,6 +448,8 @@ export async function GET(request: Request) {
         entityId: String(r.entity_id || ""),
         entityCode: String(r.entity_code || ""),
         entityName: String(r.entity_name || ""),
+        entityRole: String(r.entity_role || "STANDALONE"),
+        parentEntityName: String(r.parent_entity_name || ""),
         gstin: String(r.gstin || "").trim().toUpperCase(),
         openingNet: Number(r.opening_net || 0),
         periodDr: Number(r.p_dr || 0),
@@ -390,6 +470,8 @@ export async function GET(request: Request) {
         isBankAccount: boolean;
         entityCode: string;
         entityName: string;
+        entityRole: string;
+        parentEntityName: string;
         entityCodes: string[];
         gstin: string;
         gstinProtectedCollision: boolean;
@@ -432,6 +514,8 @@ export async function GET(request: Request) {
         isBankAccount: r.isBankAccount,
         entityCode: r.entityCode,
         entityName: r.entityName,
+        entityRole: r.entityRole,
+        parentEntityName: r.parentEntityName,
         entityCodes: r.entityCode ? [r.entityCode] : [],
         gstin: r.gstin,
         gstinProtectedCollision: protectedCollision,
@@ -539,7 +623,9 @@ export async function GET(request: Request) {
             parentGroupName: primary.parentGroupName,
             isBankAccount: list.some((x) => x.isBankAccount),
             entityCode: entityCodes.length > 1 ? `${entityCodes.length} Co.` : entityCodes[0] || "",
-            entityName: entityCodes.join(", "),
+            entityName: Array.from(new Set(list.map((x) => x.entityName).filter(Boolean))).join(", "),
+            entityRole: list.some((x) => x.entityRole === "SUBSIDIARY") ? "SUBSIDIARY" : primary.entityRole,
+            parentEntityName: primary.parentEntityName,
             entityCodes,
             gstin,
             gstinProtectedCollision: false,
@@ -623,19 +709,46 @@ export async function GET(request: Request) {
       const totalPeriodCr = filtered.reduce((s, b) => s + b.periodCr, 0);
       const totalClosingDr = filtered.reduce((s, b) => s + (b.closingNet > 0 ? b.closingNet : 0), 0);
       const totalClosingCr = filtered.reduce((s, b) => s + (b.closingNet < 0 ? -b.closingNet : 0), 0);
-      const items = exportCsv ? filtered.slice(0, 5000) : filtered.slice(offset, offset + pageSize);
+      const items = isExport ? filtered.slice(0, 50000) : filtered.slice(offset, offset + pageSize);
+
+      if (exportXls) {
+        return xlsResponse(
+          `All_Ledgers_${groupByGstin ? "SameGSTIN_" : ""}${from}_to_${to}.xls`,
+          "All Ledgers",
+          `All Ledgers Directory (${items.length} Ledgers)`,
+          `Period: ${from} to ${to} | Mode: ${groupByGstin ? "Same-GSTIN Unified" : "Individual Ledgers"}`,
+          ["Ledger Name", "Company Name", "Company Code", "Group Name", "GSTIN", "Aliases", "Opening Balance (Dr)", "Opening Balance (Cr)", "Transaction Dr", "Transaction Cr", "Closing Dr", "Closing Cr", "Vouchers"],
+          items.map((x) => [
+            x.name,
+            x.entityName || x.entityCode,
+            x.entityCodes.join(" / "),
+            x.parentGroupName,
+            x.gstin,
+            x.aliasNames.join(" | "),
+            Number(x.openingDr.toFixed(2)),
+            Number(x.openingCr.toFixed(2)),
+            Number(x.periodDr.toFixed(2)),
+            Number(x.periodCr.toFixed(2)),
+            Number(x.closingDr.toFixed(2)),
+            Number(x.closingCr.toFixed(2)),
+            x.voucherCount,
+          ]),
+          new Set([6, 7, 8, 9, 10, 11]),
+          ["TOTAL", `${items.length} Ledgers`, "", "", "", "", Number(items.reduce((s, x) => s + x.openingDr, 0).toFixed(2)), Number(items.reduce((s, x) => s + x.openingCr, 0).toFixed(2)), Number(totalPeriodDr.toFixed(2)), Number(totalPeriodCr.toFixed(2)), Number(totalClosingDr.toFixed(2)), Number(totalClosingCr.toFixed(2)), items.reduce((s, x) => s + x.voucherCount, 0)]
+        );
+      }
 
       if (exportCsv) {
         return csvResponse(
           `All_Ledgers_${groupByGstin ? "SameGSTIN_" : ""}${from}_to_${to}.csv`,
-          ["Ledger Name", "GSTIN", "Aliases", "GL Code", "Group", "Companies", "Opening Dr", "Opening Cr", "Period Dr", "Period Cr", "Closing Dr", "Closing Cr", "Vouchers"],
+          ["Ledger Name", "Company Name", "Company Code", "Group Name", "GSTIN", "Aliases", "Opening Dr", "Opening Cr", "Transaction Dr", "Transaction Cr", "Closing Dr", "Closing Cr", "Vouchers"],
           items.map((x) => [
             x.name,
+            x.entityName || x.entityCode,
+            x.entityCodes.join(" / "),
+            x.parentGroupName,
             x.gstin,
             x.aliasNames.join(" | "),
-            x.glCode,
-            x.parentGroupName,
-            x.entityCodes.join(" / "),
             x.openingDr.toFixed(2),
             x.openingCr.toFixed(2),
             x.periodDr.toFixed(2),
@@ -748,8 +861,27 @@ export async function GET(request: Request) {
       const stmtSearchCond = stmtSearch
         ? sql`(v.voucher_number ILIKE ${sPat} OR v.party_name ILIKE ${sPat} OR v.narration ILIKE ${sPat} OR v.supplier_invoice_no ILIKE ${sPat} OR jl.description ILIKE ${sPat})`
         : sql`TRUE`;
-      const stmtLimit = exportCsv ? 5000 : pageSize;
-      const stmtOffset = exportCsv ? 0 : offset;
+      const stmtLimit = isExport ? 100000 : pageSize;
+      const stmtOffset = isExport ? 0 : offset;
+
+      // In allDates ("From Start -> End") mode, pull exact earliest/latest date without cutting off old years
+      let effFrom = from;
+      let effTo = to;
+      if (allDates) {
+        const spanRes = await db.execute(sql`
+          SELECT COALESCE(MIN(v.posting_date), ${from}) AS min_date, COALESCE(MAX(v.posting_date), ${to}) AS max_date
+          FROM journal_lines jl
+          JOIN vouchers v ON v.id = jl.voucher_id
+          WHERE jl.tenant_id = ${tenantId}::uuid
+            AND v.tenant_id = ${tenantId}::uuid
+            AND jl.account_id ${accIdInSql}
+            AND ${statusCond}
+            AND ${vchEntCond}
+        `);
+        const sp = rowsOf(spanRes)[0];
+        if (sp?.min_date) effFrom = String(sp.min_date);
+        if (sp?.max_date) effTo = String(sp.max_date);
+      }
 
       const [accRes, opRes, totRes, monthlyRes, linesRes] = await Promise.all([
         db.execute(sql`
@@ -778,7 +910,7 @@ export async function GET(request: Request) {
             AND jl.account_id ${accIdInSql}
             AND ${statusCond}
             AND ${vchEntCond}
-            AND v.posting_date < ${from}
+            AND v.posting_date < ${effFrom}
         `),
         db.execute(sql`
           SELECT
@@ -792,12 +924,12 @@ export async function GET(request: Request) {
             AND jl.account_id ${accIdInSql}
             AND ${statusCond}
             AND ${vchEntCond}
-            AND v.posting_date >= ${from}
-            AND v.posting_date <= ${to}
+            AND v.posting_date >= ${effFrom}
+            AND v.posting_date <= ${effTo}
             AND ${vTypeCond}
             AND ${stmtSearchCond}
         `),
-        exportCsv
+        isExport
           ? Promise.resolve([])
           : db.execute(sql`
               SELECT
@@ -812,8 +944,8 @@ export async function GET(request: Request) {
                 AND jl.account_id ${accIdInSql}
                 AND ${statusCond}
                 AND ${vchEntCond}
-                AND v.posting_date >= ${from}
-                AND v.posting_date <= ${to}
+                AND v.posting_date >= ${effFrom}
+                AND v.posting_date <= ${effTo}
                 AND ${vTypeCond}
                 AND ${stmtSearchCond}
               GROUP BY 1
@@ -842,8 +974,8 @@ export async function GET(request: Request) {
               AND jl.account_id ${accIdInSql}
               AND ${statusCond}
               AND ${vchEntCond}
-              AND v.posting_date >= ${from}
-              AND v.posting_date <= ${to}
+              AND v.posting_date >= ${effFrom}
+              AND v.posting_date <= ${effTo}
               AND ${vTypeCond}
               AND ${stmtSearchCond}
           )
@@ -888,7 +1020,7 @@ export async function GET(request: Request) {
 
       // When period returns 0 entries, tell user exact available date span (2ms!)
       let availableRange: { minDate: string; maxDate: string; totalCount: number } | null = null;
-      if (pageRows.length === 0 && !exportCsv) {
+      if (pageRows.length === 0 && !isExport) {
         const rangeRes = await db.execute(sql`
           SELECT
             COALESCE(MIN(v.posting_date), '') AS min_date,
@@ -915,7 +1047,7 @@ export async function GET(request: Request) {
       // Fetch opposite / split ledger lines for ONLY the displayed page vouchers (~10ms)
       const splitByVoucher = new Map<string, Array<{ accountName: string; debit: number; credit: number }>>();
       const vIds = Array.from(new Set(pageRows.map((r) => String(r.voucher_id)).filter((id) => UUID_RE.test(id))));
-      if (vIds.length > 0 && !exportCsv) {
+      if (vIds.length > 0 && !isExport) {
         const spRes = await db.execute(sql`
           SELECT jl.voucher_id, a.name AS account_name, jl.account_id, jl.debit::numeric AS debit, jl.credit::numeric AS credit
           FROM journal_lines jl
@@ -962,21 +1094,52 @@ export async function GET(request: Request) {
         ? `${String(acc.name || "Unified GSTIN Ledger")} (Combined ×${accRows.length})`
         : String(acc.name || "");
 
+      if (exportXls) {
+        const opRow = [effFrom, isCombined ? `${entityCodes.length} Co.` : String(acc.entity_code || ""), "Opening Balance (B/F)", "B/F", "OPENING", "", openingNet > 0.005 ? Number(openingNet.toFixed(2)) : "", openingNet < -0.005 ? Number(Math.abs(openingNet).toFixed(2)) : "", Number(Math.abs(openingNet).toFixed(2)), Math.abs(openingNet) < 0.005 ? "" : openingNet >= 0 ? "Dr" : "Cr"];
+        return xlsResponse(
+          `Ledger_${displayName}_${effFrom}_to_${effTo}.xls`,
+          "Ledger Statement",
+          `${displayName} — End-to-End Ledger Statement`,
+          `Period: ${effFrom} to ${effTo} | Entries: ${stmtRows.length} | Closing: ${Math.abs(closingNet).toFixed(2)} ${closingNet >= 0 ? "Dr" : "Cr"}`,
+          ["Date", "Company", "Particulars", "Vch Type", "Vch No", "Narration", "Debit", "Credit", "Running Balance", "Dr/Cr"],
+          [
+            opRow,
+            ...stmtRows.map((ln) => [
+              ln.postingDate,
+              ln.entityCode,
+              ln.particulars,
+              ln.voucherType,
+              ln.voucherNumber,
+              ln.narration,
+              ln.debit > 0 ? Number(ln.debit.toFixed(2)) : "",
+              ln.credit > 0 ? Number(ln.credit.toFixed(2)) : "",
+              Number(Math.abs(ln.runningBalance).toFixed(2)),
+              Math.abs(ln.runningBalance) < 0.005 ? "" : ln.runningBalance >= 0 ? "Dr" : "Cr",
+            ]),
+          ],
+          new Set([6, 7, 8]),
+          [effTo, "", "TOTAL / Closing Balance (C/F)", `${stmtRows.length} Rows`, "", "", Number(periodDr.toFixed(2)), Number(periodCr.toFixed(2)), Number(Math.abs(closingNet).toFixed(2)), Math.abs(closingNet) < 0.005 ? "" : closingNet >= 0 ? "Dr" : "Cr"]
+        );
+      }
+
       if (exportCsv) {
         return csvResponse(
-          `Ledger_${displayName}_${from}_to_${to}.csv`,
+          `Ledger_${displayName}_${effFrom}_to_${effTo}.csv`,
           ["Date", "Company", "Particulars", "Vch Type", "Vch No", "Narration", "Debit", "Credit", "Running Balance"],
-          stmtRows.map((ln) => [
-            ln.postingDate,
-            ln.entityCode,
-            ln.particulars,
-            ln.voucherType,
-            ln.voucherNumber,
-            ln.narration,
-            ln.debit > 0 ? ln.debit.toFixed(2) : "",
-            ln.credit > 0 ? ln.credit.toFixed(2) : "",
-            `${Math.abs(ln.runningBalance).toFixed(2)} ${ln.runningBalance >= 0 ? "Dr" : "Cr"}`,
-          ])
+          [
+            [effFrom, "", "Opening Balance (B/F)", "B/F", "OPENING", "", openingNet > 0.005 ? openingNet.toFixed(2) : "", openingNet < -0.005 ? Math.abs(openingNet).toFixed(2) : "", `${Math.abs(openingNet).toFixed(2)} ${openingNet >= 0 ? "Dr" : "Cr"}`],
+            ...stmtRows.map((ln) => [
+              ln.postingDate,
+              ln.entityCode,
+              ln.particulars,
+              ln.voucherType,
+              ln.voucherNumber,
+              ln.narration,
+              ln.debit > 0 ? ln.debit.toFixed(2) : "",
+              ln.credit > 0 ? ln.credit.toFixed(2) : "",
+              `${Math.abs(ln.runningBalance).toFixed(2)} ${ln.runningBalance >= 0 ? "Dr" : "Cr"}`,
+            ]),
+          ]
         );
       }
 
@@ -985,7 +1148,7 @@ export async function GET(request: Request) {
         mode: "ledger_statement",
         isCombined,
         detailed,
-        period: { from, to },
+        period: { from: effFrom, to: effTo },
         page,
         pageSize,
         totalCount: Number(tot.line_count || 0),
@@ -1002,6 +1165,225 @@ export async function GET(request: Request) {
         summary: { openingNet, periodDr, periodCr, closingNet },
         monthlySummary,
         rows: stmtRows,
+      });
+    }
+
+    // ── 3b. LEDGER HISTORY (Alt+H): PARTY-WISE + VOUCHER-WISE + SUMMARY + FULL EXCEL/CSV EXPORT ──
+    if (mode === "ledger_history") {
+      const ledgerIdParam = (url.searchParams.get("ledgerId") || "").trim();
+      const ledgerIdsParam = (url.searchParams.get("ledgerIds") || "").trim();
+      const historyView = (url.searchParams.get("view") || "party").trim().toLowerCase(); // party | voucher
+      const histSearch = (url.searchParams.get("search") || "").trim();
+      const requestedIds = Array.from(
+        new Set(
+          (ledgerIdsParam ? ledgerIdsParam.split(",") : [ledgerIdParam])
+            .map((s) => s.trim())
+            .filter((s) => UUID_RE.test(s))
+        )
+      ).slice(0, 50);
+      if (requestedIds.length === 0) {
+        return NextResponse.json({ error: "Valid ledgerId or ledgerIds UUID required" }, { status: 400 });
+      }
+      const accIdInSql = sql`IN (${sql.join(requestedIds.map((id) => sql`${id}::uuid`), sql`, `)})`;
+      const sPat = histSearch ? `%${histSearch}%` : "";
+      const vSearchCond = histSearch
+        ? sql`(v.voucher_number ILIKE ${sPat} OR v.party_name ILIKE ${sPat} OR v.narration ILIKE ${sPat} OR v.voucher_type ILIKE ${sPat})`
+        : sql`TRUE`;
+      const histLimit = isExport ? 100000 : pageSize;
+      const histOffset = isExport ? 0 : offset;
+
+      const [accInfoRes, summaryRes, partyRes, vchCountRes, vchRes] = await Promise.all([
+        db.execute(sql`
+          SELECT a.id, a.name, a.gl_code,
+                 COALESCE(NULLIF(a.parent_group_name,''), a.sub_group, a.account_group) AS parent_group_name,
+                 e.company_code AS entity_code, e.name AS entity_name,
+                 COALESCE(e.entity_role, 'STANDALONE') AS entity_role,
+                 COALESCE(pe.name, '') AS parent_entity_name
+          FROM chart_of_accounts a
+          LEFT JOIN entities e ON e.id = a.entity_id
+          LEFT JOIN entities pe ON pe.id = e.parent_entity_id
+          WHERE a.tenant_id = ${tenantId}::uuid AND a.id ${accIdInSql} AND ${coaEntCond}
+        `),
+        db.execute(sql`
+          SELECT
+            COALESCE(MIN(v.posting_date), '') AS first_date,
+            COALESCE(MAX(v.posting_date), '') AS last_date,
+            COUNT(DISTINCT v.id)::int AS total_vouchers,
+            COUNT(DISTINCT v.id) FILTER (WHERE v.status = 'POSTED')::int AS posted_vouchers,
+            COUNT(DISTINCT v.id) FILTER (WHERE v.status = 'CANCELLED')::int AS cancelled_vouchers,
+            COUNT(DISTINCT v.id) FILTER (WHERE v.status = 'OPTIONAL')::int AS optional_vouchers,
+            COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.debit::numeric ELSE 0 END), 0)::numeric AS total_dr,
+            COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.credit::numeric ELSE 0 END), 0)::numeric AS total_cr
+          FROM journal_lines jl
+          JOIN vouchers v ON v.id = jl.voucher_id
+          WHERE jl.tenant_id = ${tenantId}::uuid
+            AND v.tenant_id = ${tenantId}::uuid
+            AND jl.account_id ${accIdInSql}
+            AND ${vchEntCond}
+        `),
+        db.execute(sql`
+          WITH opp AS (
+            SELECT jl2.voucher_id, MAX(a2.name) AS opp_name
+            FROM journal_lines jl2
+            JOIN chart_of_accounts a2 ON a2.id = jl2.account_id
+            WHERE jl2.tenant_id = ${tenantId}::uuid
+              AND NOT (jl2.account_id ${accIdInSql})
+              AND jl2.voucher_id IN (
+                SELECT DISTINCT voucher_id FROM journal_lines
+                WHERE tenant_id = ${tenantId}::uuid AND account_id ${accIdInSql}
+              )
+            GROUP BY jl2.voucher_id
+          )
+          SELECT
+            COALESCE(NULLIF(TRIM(v.party_name), ''), opp.opp_name, 'General / Contra') AS party_name,
+            COALESCE(MAX(NULLIF(TRIM(v.party_gstin), '')), '') AS party_gstin,
+            COUNT(DISTINCT v.id)::int AS voucher_count,
+            MIN(v.posting_date) AS first_date,
+            MAX(v.posting_date) AS last_date,
+            COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.debit::numeric ELSE 0 END), 0)::numeric AS total_dr,
+            COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.credit::numeric ELSE 0 END), 0)::numeric AS total_cr
+          FROM journal_lines jl
+          JOIN vouchers v ON v.id = jl.voucher_id
+          LEFT JOIN opp ON opp.voucher_id = v.id
+          WHERE jl.tenant_id = ${tenantId}::uuid
+            AND v.tenant_id = ${tenantId}::uuid
+            AND jl.account_id ${accIdInSql}
+            AND ${vchEntCond}
+          GROUP BY 1
+          ORDER BY (COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.debit::numeric ELSE 0 END), 0) + COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN jl.credit::numeric ELSE 0 END), 0)) DESC, 1 ASC
+        `),
+        db.execute(sql`
+          SELECT COUNT(DISTINCT v.id)::int AS cnt
+          FROM journal_lines jl
+          JOIN vouchers v ON v.id = jl.voucher_id
+          WHERE jl.tenant_id = ${tenantId}::uuid
+            AND v.tenant_id = ${tenantId}::uuid
+            AND jl.account_id ${accIdInSql}
+            AND ${vchEntCond}
+            AND ${vSearchCond}
+        `),
+        db.execute(sql`
+          SELECT
+            v.id AS voucher_id,
+            v.posting_date,
+            v.voucher_number,
+            v.voucher_type,
+            v.status,
+            COALESCE(v.party_name, '') AS party_name,
+            COALESCE(v.party_gstin, '') AS party_gstin,
+            COALESCE(e.company_code, '') AS entity_code,
+            COALESCE(e.name, '') AS entity_name,
+            COALESCE(SUM(jl.debit::numeric), 0)::numeric AS debit,
+            COALESCE(SUM(jl.credit::numeric), 0)::numeric AS credit,
+            COALESCE(NULLIF(v.narration, ''), '') AS narration
+          FROM journal_lines jl
+          JOIN vouchers v ON v.id = jl.voucher_id
+          LEFT JOIN entities e ON e.id = v.entity_id
+          WHERE jl.tenant_id = ${tenantId}::uuid
+            AND v.tenant_id = ${tenantId}::uuid
+            AND jl.account_id ${accIdInSql}
+            AND ${vchEntCond}
+            AND ${vSearchCond}
+          GROUP BY v.id, v.posting_date, v.voucher_number, v.voucher_type, v.status, v.party_name, v.party_gstin, e.company_code, e.name, v.narration
+          ORDER BY v.posting_date DESC, v.voucher_number DESC
+          LIMIT ${histLimit} OFFSET ${histOffset}
+        `),
+      ]);
+
+      const accInfoRows = rowsOf(accInfoRes);
+      if (accInfoRows.length === 0) {
+        return NextResponse.json({ error: "Ledger not found" }, { status: 404 });
+      }
+      const accInfo = accInfoRows[0];
+      const ledgerDisplayName =
+        accInfoRows.length > 1
+          ? `${String(accInfo.name || "")} (Combined ×${accInfoRows.length})`
+          : String(accInfo.name || "");
+
+      const qLower = histSearch.toLowerCase();
+      const allParties = rowsOf(partyRes)
+        .map((p) => {
+          const dr = Number(p.total_dr || 0);
+          const cr = Number(p.total_cr || 0);
+          return {
+            partyName: String(p.party_name || ""),
+            partyGstin: String(p.party_gstin || ""),
+            voucherCount: Number(p.voucher_count || 0),
+            firstDate: String(p.first_date || ""),
+            lastDate: String(p.last_date || ""),
+            totalDr: dr,
+            totalCr: cr,
+            netDrCr: dr - cr,
+          };
+        })
+        .filter((p) => !qLower || p.partyName.toLowerCase().includes(qLower) || p.partyGstin.toLowerCase().includes(qLower));
+
+      const voucherRows = rowsOf(vchRes).map((v) => ({
+        voucherId: String(v.voucher_id),
+        postingDate: String(v.posting_date || ""),
+        voucherNumber: String(v.voucher_number || ""),
+        voucherType: String(v.voucher_type || ""),
+        status: String(v.status || ""),
+        partyName: String(v.party_name || ""),
+        partyGstin: String(v.party_gstin || ""),
+        entityCode: String(v.entity_code || ""),
+        entityName: String(v.entity_name || ""),
+        debit: Number(v.debit || 0),
+        credit: Number(v.credit || 0),
+        narration: String(v.narration || ""),
+      }));
+
+      const sm = rowsOf(summaryRes)[0] ?? {};
+      const sumPayload = {
+        firstDate: String(sm.first_date || ""),
+        lastDate: String(sm.last_date || ""),
+        totalVouchers: Number(sm.total_vouchers || 0),
+        postedVouchers: Number(sm.posted_vouchers || 0),
+        cancelledVouchers: Number(sm.cancelled_vouchers || 0),
+        optionalVouchers: Number(sm.optional_vouchers || 0),
+        uniqueParties: allParties.length,
+        totalDr: Number(sm.total_dr || 0),
+        totalCr: Number(sm.total_cr || 0),
+      };
+
+      if (exportXls || exportCsv) {
+        if (historyView === "voucher") {
+          const hdrs = ["Date", "Voucher No", "Type", "Status", "Company", "Party", "Party GSTIN", "Debit", "Credit", "Narration"];
+          const rowsArr = voucherRows.map((v) => [v.postingDate, v.voucherNumber, v.voucherType, v.status, v.entityName || v.entityCode, v.partyName, v.partyGstin, Number(v.debit.toFixed(2)), Number(v.credit.toFixed(2)), v.narration]);
+          if (exportXls) {
+            return xlsResponse(`Ledger_History_Vouchers_${ledgerDisplayName}.xls`, "Voucher History", `${ledgerDisplayName} — Voucher-Wise History`, `${sumPayload.firstDate} to ${sumPayload.lastDate} | Vouchers: ${rowsArr.length}`, hdrs, rowsArr, new Set([7, 8]));
+          }
+          return csvResponse(`Ledger_History_Vouchers_${ledgerDisplayName}.csv`, hdrs, rowsArr);
+        }
+        const hdrs = ["Party Name", "Party GSTIN", "Vouchers", "First Date", "Last Date", "Total Dr", "Total Cr", "Net Balance", "Dr/Cr"];
+        const rowsArr = allParties.map((p) => [p.partyName, p.partyGstin, p.voucherCount, p.firstDate, p.lastDate, Number(p.totalDr.toFixed(2)), Number(p.totalCr.toFixed(2)), Number(Math.abs(p.netDrCr).toFixed(2)), Math.abs(p.netDrCr) < 0.005 ? "" : p.netDrCr >= 0 ? "Dr" : "Cr"]);
+        if (exportXls) {
+          return xlsResponse(`Ledger_History_Parties_${ledgerDisplayName}.xls`, "Party History", `${ledgerDisplayName} — Party-Wise History`, `${sumPayload.firstDate} to ${sumPayload.lastDate} | Parties: ${rowsArr.length}`, hdrs, rowsArr, new Set([2, 5, 6, 7]));
+        }
+        return csvResponse(`Ledger_History_Parties_${ledgerDisplayName}.csv`, hdrs, rowsArr);
+      }
+
+      const pagedParties = allParties.slice(offset, offset + pageSize);
+      return NextResponse.json({
+        ok: true,
+        mode: "ledger_history",
+        ledger: {
+          id: requestedIds.join(","),
+          name: ledgerDisplayName,
+          glCode: String(accInfo.gl_code || ""),
+          parentGroupName: String(accInfo.parent_group_name || ""),
+          entityCode: String(accInfo.entity_code || ""),
+          entityName: String(accInfo.entity_name || ""),
+          entityRole: String(accInfo.entity_role || ""),
+          parentEntityName: String(accInfo.parent_entity_name || ""),
+        },
+        summary: sumPayload,
+        page,
+        pageSize,
+        partyTotalCount: allParties.length,
+        parties: pagedParties,
+        voucherTotalCount: Number(rowsOf(vchCountRes)[0]?.cnt || 0),
+        vouchers: voucherRows,
       });
     }
 

@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Download,
   FileBarChart2,
+  History,
   Home,
   Loader2,
   RefreshCw,
@@ -68,6 +69,9 @@ interface LedgerRow {
   parentGroupName: string;
   isBankAccount: boolean;
   entityCode: string;
+  entityName?: string;
+  entityRole?: string;
+  parentEntityName?: string;
   entityCodes?: string[];
   gstin?: string;
   gstinProtectedCollision?: boolean;
@@ -237,10 +241,32 @@ export function QuickReportsHome({
   const debLedSearch = useDebounced(ledSearch);
   const [ledGroupFilter, setLedGroupFilter] = useState("ALL");
   const [ledParentGroup, setLedParentGroup] = useState("ALL");
-  const [ledNonZeroOnly, setLedNonZeroOnly] = useState(true);
+  const [ledNonZeroOnly, setLedNonZeroOnly] = useState(false);
   const [ledGroupByGstin, setLedGroupByGstin] = useState(true);
   const [ledSort, setLedSort] = useState("name_asc");
   const [ledPage, setLedPage] = useState(1);
+  const [ledPageSize, setLedPageSize] = useState(50);
+  const [ledFocusIdx, setLedFocusIdx] = useState(0);
+  const [stmtPageSize, setStmtPageSize] = useState(100);
+  const [stmtAllDates, setStmtAllDates] = useState(true);
+  // Alt+H Ledger History Modal state (Party-Wise, Voucher-Wise, Master Audit)
+  const [histTarget, setHistTarget] = useState<{ ids: string; name: string; entityName?: string; groupName?: string } | null>(null);
+  const [histTab, setHistTab] = useState<"party" | "voucher" | "audit">("party");
+  const [histSearch, setHistSearch] = useState("");
+  const debHistSearch = useDebounced(histSearch, 200);
+  const [histPage, setHistPage] = useState(1);
+  const [histPageSize, setHistPageSize] = useState(50);
+  const [histLoading, setHistLoading] = useState(false);
+  const [histData, setHistData] = useState<{
+    ledger: { id: string; name: string; parentGroupName: string; entityCode: string; entityName: string; entityRole: string; parentEntityName: string };
+    summary: { firstDate: string; lastDate: string; totalVouchers: number; postedVouchers: number; cancelledVouchers: number; optionalVouchers: number; uniqueParties: number; totalDr: number; totalCr: number };
+    partyTotalCount: number;
+    parties: Array<{ partyName: string; partyGstin: string; voucherCount: number; firstDate: string; lastDate: string; totalDr: number; totalCr: number; netDrCr: number }>;
+    voucherTotalCount: number;
+    vouchers: Array<{ voucherId: string; postingDate: string; voucherNumber: string; voucherType: string; status: string; partyName: string; partyGstin: string; entityCode: string; entityName: string; debit: number; credit: number; narration: string }>;
+  } | null>(null);
+  const [histAuditEntries, setHistAuditEntries] = useState<Array<{ id?: string; timestamp?: string; actorEmail?: string; action?: string; summary?: string; before?: Record<string, unknown>; after?: Record<string, unknown> }>>([]);
+  const [histAuditLoading, setHistAuditLoading] = useState(false);
   const [ledData, setLedData] = useState<{
     totalCount: number;
     summary: {
@@ -387,7 +413,7 @@ export function QuickReportsHome({
       const extra: Record<string, string | number | boolean> = { mode: apiMode };
       if (apiMode === "all_ledgers") {
         extra.page = ledPage;
-        extra.pageSize = 50;
+        extra.pageSize = ledPageSize;
         extra.search = debLedSearch;
         extra.groupFilter = ledGroupFilter;
         extra.parentGroup = ledParentGroup;
@@ -440,6 +466,7 @@ export function QuickReportsHome({
     buildQs,
     refreshTick,
     ledPage,
+    ledPageSize,
     debLedSearch,
     ledGroupFilter,
     ledParentGroup,
@@ -504,11 +531,12 @@ export function QuickReportsHome({
           ...(isMulti ? { ledgerIds: stmtLedgerId } : { ledgerId: stmtLedgerId }),
           from: stmtFrom,
           to: stmtTo,
+          ...(stmtAllDates ? { allDates: true } : {}),
           detailed: stmtDetailed,
           voucherType: stmtVType,
           search: debStmtSearch,
           page: stmtPage,
-          pageSize: 50,
+          pageSize: stmtPageSize,
         })}`,
         { cache: "no-store", signal: ctrl.signal }
       )
@@ -597,6 +625,104 @@ export function QuickReportsHome({
     };
   }, [stmtLedgerId, f4Open, debF4Search, tenantId, buildQs]);
 
+  // Lazy-fetch Alt+H Ledger History (Party-Wise + Voucher-Wise)
+  useEffect(() => {
+    if (!histTarget || !tenantId) return;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      setHistLoading(true);
+      const isMulti = histTarget.ids.includes(",");
+      fetch(
+        `/api/accounting/quick-reports?${buildQs({
+          mode: "ledger_history",
+          ...(isMulti ? { ledgerIds: histTarget.ids } : { ledgerId: histTarget.ids }),
+          view: histTab === "voucher" ? "voucher" : "party",
+          search: debHistSearch,
+          page: histPage,
+          pageSize: histPageSize,
+        })}`,
+        { cache: "no-store", signal: ctrl.signal }
+      )
+        .then(async (r) => {
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(String(j.error || `HTTP ${r.status}`));
+          return j;
+        })
+        .then((j) => {
+          if (!ctrl.signal.aborted) setHistData(j);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!ctrl.signal.aborted) setHistLoading(false);
+        });
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [histTarget, histTab, debHistSearch, histPage, histPageSize, tenantId, buildQs]);
+
+  // Lazy-fetch Master Audit Log for Alt+H Master Audit tab
+  useEffect(() => {
+    if (!histTarget || histTab !== "audit" || !tenantId) return;
+    const firstId = histTarget.ids.split(",")[0]?.trim();
+    if (!firstId) return;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      setHistAuditLoading(true);
+      fetch(`/api/accounting/audit-log?tenantId=${encodeURIComponent(tenantId)}&resourceId=${encodeURIComponent(firstId)}&resourceType=chart_of_accounts`, { cache: "no-store", signal: ctrl.signal })
+        .then((r) => r.json())
+        .then((j) => {
+          if (!ctrl.signal.aborted) setHistAuditEntries(Array.isArray(j.entries) ? j.entries : []);
+        })
+        .catch(() => {
+          if (!ctrl.signal.aborted) setHistAuditEntries([]);
+        })
+        .finally(() => {
+          if (!ctrl.signal.aborted) setHistAuditLoading(false);
+        });
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [histTarget, histTab, tenantId]);
+
+  // Alt+H shortcut on All Ledgers screen (opens Party/Voucher/Master History of hovered/focused row)
+  useEffect(() => {
+    if (mode !== "all_ledgers" && !stmtLedgerId && !histTarget) return;
+    const onGlobalAltH = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && histTarget) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setHistTarget(null);
+        return;
+      }
+      if (e.altKey && (e.key === "h" || e.key === "H")) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (stmtLedgerId && stmtData) {
+          setHistTarget({ ids: stmtLedgerId, name: stmtData.ledger.name, entityName: stmtData.ledger.entityName, groupName: stmtData.ledger.parentGroupName });
+          setHistTab("party");
+          setHistPage(1);
+          setHistSearch("");
+          return;
+        }
+        const rows = ledData?.rows || [];
+        const chosen = rows[ledFocusIdx] || rows[0];
+        if (chosen) {
+          const ids = chosen.isUnifiedGstin && chosen.members?.length ? chosen.members.map((m) => m.id).join(",") : chosen.id;
+          setHistTarget({ ids, name: chosen.name, entityName: chosen.entityName || chosen.entityCode, groupName: chosen.parentGroupName });
+          setHistTab("party");
+          setHistPage(1);
+          setHistSearch("");
+        }
+      }
+    };
+    window.addEventListener("keydown", onGlobalAltH, { capture: true });
+    return () => window.removeEventListener("keydown", onGlobalAltH, { capture: true });
+  }, [mode, stmtLedgerId, stmtData, ledData, ledFocusIdx, histTarget]);
+
   // Keyboard shortcuts inside Ledger Vouchers modal: F1 Detailed, F4 Switch Ledger, Up/Down + Enter, Esc close
   useEffect(() => {
     if (!stmtLedgerId) return;
@@ -643,7 +769,17 @@ export function QuickReportsHome({
     window.open(`/api/accounting/quick-reports?${buildQs({ ...extra, exportCsv: true })}`, "_blank");
   };
 
-  const renderPager = (page: number, total: number, onSet: (p: number) => void, pageSize = 50) => {
+  const openXls = (extra: Record<string, string | number | boolean>) => {
+    window.open(`/api/accounting/quick-reports?${buildQs({ ...extra, exportXls: true })}`, "_blank");
+  };
+
+  const renderPager = (
+    page: number,
+    total: number,
+    onSet: (p: number) => void,
+    pageSize = 50,
+    onSetPageSize?: (sz: number) => void
+  ) => {
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const safe = Math.min(page, totalPages);
     const start = total === 0 ? 0 : (safe - 1) * pageSize + 1;
@@ -654,7 +790,21 @@ export function QuickReportsHome({
           Showing <strong>{fmtCount(start)}–{fmtCount(end)}</strong> of <strong>{fmtCount(total)}</strong> rows
           {loadMs !== null ? <span className="ml-2 text-emerald-700 font-mono">• {loadMs}ms SQL</span> : null}
         </span>
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onSetPageSize && (
+            <select
+              value={pageSize}
+              onChange={(e) => { onSetPageSize(Number(e.target.value)); onSet(1); }}
+              className="rounded border border-slate-300 bg-white px-1.5 py-0.5 font-semibold text-slate-700"
+              aria-label="Rows per page"
+            >
+              <option value={50}>50 / page</option>
+              <option value={100}>100 / page</option>
+              <option value={250}>250 / page</option>
+              <option value={500}>500 / page</option>
+            </select>
+          )}
+          <div className="flex items-center gap-1">
           <button
             type="button"
             disabled={safe <= 1}
@@ -690,6 +840,7 @@ export function QuickReportsHome({
           >
             Last
           </button>
+          </div>
         </div>
       </div>
     );
@@ -888,6 +1039,23 @@ export function QuickReportsHome({
               <button
                 type="button"
                 onClick={() =>
+                  openXls({
+                    mode: "all_ledgers",
+                    search: debLedSearch,
+                    groupFilter: ledGroupFilter,
+                    parentGroup: ledParentGroup,
+                    nonZeroOnly: ledNonZeroOnly,
+                    groupByGstin: ledGroupByGstin,
+                    sort: ledSort,
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-400 bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-700"
+              >
+                <Download className="h-3.5 w-3.5" /> Excel
+              </button>
+              <button
+                type="button"
+                onClick={() =>
                   openCsv({
                     mode: "all_ledgers",
                     search: debLedSearch,
@@ -1012,31 +1180,31 @@ export function QuickReportsHome({
             </div>
           )}
 
-          {renderPager(ledPage, ledData?.totalCount || 0, setLedPage)}
+          {renderPager(ledPage, ledData?.totalCount || 0, setLedPage, ledPageSize, setLedPageSize)}
 
           <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
             <table className="w-full text-[11px]">
               <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
                 <tr>
                   <th className="py-2 px-3 text-left">Ledger Name</th>
-                  <th className="py-2 px-2 text-left">Group</th>
-                  <th className="py-2 px-2 text-center">Co.</th>
-                  <th className="py-2 px-2 text-right font-mono">Opening</th>
-                  <th className="py-2 px-2 text-right font-mono">Period Dr</th>
-                  <th className="py-2 px-2 text-right font-mono">Period Cr</th>
+                  <th className="py-2 px-2 text-left">Company Name (Subsidiary)</th>
+                  <th className="py-2 px-2 text-left">Group Name</th>
+                  <th className="py-2 px-2 text-right font-mono">Opening Balance</th>
+                  <th className="py-2 px-2 text-right font-mono">Transactions (Dr / Cr)</th>
                   <th className="py-2 px-3 text-right font-mono">Closing Balance</th>
-                  <th className="py-2 px-2 text-right font-mono">Vch</th>
+                  <th className="py-2 px-2 text-center font-mono">History (Alt+H)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {loading && !ledData ? (
-                  <tr><td colSpan={8} className="py-8 text-center text-slate-500"><Loader2 className="h-4 w-4 animate-spin inline mr-1.5" />Loading ledgers from SQL...</td></tr>
+                  <tr><td colSpan={7} className="py-8 text-center text-slate-500"><Loader2 className="h-4 w-4 animate-spin inline mr-1.5" />Loading ledgers from SQL...</td></tr>
                 ) : (ledData?.rows?.length || 0) === 0 ? (
-                  <tr><td colSpan={8} className="py-8 text-center text-slate-400">No ledgers matched your filters.</td></tr>
+                  <tr><td colSpan={7} className="py-8 text-center text-slate-400">No ledgers matched your filters.</td></tr>
                 ) : (
-                  ledData!.rows.map((r) => (
+                  ledData!.rows.map((r, rIdx) => (
                     <tr
                       key={r.id}
+                      onMouseEnter={() => setLedFocusIdx(rIdx)}
                       onClick={() => {
                         if (r.isUnifiedGstin && r.members && r.members.length > 1) {
                           setUnifiedBreakdownRow(r);
@@ -1045,7 +1213,7 @@ export function QuickReportsHome({
                           setStmtPage(1);
                         }
                       }}
-                      className={`cursor-pointer ${r.isUnifiedGstin ? "bg-indigo-50/25 hover:bg-indigo-50/70" : "hover:bg-indigo-50/60"}`}
+                      className={`cursor-pointer ${rIdx === ledFocusIdx ? "ring-1 ring-inset ring-indigo-300" : ""} ${r.isUnifiedGstin ? "bg-indigo-50/25 hover:bg-indigo-50/70" : "hover:bg-indigo-50/60"}`}
                     >
                       <td className="py-1.5 px-3 font-semibold text-slate-900">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -1077,18 +1245,39 @@ export function QuickReportsHome({
                           ) : null}
                         </div>
                       </td>
-                      <td className="py-1.5 px-2 text-slate-600 truncate max-w-[180px]">{r.parentGroupName}</td>
-                      <td className="py-1.5 px-2 text-center font-mono text-[10px] text-slate-500">{r.entityCode}</td>
+                      <td className="py-1.5 px-2 text-slate-700 max-w-[220px]">
+                        <div className="font-semibold text-[11px] truncate" title={r.entityName || r.entityCode}>
+                          {r.entityName || r.entityCode}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1 text-[9px] text-slate-500">
+                          <span className="font-mono text-slate-600">{r.entityCode}</span>
+                          {r.entityRole === "SUBSIDIARY" && (
+                            <span className="rounded bg-indigo-50 border border-indigo-200 px-1 py-0 text-[#4c3cce] font-bold">
+                              Sub{r.parentEntityName ? ` · ${r.parentEntityName.replace(" (HQ - Non-GST)", "")}` : ""}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-1.5 px-2 text-slate-600 truncate max-w-[160px]">{r.parentGroupName}</td>
                       <td className="py-1.5 px-2 text-right font-mono text-slate-700 whitespace-nowrap">
                         {Math.abs(r.openingNet) > 0.005
                           ? `${fmtInr(r.openingNet)} ${r.openingNet >= 0 ? "Dr" : "Cr"}`
                           : "—"}
                       </td>
-                      <td className="py-1.5 px-2 text-right font-mono text-indigo-800 whitespace-nowrap">
-                        {r.periodDr > 0 ? fmtInr(r.periodDr) : "—"}
-                      </td>
-                      <td className="py-1.5 px-2 text-right font-mono text-sky-800 whitespace-nowrap">
-                        {r.periodCr > 0 ? fmtInr(r.periodCr) : "—"}
+                      <td className="py-1.5 px-2 text-right font-mono whitespace-nowrap">
+                        <div className="text-[10px]">
+                          <span className="text-indigo-800">{r.periodDr > 0 ? `Dr ${fmtInr(r.periodDr)}` : "Dr —"}</span>
+                          <span className="text-slate-300 mx-1">|</span>
+                          <span className="text-sky-800">{r.periodCr > 0 ? `Cr ${fmtInr(r.periodCr)}` : "Cr —"}</span>
+                        </div>
+                        <div className="text-[9px] text-slate-500">
+                          {r.voucherCount} vch
+                          {r.voucherCount === 0 && (r.allTimeVoucherCount ?? 0) > 0 && (
+                            <span className="ml-1 text-amber-700" title={`Active earlier: ${r.lastTxnDate}`}>
+                              ({r.allTimeVoucherCount} all-time · {r.lastTxnDate?.slice(0, 7)})
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td
                         className={`py-1.5 px-3 text-right font-mono font-bold whitespace-nowrap ${
@@ -1099,13 +1288,22 @@ export function QuickReportsHome({
                           ? `₹${fmtInr(r.closingNet)} ${r.closingNet >= 0 ? "Dr" : "Cr"}`
                           : "0.00"}
                       </td>
-                      <td className="py-1.5 px-2 text-right font-mono text-slate-500 whitespace-nowrap">
-                        <div>{r.voucherCount}</div>
-                        {r.voucherCount === 0 && (r.allTimeVoucherCount ?? 0) > 0 && (
-                          <div className="text-[9px] text-amber-700" title={`Active earlier: ${r.lastTxnDate}`}>
-                            {r.allTimeVoucherCount} ({r.lastTxnDate?.slice(0, 7)})
-                          </div>
-                        )}
+                      <td className="py-1.5 px-2 text-center whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const ids = r.isUnifiedGstin && r.members?.length ? r.members.map((m) => m.id).join(",") : r.id;
+                            setHistTarget({ ids, name: r.name, entityName: r.entityName || r.entityCode, groupName: r.parentGroupName });
+                            setHistTab("party");
+                            setHistPage(1);
+                            setHistSearch("");
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 hover:bg-[#4c3cce] hover:text-white px-2 py-1 text-[10px] font-bold text-[#4c3cce] transition"
+                          title="Party-wise, Voucher-wise & Master History (Alt+H)"
+                        >
+                          <History className="h-3 w-3" /> Alt+H
+                        </button>
                       </td>
                     </tr>
                   ))
@@ -1697,6 +1895,20 @@ export function QuickReportsHome({
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
+                  onClick={() => {
+                    if (!stmtData) return;
+                    setHistTarget({ ids: stmtLedgerId, name: stmtData.ledger.name, entityName: stmtData.ledger.entityName, groupName: stmtData.ledger.parentGroupName });
+                    setHistTab("party");
+                    setHistPage(1);
+                    setHistSearch("");
+                  }}
+                  className="rounded-lg bg-amber-500 hover:bg-amber-400 px-2.5 py-1 text-[11px] font-bold text-slate-950 inline-flex items-center gap-1"
+                  title="Party-wise, Voucher-wise & Master History (Alt+H)"
+                >
+                  <History className="h-3 w-3" /> Alt+H History
+                </button>
+                <button
+                  type="button"
                   onClick={() => setF4Open((v) => !v)}
                   className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-2.5 py-1 text-[11px] font-bold text-white"
                   title="Switch Ledger instantaneously (F4)"
@@ -1746,18 +1958,38 @@ export function QuickReportsHome({
                 <button
                   type="button"
                   onClick={() =>
+                    openXls({
+                      mode: "ledger_statement",
+                      ...(stmtLedgerId.includes(",") ? { ledgerIds: stmtLedgerId } : { ledgerId: stmtLedgerId }),
+                      from: stmtFrom,
+                      to: stmtTo,
+                      ...(stmtAllDates ? { allDates: true } : {}),
+                      voucherType: stmtVType,
+                      search: debStmtSearch,
+                    })
+                  }
+                  className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-white inline-flex items-center gap-1"
+                  title="Download FULL end-to-end ledger as Excel (.xls)"
+                >
+                  <Download className="h-3 w-3" /> Excel (Full)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
                     openCsv({
                       mode: "ledger_statement",
                       ...(stmtLedgerId.includes(",") ? { ledgerIds: stmtLedgerId } : { ledgerId: stmtLedgerId }),
                       from: stmtFrom,
                       to: stmtTo,
+                      ...(stmtAllDates ? { allDates: true } : {}),
                       voucherType: stmtVType,
                       search: debStmtSearch,
                     })
                   }
                   className="rounded-lg bg-emerald-700 hover:bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white inline-flex items-center gap-1"
+                  title="Download FULL end-to-end ledger as CSV"
                 >
-                  <Download className="h-3 w-3" /> CSV
+                  <Download className="h-3 w-3" /> CSV (Full)
                 </button>
                 <button
                   type="button"
@@ -1780,31 +2012,41 @@ export function QuickReportsHome({
             <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-bold text-slate-600">Period:</span>
+                <button
+                  type="button"
+                  onClick={() => { setStmtAllDates(true); setStmtLocalFrom(null); setStmtLocalTo(null); setStmtPage(1); }}
+                  className={`rounded border px-2 py-0.5 font-bold ${
+                    stmtAllDates
+                      ? "bg-emerald-700 text-white border-emerald-700"
+                      : "bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100"
+                  }`}
+                >
+                  All Dates (From Start)
+                </button>
                 <input
                   type="date"
                   value={stmtFrom}
-                  onChange={(e) => { setStmtLocalFrom(e.target.value); setStmtPage(1); }}
+                  onChange={(e) => { setStmtAllDates(false); setStmtLocalFrom(e.target.value); setStmtPage(1); }}
                   className="rounded border border-slate-300 bg-white px-2 py-0.5 font-mono text-[11px]"
                 />
                 <span className="text-slate-400">–</span>
                 <input
                   type="date"
                   value={stmtTo}
-                  onChange={(e) => { setStmtLocalTo(e.target.value); setStmtPage(1); }}
+                  onChange={(e) => { setStmtAllDates(false); setStmtLocalTo(e.target.value); setStmtPage(1); }}
                   className="rounded border border-slate-300 bg-white px-2 py-0.5 font-mono text-[11px]"
                 />
                 {[
                   { label: "FY 26-27", f: "2026-04-01", t: "2027-03-31" },
                   { label: "FY 25-26", f: "2025-04-01", t: "2026-03-31" },
                   { label: "25–27 (2Y)", f: "2025-04-01", t: "2027-03-31" },
-                  { label: "All Years", f: "2017-07-01", t: "2028-03-31" },
                 ].map((p) => (
                   <button
                     key={p.label}
                     type="button"
-                    onClick={() => { setStmtLocalFrom(p.f); setStmtLocalTo(p.t); setStmtPage(1); }}
+                    onClick={() => { setStmtAllDates(false); setStmtLocalFrom(p.f); setStmtLocalTo(p.t); setStmtPage(1); }}
                     className={`rounded border px-2 py-0.5 font-semibold ${
-                      stmtFrom === p.f && stmtTo === p.t
+                      !stmtAllDates && stmtFrom === p.f && stmtTo === p.t
                         ? "bg-[#4c3cce] text-white border-[#4c3cce]"
                         : "bg-white text-slate-700 border-slate-300 hover:bg-indigo-50"
                     }`}
@@ -2009,7 +2251,7 @@ export function QuickReportsHome({
                 </div>
               ) : stmtData ? (
                 <>
-                  {renderPager(stmtPage, stmtData.totalCount, setStmtPage)}
+                  {renderPager(stmtPage, stmtData.totalCount, setStmtPage, stmtPageSize, setStmtPageSize)}
                   <div className="overflow-x-auto rounded-xl border border-slate-200">
                     <table className="w-full text-[11px]">
                       <thead className="bg-slate-100 border-b border-slate-200 text-slate-700 sticky top-0">
@@ -2145,6 +2387,215 @@ export function QuickReportsHome({
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+      {/* ── ALT+H LEDGER HISTORY MODAL (PARTY-WISE • VOUCHER-WISE • MASTER AUDIT) ── */}
+      {histTarget && (
+        <div role="dialog" aria-modal="true" aria-label="Ledger History" className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/60 p-2 sm:p-4">
+          <div className="w-full max-w-6xl max-h-[92vh] bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden text-xs">
+            <div className="bg-[#1c1f2e] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-bold text-sm flex flex-wrap items-center gap-2">
+                  <History className="h-4 w-4 text-amber-400" />
+                  <span>{histData?.ledger.name || histTarget.name} — History (Alt+H)</span>
+                  {(histData?.ledger.entityRole === "SUBSIDIARY") && (
+                    <span className="rounded bg-indigo-500/40 border border-indigo-300/40 px-1.5 py-0.5 text-[10px] font-bold">
+                      Subsidiary{histData.ledger.parentEntityName ? ` of ${histData.ledger.parentEntityName.replace(" (HQ - Non-GST)", "")}` : ""}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[10px] text-slate-300 font-mono">
+                  {histData?.ledger.entityName || histTarget.entityName || ""} • {histData?.ledger.parentGroupName || histTarget.groupName || ""}
+                  {histData?.summary?.firstDate ? ` • Span: ${histData.summary.firstDate} → ${histData.summary.lastDate}` : ""}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {histTab !== "audit" && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openXls({
+                          mode: "ledger_history",
+                          ...(histTarget.ids.includes(",") ? { ledgerIds: histTarget.ids } : { ledgerId: histTarget.ids }),
+                          view: histTab,
+                          search: debHistSearch,
+                        })
+                      }
+                      className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-white inline-flex items-center gap-1"
+                    >
+                      <Download className="h-3 w-3" /> Excel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openCsv({
+                          mode: "ledger_history",
+                          ...(histTarget.ids.includes(",") ? { ledgerIds: histTarget.ids } : { ledgerId: histTarget.ids }),
+                          view: histTab,
+                          search: debHistSearch,
+                        })
+                      }
+                      className="rounded-lg bg-emerald-700 hover:bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white inline-flex items-center gap-1"
+                    >
+                      <Download className="h-3 w-3" /> CSV
+                    </button>
+                  </>
+                )}
+                <button type="button" onClick={() => setHistTarget(null)} className="text-slate-300 hover:text-white pl-1" title="Close (Esc)">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {histData?.summary && (
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 px-4 py-2 bg-indigo-50/50 border-b border-indigo-200 text-[11px]">
+                <div><span className="text-[10px] font-bold uppercase text-slate-500 block">Unique Parties</span><strong className="font-mono">{fmtCount(histData.summary.uniqueParties)}</strong></div>
+                <div><span className="text-[10px] font-bold uppercase text-slate-500 block">Total Vouchers</span><strong className="font-mono">{fmtCount(histData.summary.totalVouchers)}</strong> <span className="text-[9px] text-slate-500">({histData.summary.postedVouchers}P/{histData.summary.cancelledVouchers}C/{histData.summary.optionalVouchers}O)</span></div>
+                <div><span className="text-[10px] font-bold uppercase text-indigo-700 block">All-Time Debit</span><strong className="font-mono text-[#4c3cce]">₹{fmtInr(histData.summary.totalDr)}</strong></div>
+                <div><span className="text-[10px] font-bold uppercase text-sky-700 block">All-Time Credit</span><strong className="font-mono text-sky-700">₹{fmtInr(histData.summary.totalCr)}</strong></div>
+                <div><span className="text-[10px] font-bold uppercase text-slate-500 block">Date Span</span><strong className="font-mono text-[10px]">{histData.summary.firstDate || "—"} → {histData.summary.lastDate || "—"}</strong></div>
+              </div>
+            )}
+
+            <div className="px-4 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5 text-[11px] font-bold">
+                <button type="button" onClick={() => { setHistTab("party"); setHistPage(1); }} className={`rounded-md px-3 py-1 ${histTab === "party" ? "bg-[#4c3cce] text-white" : "text-slate-700"}`}>
+                  Party-Wise ({fmtCount(histData?.partyTotalCount || 0)})
+                </button>
+                <button type="button" onClick={() => { setHistTab("voucher"); setHistPage(1); }} className={`rounded-md px-3 py-1 ${histTab === "voucher" ? "bg-[#4c3cce] text-white" : "text-slate-700"}`}>
+                  Voucher-Wise ({fmtCount(histData?.voucherTotalCount || 0)})
+                </button>
+                <button type="button" onClick={() => setHistTab("audit")} className={`rounded-md px-3 py-1 ${histTab === "audit" ? "bg-[#4c3cce] text-white" : "text-slate-700"}`}>
+                  Master Audit Log
+                </button>
+              </div>
+              {histTab !== "audit" && (
+                <div className="relative min-w-[200px]">
+                  <Search className="h-3 w-3 text-slate-400 absolute left-2 top-1.5" />
+                  <input
+                    value={histSearch}
+                    onChange={(e) => { setHistSearch(e.target.value); setHistPage(1); }}
+                    placeholder={histTab === "party" ? "Search party or GSTIN..." : "Search voucher no, party, narration..."}
+                    className="w-full rounded-lg border border-slate-300 pl-6 pr-2 py-1 text-[11px]"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3 space-y-2">
+              {histTab === "party" ? (
+                <>
+                  {renderPager(histPage, histData?.partyTotalCount || 0, setHistPage, histPageSize, setHistPageSize)}
+                  <div className="overflow-x-auto rounded-xl border border-slate-200">
+                    <table className="w-full text-[11px]">
+                      <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
+                        <tr>
+                          <th className="py-2 px-3 text-left">Party / Counterparty</th>
+                          <th className="py-2 px-2 text-left font-mono">GSTIN</th>
+                          <th className="py-2 px-2 text-right font-mono">Vouchers</th>
+                          <th className="py-2 px-2 text-left font-mono">First Date</th>
+                          <th className="py-2 px-2 text-left font-mono">Last Date</th>
+                          <th className="py-2 px-2 text-right font-mono">Total Dr</th>
+                          <th className="py-2 px-2 text-right font-mono">Total Cr</th>
+                          <th className="py-2 px-3 text-right font-mono">Net Dr/Cr</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {histLoading && !histData ? (
+                          <tr><td colSpan={8} className="py-8 text-center text-slate-500"><Loader2 className="h-4 w-4 animate-spin inline mr-1.5" />Loading party-wise history...</td></tr>
+                        ) : (histData?.parties?.length || 0) === 0 ? (
+                          <tr><td colSpan={8} className="py-8 text-center text-slate-400">No party transactions found for this ledger.</td></tr>
+                        ) : (
+                          histData!.parties.map((p, pi) => (
+                            <tr
+                              key={`${p.partyName}-${pi}`}
+                              onClick={() => { setHistTab("voucher"); setHistSearch(p.partyName); setHistPage(1); }}
+                              className="hover:bg-indigo-50/70 cursor-pointer"
+                              title="Click to see this party's vouchers"
+                            >
+                              <td className="py-1.5 px-3 font-semibold text-slate-900 underline decoration-indigo-200 underline-offset-2">{p.partyName}</td>
+                              <td className="py-1.5 px-2 font-mono text-[10px] text-emerald-700">{p.partyGstin || "—"}</td>
+                              <td className="py-1.5 px-2 text-right font-mono">{p.voucherCount}</td>
+                              <td className="py-1.5 px-2 font-mono text-slate-600">{p.firstDate}</td>
+                              <td className="py-1.5 px-2 font-mono text-slate-600">{p.lastDate}</td>
+                              <td className="py-1.5 px-2 text-right font-mono text-indigo-800">{p.totalDr > 0 ? fmtInr(p.totalDr) : "—"}</td>
+                              <td className="py-1.5 px-2 text-right font-mono text-sky-800">{p.totalCr > 0 ? fmtInr(p.totalCr) : "—"}</td>
+                              <td className={`py-1.5 px-3 text-right font-mono font-bold ${p.netDrCr < -0.005 ? "text-rose-700" : "text-emerald-800"}`}>
+                                {Math.abs(p.netDrCr) > 0.005 ? `₹${fmtInr(p.netDrCr)} ${p.netDrCr >= 0 ? "Dr" : "Cr"}` : "0.00"}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              ) : histTab === "voucher" ? (
+                <>
+                  {renderPager(histPage, histData?.voucherTotalCount || 0, setHistPage, histPageSize, setHistPageSize)}
+                  <div className="overflow-x-auto rounded-xl border border-slate-200">
+                    <table className="w-full text-[11px]">
+                      <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
+                        <tr>
+                          <th className="py-2 px-2.5 text-left font-mono">Date</th>
+                          <th className="py-2 px-2 text-left font-mono">Voucher No</th>
+                          <th className="py-2 px-2 text-left">Type</th>
+                          <th className="py-2 px-2 text-center">Status</th>
+                          <th className="py-2 px-2 text-left">Party</th>
+                          <th className="py-2 px-2 text-right font-mono">Debit</th>
+                          <th className="py-2 px-2 text-right font-mono">Credit</th>
+                          <th className="py-2 px-2 text-left">Narration</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {histLoading && !histData ? (
+                          <tr><td colSpan={8} className="py-8 text-center text-slate-500"><Loader2 className="h-4 w-4 animate-spin inline mr-1.5" />Loading voucher-wise history...</td></tr>
+                        ) : (histData?.vouchers?.length || 0) === 0 ? (
+                          <tr><td colSpan={8} className="py-8 text-center text-slate-400">No vouchers matched.</td></tr>
+                        ) : (
+                          histData!.vouchers.map((v) => (
+                            <tr key={v.voucherId} onClick={() => onOpenVoucher(v.voucherId, "alter")} className="hover:bg-indigo-50/70 cursor-pointer">
+                              <td className="py-1.5 px-2.5 font-mono whitespace-nowrap">{v.postingDate}</td>
+                              <td className="py-1.5 px-2 font-mono font-bold text-[#4c3cce] whitespace-nowrap">{v.voucherNumber}</td>
+                              <td className="py-1.5 px-2 whitespace-nowrap">{v.voucherType}</td>
+                              <td className="py-1.5 px-2 text-center whitespace-nowrap">
+                                <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${v.status === "POSTED" ? "bg-emerald-100 text-emerald-800" : v.status === "CANCELLED" ? "bg-rose-100 text-rose-800" : "bg-amber-100 text-amber-800"}`}>
+                                  {v.status}
+                                </span>
+                              </td>
+                              <td className="py-1.5 px-2 font-semibold text-slate-800 max-w-[200px] truncate">{v.partyName || "—"}</td>
+                              <td className="py-1.5 px-2 text-right font-mono text-indigo-800 whitespace-nowrap">{v.debit > 0 ? fmtInr(v.debit) : "—"}</td>
+                              <td className="py-1.5 px-2 text-right font-mono text-sky-800 whitespace-nowrap">{v.credit > 0 ? fmtInr(v.credit) : "—"}</td>
+                              <td className="py-1.5 px-2 text-slate-500 max-w-[220px] truncate">{v.narration}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-2">
+                  {histAuditLoading ? (
+                    <div className="py-8 text-center text-slate-500"><Loader2 className="h-4 w-4 animate-spin inline mr-1.5" />Loading master audit trail...</div>
+                  ) : histAuditEntries.length === 0 ? (
+                    <div className="py-8 text-center text-slate-400">No master edits recorded yet for this ledger (all edits are tamper-evident logged here).</div>
+                  ) : (
+                    histAuditEntries.map((ev, ei) => (
+                      <div key={ev.id || ei} className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900">{ev.action}</span>
+                          <span className="font-mono text-[10px] text-slate-500">{ev.timestamp} • {ev.actorEmail}</span>
+                        </div>
+                        <div className="text-slate-700">{ev.summary}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { BarChart3, ChevronDown, ChevronRight, SlidersHorizontal } from "lucide-react";
+import { BarChart3, ChevronDown, ChevronRight, Download, Search, SlidersHorizontal } from "lucide-react";
 import { fuzzyScoreText } from "@/lib/fuzzy-ledger-search";
+import { buildSafeCsv } from "@/lib/csv-safe";
 
 export function fmtInr(n: number | undefined | null): string {
   const v = Number(n || 0);
@@ -238,6 +239,9 @@ export function AccountingReportsRenderer({
   const [tbShowOpening, setTbShowOpening] = useState(true);
   const [tbShowTxns, setTbShowTxns] = useState(true);
   const [tbShowClosing, setTbShowClosing] = useState(true);
+  const [tbLedgerSearch, setTbLedgerSearch] = useState("");
+  const [tbLedgerPage, setTbLedgerPage] = useState(1);
+  const [tbLedgerPageSize, setTbLedgerPageSize] = useState(100);
   const [expandedTbGroups, setExpandedTbGroups] = useState<Set<string>>(
     () =>
       new Set([
@@ -535,33 +539,157 @@ export function AccountingReportsRenderer({
         </div>
 
         {(tbViewMode === "LEDGER_DETAIL" || ledgerWise) ? (() => {
-          const allLedgers = ((data.ledgerRows as Array<Record<string, unknown>>) ?? []).filter(
+          const rawAllLedgers = ((data.ledgerRows as Array<Record<string, unknown>>) ?? []).filter(
             (r) => !hiddenKeys.has(String(r.accountId || r.name))
           );
+          const q = tbLedgerSearch.trim().toLowerCase();
+          const allLedgers = q
+            ? rawAllLedgers.filter((r) =>
+                `${String(r.name || "")} ${String(r.groupName || "")} ${String(r.primaryGroup || r.accountGroup || "")}`
+                  .toLowerCase()
+                  .includes(q)
+              )
+            : rawAllLedgers;
           const sumOpDr = allLedgers.reduce((s, r) => s + Number(r.openingDr || 0), 0);
           const sumOpCr = allLedgers.reduce((s, r) => s + Number(r.openingCr || 0), 0);
           const sumDr = allLedgers.reduce((s, r) => s + Number(r.periodDr || 0), 0);
           const sumCr = allLedgers.reduce((s, r) => s + Number(r.periodCr || 0), 0);
           const sumClDr = allLedgers.reduce((s, r) => s + Number(r.closingDr || 0), 0);
           const sumClCr = allLedgers.reduce((s, r) => s + Number(r.closingCr || 0), 0);
+          const effSize = tbLedgerPageSize <= 0 ? Math.max(1, allLedgers.length) : tbLedgerPageSize;
+          const totalPages = Math.max(1, Math.ceil(allLedgers.length / effSize));
+          const safePage = Math.min(Math.max(1, tbLedgerPage), totalPages);
+          const pageStart = (safePage - 1) * effSize;
+          const pageLedgers = allLedgers.slice(pageStart, pageStart + effSize);
+
+          const exportAllLedgersCsv = () => {
+            const csv = buildSafeCsv(
+              ["Ledger Name", "Group", "Primary Group", "Opening Dr", "Opening Cr", "Debit", "Credit", "Closing Balance", "Dr/Cr"],
+              allLedgers.map((r) => {
+                const opSigned = Number(r.openingSigned ?? (Number(r.openingDr || 0) - Number(r.openingCr || 0)));
+                const pDr = Number(r.periodDr || 0);
+                const pCr = Number(r.periodCr || 0);
+                const clSigned = Number(r.closingSigned ?? (opSigned + pDr - pCr));
+                return [
+                  String(r.name || ""),
+                  String(r.groupName || ""),
+                  String(r.primaryGroup || r.accountGroup || ""),
+                  Number(r.openingDr || 0).toFixed(2),
+                  Number(r.openingCr || 0).toFixed(2),
+                  pDr.toFixed(2),
+                  pCr.toFixed(2),
+                  Math.abs(clSigned).toFixed(2),
+                  Math.abs(clSigned) < 0.005 ? "" : clSigned >= 0 ? "Dr" : "Cr",
+                ];
+              })
+            );
+            const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `all_ledgers_${allLedgers.length}.csv`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          };
+
+          const exportAllLedgersXls = () => {
+            const esc = (v: unknown) =>
+              String(v ?? "")
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;");
+            const safe = (v: unknown) => {
+              const s = String(v ?? "");
+              return s && ["=", "+", "-", "@", "\t", "\r"].includes(s[0]) ? `'${s}` : s;
+            };
+            const rowsXml = allLedgers
+              .map((r) => {
+                const opSigned = Number(r.openingSigned ?? (Number(r.openingDr || 0) - Number(r.openingCr || 0)));
+                const pDr = Number(r.periodDr || 0);
+                const pCr = Number(r.periodCr || 0);
+                const clSigned = Number(r.closingSigned ?? (opSigned + pDr - pCr));
+                return `<Row><Cell><Data ss:Type="String">${esc(safe(r.name))}</Data></Cell><Cell><Data ss:Type="String">${esc(safe(r.groupName || ""))}</Data></Cell><Cell><Data ss:Type="String">${esc(safe(r.primaryGroup || r.accountGroup || ""))}</Data></Cell><Cell><Data ss:Type="Number">${Number(r.openingDr || 0).toFixed(2)}</Data></Cell><Cell><Data ss:Type="Number">${Number(r.openingCr || 0).toFixed(2)}</Data></Cell><Cell><Data ss:Type="Number">${pDr.toFixed(2)}</Data></Cell><Cell><Data ss:Type="Number">${pCr.toFixed(2)}</Data></Cell><Cell><Data ss:Type="Number">${Math.abs(clSigned).toFixed(2)}</Data></Cell><Cell><Data ss:Type="String">${Math.abs(clSigned) < 0.005 ? "" : clSigned >= 0 ? "Dr" : "Cr"}</Data></Cell></Row>`;
+              })
+              .join("");
+            const xml = `<?xml version="1.0" encoding="UTF-8"?><?mso-application progid="Excel.Sheet"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Styles><Style ss:ID="hdr"><Font ss:Bold="1" ss:Color="#FFFFFF"/><Interior ss:Color="#1E3A5F" ss:Pattern="Solid"/></Style></Styles><Worksheet ss:Name="All Ledgers"><Table><Row><Cell ss:StyleID="hdr"><Data ss:Type="String">Ledger Name</Data></Cell><Cell ss:StyleID="hdr"><Data ss:Type="String">Group</Data></Cell><Cell ss:StyleID="hdr"><Data ss:Type="String">Primary Group</Data></Cell><Cell ss:StyleID="hdr"><Data ss:Type="String">Opening Dr</Data></Cell><Cell ss:StyleID="hdr"><Data ss:Type="String">Opening Cr</Data></Cell><Cell ss:StyleID="hdr"><Data ss:Type="String">Debit</Data></Cell><Cell ss:StyleID="hdr"><Data ss:Type="String">Credit</Data></Cell><Cell ss:StyleID="hdr"><Data ss:Type="String">Closing Balance</Data></Cell><Cell ss:StyleID="hdr"><Data ss:Type="String">Dr/Cr</Data></Cell></Row>${rowsXml}</Table></Worksheet></Workbook>`;
+            const blob = new Blob([xml], { type: "application/vnd.ms-excel;charset=utf-8;" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `all_ledgers_${allLedgers.length}.xls`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          };
+
           return (
-            <div className="overflow-x-auto rounded-xl border border-slate-200">
-              <table className="w-full text-xs">
-                <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
-                  <tr>
-                    <th className="py-2 px-3 text-left">Ledger Name (Click → Month → Voucher)</th>
-                    <th className="py-2 px-2 text-left">Group</th>
-                    <th className="py-2 px-2 text-left">Primary Group</th>
-                    {tbShowOpening && <th className="py-2 px-2.5 text-right">Opening Balance</th>}
-                    {tbShowTxns && <th className="py-2 px-2.5 text-right">Debit Amount (₹)</th>}
-                    {tbShowTxns && <th className="py-2 px-2.5 text-right">Credit Amount (₹)</th>}
-                    {tbShowClosing && <th className="py-2 px-3 text-right">Closing Balance (Dr/Cr)</th>}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {allLedgers.length === 0 ? (
-                    <tr><td colSpan={7} className="py-6 text-center text-slate-400">No active ledger balances in selected period.</td></tr>
-                  ) : allLedgers.map((r, idx) => {
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="relative inline-flex items-center">
+                    <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={tbLedgerSearch}
+                      onChange={(e) => { setTbLedgerSearch(e.target.value); setTbLedgerPage(1); }}
+                      placeholder="Filter ledger, group..."
+                      className="rounded-md border border-slate-300 bg-white pl-7 pr-2 py-1 text-[11px] w-48 focus:outline-none focus:border-[#4c3cce]"
+                    />
+                  </label>
+                  <span className="text-slate-600 font-semibold">
+                    Showing <strong className="font-mono">{allLedgers.length === 0 ? 0 : pageStart + 1}–{Math.min(pageStart + effSize, allLedgers.length)}</strong> of <strong className="font-mono">{allLedgers.length}</strong> ledgers
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    value={tbLedgerPageSize}
+                    onChange={(e) => { setTbLedgerPageSize(Number(e.target.value)); setTbLedgerPage(1); }}
+                    className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold"
+                    aria-label="Ledgers per page"
+                  >
+                    <option value={50}>50 / page</option>
+                    <option value={100}>100 / page</option>
+                    <option value={250}>250 / page</option>
+                    <option value={0}>All ({allLedgers.length})</option>
+                  </select>
+                  {totalPages > 1 && (
+                    <div className="inline-flex items-center gap-1">
+                      <button type="button" disabled={safePage <= 1} onClick={() => setTbLedgerPage(1)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 disabled:opacity-40 font-semibold">«</button>
+                      <button type="button" disabled={safePage <= 1} onClick={() => setTbLedgerPage((p) => Math.max(1, p - 1))} className="rounded border border-slate-300 bg-white px-2 py-0.5 disabled:opacity-40 font-semibold">Prev</button>
+                      <span className="font-mono font-bold px-1">{safePage}/{totalPages}</span>
+                      <button type="button" disabled={safePage >= totalPages} onClick={() => setTbLedgerPage((p) => Math.min(totalPages, p + 1))} className="rounded border border-slate-300 bg-white px-2 py-0.5 disabled:opacity-40 font-semibold">Next</button>
+                      <button type="button" disabled={safePage >= totalPages} onClick={() => setTbLedgerPage(totalPages)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 disabled:opacity-40 font-semibold">»</button>
+                    </div>
+                  )}
+                  <button type="button" onClick={exportAllLedgersXls} className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-2 py-1 font-semibold text-emerald-900">
+                    <Download className="h-3 w-3" /> Excel
+                  </button>
+                  <button type="button" onClick={exportAllLedgersCsv} className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 px-2 py-1 font-semibold text-slate-700">
+                    <Download className="h-3 w-3" /> CSV
+                  </button>
+                </div>
+              </div>
+              <div className="overflow-x-auto rounded-xl border border-slate-200">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
+                    <tr>
+                      <th className="py-2 px-3 text-left">Ledger Name (Click → Start-to-End Ledger)</th>
+                      <th className="py-2 px-2 text-left">Group</th>
+                      <th className="py-2 px-2 text-left">Primary Group</th>
+                      {tbShowOpening && <th className="py-2 px-2.5 text-right">Opening Balance</th>}
+                      {tbShowTxns && <th className="py-2 px-2.5 text-right">Debit Amount (₹)</th>}
+                      {tbShowTxns && <th className="py-2 px-2.5 text-right">Credit Amount (₹)</th>}
+                      {tbShowClosing && <th className="py-2 px-3 text-right">Closing Balance (Dr/Cr)</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {pageLedgers.length === 0 ? (
+                      <tr><td colSpan={7} className="py-6 text-center text-slate-400">No active ledger balances matching filter.</td></tr>
+                    ) : pageLedgers.map((r, idx) => {
                     const opSigned = Number(r.openingSigned ?? (Number(r.openingDr || 0) - Number(r.openingCr || 0)));
                     const pDr = Number(r.periodDr || 0);
                     const pCr = Number(r.periodCr || 0);
@@ -613,6 +741,7 @@ export function AccountingReportsRenderer({
                   </tr>
                 </tfoot>
               </table>
+            </div>
             </div>
           );
         })() : (
