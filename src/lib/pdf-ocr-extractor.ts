@@ -180,6 +180,117 @@ export async function extractImageTextWithTesseract(buf: Buffer, fileName: strin
   }
 }
 
+export interface DonutFallbackResult {
+  invoiceNo: string;
+  invoiceDate: string;
+  supplierGstin: string;
+  supplierGstinValid: boolean;
+  grandTotal: number;
+  elapsedLoadS: number;
+  elapsedInferS: number;
+  peakRssMb: number;
+  rawAnswers: Record<string, string>;
+}
+
+/**
+ * Safe CPU-only Donut DocVQA fallback (`naver-clova-ix/donut-base-finetuned-docvqa`).
+ * Invoked ONLY when primary pdftotext / OpenCV+Tesseract / regex misses critical fields
+ * on hard scanned/handwritten bills. Respects >= 6 GiB MemAvailable guard & 4-thread cap.
+ */
+export async function extractWithDonutDocVqaFallback(
+  buf: Buffer,
+  fileName: string,
+  checkGstinChecksum?: (gstin: string) => boolean
+): Promise<DonutFallbackResult | null> {
+  if (process.env.ENABLE_DONUT_FALLBACK === "false") return null;
+  const venvPy = process.env.ML_PYTHON_BIN || "/opt/myaccount-ml-venv/bin/python";
+  const donutScript = path.join(/*turbopackIgnore: true*/ process.cwd(), "scripts", "donut_docvqa_extract.py");
+  try {
+    await fs.access(venvPy);
+    await fs.access(donutScript);
+  } catch {
+    return null;
+  }
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "erp-donut-"));
+  const safeName = fileName.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "") || "doc.pdf";
+  const docPath = path.join(/*turbopackIgnore: true*/ tmpDir, safeName);
+  try {
+    await fs.writeFile(docPath, buf);
+    const threads = String(Math.max(1, Math.min(6, Number(process.env.DONUT_THREADS || 4) || 4)));
+    const { stdout } = await execFileAsync(
+      venvPy,
+      [
+        donutScript,
+        "--image", docPath,
+        "--mode", "docvqa",
+        "--threads", threads,
+        "--quantize",
+        "--question", "What is the invoice number?",
+        "--question", "What is the invoice date?",
+        "--question", "What is the supplier GSTIN?",
+        "--question", "What is the grand total?",
+      ],
+      { timeout: 65000, maxBuffer: 4 * 1024 * 1024 }
+    );
+    const jsonLine = (stdout || "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith("{"))
+      .pop();
+    if (!jsonLine) return null;
+    const parsed = JSON.parse(jsonLine) as {
+      ok?: boolean;
+      elapsed_load_s?: number;
+      elapsed_infer_s?: number;
+      peak_rss_mb?: number;
+      result?: { answers?: Record<string, { answer?: string } | string> };
+    };
+    if (!parsed.ok || !parsed.result?.answers) return null;
+
+    const getAns = (q: string): string => {
+      const entry = parsed.result?.answers?.[q];
+      if (typeof entry === "string") return entry.trim();
+      return String(entry?.answer ?? "").trim();
+    };
+    const rawAnswers: Record<string, string> = {
+      invoiceNo: getAns("What is the invoice number?"),
+      invoiceDate: getAns("What is the invoice date?"),
+      supplierGstin: getAns("What is the supplier GSTIN?"),
+      grandTotal: getAns("What is the grand total?"),
+    };
+    const cleanInvNo = rawAnswers.invoiceNo
+      .toUpperCase()
+      .replace(/[^A-Z0-9/_-]/g, "")
+      .slice(0, 60);
+    const cleanGstin = rawAnswers.supplierGstin
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, "")
+      .slice(0, 15);
+    const gstinValid =
+      /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(cleanGstin) &&
+      (checkGstinChecksum ? checkGstinChecksum(cleanGstin) : true);
+    const numMatch = rawAnswers.grandTotal.replace(/[₹,\s]/g, "").replace(/^rs\.?/i, "").match(/\d+(?:\.\d{1,2})?/);
+    const grandTotal = numMatch ? Number(numMatch[0]) : 0;
+
+    return {
+      invoiceNo: cleanInvNo,
+      invoiceDate: rawAnswers.invoiceDate,
+      supplierGstin: gstinValid ? cleanGstin : "",
+      supplierGstinValid: gstinValid,
+      grandTotal: Number.isFinite(grandTotal) && grandTotal > 0 ? grandTotal : 0,
+      elapsedLoadS: Number(parsed.elapsed_load_s || 0),
+      elapsedInferS: Number(parsed.elapsed_infer_s || 0),
+      peakRssMb: Number(parsed.peak_rss_mb || 0),
+      rawAnswers,
+    };
+  } catch {
+    return null;
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 export async function parseContainerFilesToBundle(uploaded: File[]): Promise<{
   draft: ContainerBundleDraft;
   invoice: ParsedInvoicePdfData | null;

@@ -5,7 +5,9 @@ import { orchestrateComplianceIntelligence } from "@/lib/ml-orchestrator";
 import {
   extractImageTextWithTesseract,
   extractPdfPagesWithOcr,
+  extractWithDonutDocVqaFallback,
 } from "@/lib/pdf-ocr-extractor";
+import { verifyGstinChecksum } from "@/lib/gstin-utils";
 import { auditParsedBillDocument } from "@/lib/document-entry-auditor";
 import { detectServiceBillFromContent } from "@/lib/service-bill-detector";
 import { runUnifiedItemAnomalyScan, runUnifiedOrchestrateInsight } from "@/lib/unified-ml-client";
@@ -457,6 +459,39 @@ export async function POST(request: Request) {
         tenantEntities.length > 0
           ? resolveInvoiceCompanyAndType({ invoice: rawImgInv, entities: tenantEntities, selectedEntityId: entityId || null })
           : rawImgInv;
+      const needsDonutImg =
+        !vision.structured &&
+        resolvedImgInv.docCategory !== "LEDGER_STATEMENT" &&
+        resolvedImgInv.docCategory !== "TRACKING_SHEET" &&
+        (!resolvedImgInv.invoiceNo || !resolvedImgInv.invoiceDate || !resolvedImgInv.grandTotal || resolvedImgInv.grandTotal <= 0);
+      if (needsDonutImg) {
+        const donut = await extractWithDonutDocVqaFallback(buf, file.name, verifyGstinChecksum);
+        if (donut) {
+          const rescued: string[] = [];
+          if (!resolvedImgInv.invoiceNo && donut.invoiceNo) {
+            resolvedImgInv.invoiceNo = donut.invoiceNo;
+            rescued.push("invoiceNo");
+          }
+          if (!resolvedImgInv.invoiceDate && donut.invoiceDate) {
+            resolvedImgInv.invoiceDate = donut.invoiceDate;
+            rescued.push("invoiceDate");
+          }
+          if ((!resolvedImgInv.grandTotal || resolvedImgInv.grandTotal <= 0) && donut.grandTotal > 0) {
+            resolvedImgInv.grandTotal = donut.grandTotal;
+            rescued.push("grandTotal");
+          }
+          if (!resolvedImgInv.partyGstin && donut.supplierGstinValid && donut.supplierGstin) {
+            resolvedImgInv.partyGstin = donut.supplierGstin;
+            rescued.push("partyGstin(Mod36✓)");
+          }
+          if (rescued.length > 0) {
+            notes.push(
+              `${file.name}: Donut DocVQA fallback rescued [${rescued.join(", ")}] in ${(donut.elapsedLoadS + donut.elapsedInferS).toFixed(1)}s (RSS ${Math.round(donut.peakRssMb)} MB) — verify before Confirm.`
+            );
+            if (fi === 0) primaryParserMode = "LOCAL_TESSERACT_OCR";
+          }
+        }
+      }
       rawTextByInvoiceId.set(imgId, imgText.slice(0, 80000));
       rawDocsForArchive.push({
         fileName: file.name,
@@ -504,7 +539,8 @@ export async function POST(request: Request) {
         })),
         rawText: pdfRes.pages.map((p) => `--- PAGE ${p.pageNo} ---\n${p.text || ""}`).join("\n\n").slice(0, 180000),
       });
-      segments.forEach((seg, si) => {
+      for (let si = 0; si < segments.length; si++) {
+        const seg = segments[si];
         const segId = `pdf_${fi + 1}_${si + 1}_${Date.now()}`;
         const rawSegInv = parseInvoiceTextSegment({
           id: segId,
@@ -521,9 +557,42 @@ export async function POST(request: Request) {
           tenantEntities.length > 0
             ? resolveInvoiceCompanyAndType({ invoice: rawSegInv, entities: tenantEntities, selectedEntityId: entityId || null })
             : rawSegInv;
+        const needsDonutPdf =
+          segments.length === 1 &&
+          resolvedSegInv.docCategory !== "LEDGER_STATEMENT" &&
+          resolvedSegInv.docCategory !== "TRACKING_SHEET" &&
+          resolvedSegInv.docCategory !== "EWAY_BILL_ONLY" &&
+          (!resolvedSegInv.invoiceNo || !resolvedSegInv.invoiceDate || !resolvedSegInv.grandTotal || resolvedSegInv.grandTotal <= 0);
+        if (needsDonutPdf) {
+          const donut = await extractWithDonutDocVqaFallback(buf, file.name, verifyGstinChecksum);
+          if (donut) {
+            const rescued: string[] = [];
+            if (!resolvedSegInv.invoiceNo && donut.invoiceNo) {
+              resolvedSegInv.invoiceNo = donut.invoiceNo;
+              rescued.push("invoiceNo");
+            }
+            if (!resolvedSegInv.invoiceDate && donut.invoiceDate) {
+              resolvedSegInv.invoiceDate = donut.invoiceDate;
+              rescued.push("invoiceDate");
+            }
+            if ((!resolvedSegInv.grandTotal || resolvedSegInv.grandTotal <= 0) && donut.grandTotal > 0) {
+              resolvedSegInv.grandTotal = donut.grandTotal;
+              rescued.push("grandTotal");
+            }
+            if (!resolvedSegInv.partyGstin && donut.supplierGstinValid && donut.supplierGstin) {
+              resolvedSegInv.partyGstin = donut.supplierGstin;
+              rescued.push("partyGstin(Mod36✓)");
+            }
+            if (rescued.length > 0) {
+              notes.push(
+                `${file.name}: Donut DocVQA fallback rescued [${rescued.join(", ")}] in ${(donut.elapsedLoadS + donut.elapsedInferS).toFixed(1)}s (RSS ${Math.round(donut.peakRssMb)} MB) — verify before Confirm.`
+              );
+            }
+          }
+        }
         rawTextByInvoiceId.set(segId, String(seg.text || "").slice(0, 120000));
         batchInvoices.push(resolvedSegInv);
-      });
+      }
       continue;
     }
 

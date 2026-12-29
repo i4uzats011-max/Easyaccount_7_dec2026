@@ -111,7 +111,10 @@ def main() -> int:
         return 4
 
     torch.set_num_threads(max(1, min(args.threads, os.cpu_count() or 4)))
-    model_id = MODEL_MAP[args.mode]
+    ft_dir = Path("/var/www/myaccount-erp-v2/storage/ml_weights") / (
+        "donut_docvqa_finetuned" if args.mode == "docvqa" else "donut_cord_finetuned"
+    )
+    model_id = str(ft_dir) if (ft_dir / "config.json").exists() else MODEL_MAP[args.mode]
 
     t0 = time.perf_counter()
     processor = DonutProcessor.from_pretrained(model_id)
