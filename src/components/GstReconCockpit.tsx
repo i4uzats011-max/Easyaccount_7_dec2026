@@ -276,27 +276,27 @@ export function GstReconCockpit({
   const [syncingVchStatuses, setSyncingVchStatuses] = useState(false);
 
   const plannedPeriods = useMemo(
-    () => expandMmYyyyRange(exchangeFromPeriod, exchangeToPeriod, 36),
+    () => expandMmYyyyRange(exchangeFromPeriod, exchangeToPeriod, 48),
     [exchangeFromPeriod, exchangeToPeriod]
   );
 
   async function runMultiPeriodApiImport() {
     if (bulkSyncing) return;
     if (plannedPeriods.length === 0) {
-      onError("Enter valid From and To periods in MMYYYY format (e.g. 042026 to 032027).");
+      onError("Enter valid From and To dates (e.g. 01-04-2026 to 31-12-2026).");
       return;
     }
     const actionList: Array<{ act: string; label: string; cacheType?: GstReturnKind; extra?: Record<string, unknown> }> =
       exchangeCycle === "ALL"
         ? [
-            { act: "gstr1_fetch", label: "GSTR-1", cacheType: "GSTR1", extra: { table: "b2b" } },
+            { act: "gstr1_fetch_all", label: "GSTR-1", cacheType: "GSTR1" },
             { act: "gstr2a_fetch_all", label: "GSTR-2A", cacheType: "GSTR2A" },
             { act: "gstr2b_fetch", label: "GSTR-2B", cacheType: "GSTR2B" },
             { act: "gstr3b_fetch", label: "GSTR-3B", cacheType: "GSTR3B" },
           ]
         : exchangeCycle === "ALL_PLUS_LEDGERS"
           ? [
-              { act: "gstr1_fetch", label: "GSTR-1", cacheType: "GSTR1", extra: { table: "b2b" } },
+              { act: "gstr1_fetch_all", label: "GSTR-1", cacheType: "GSTR1" },
               { act: "gstr2a_fetch_all", label: "GSTR-2A", cacheType: "GSTR2A" },
               { act: "gstr2b_fetch", label: "GSTR-2B", cacheType: "GSTR2B" },
               { act: "gstr3b_fetch", label: "GSTR-3B", cacheType: "GSTR3B" },
@@ -308,13 +308,14 @@ export function GstReconCockpit({
               ? [{ act: "gstr2b_fetch", label: "GSTR-2B", cacheType: "GSTR2B" }]
               : exchangeCycle === "GSTR3B"
                 ? [{ act: "gstr3b_fetch", label: "GSTR-3B", cacheType: "GSTR3B" }]
-                : [{ act: "gstr1_fetch", label: "GSTR-1", cacheType: "GSTR1", extra: { table: "b2b" } }];
+                : [{ act: "gstr1_fetch_all", label: "GSTR-1", cacheType: "GSTR1" }];
 
     stopSyncRef.current = false;
     setBulkSyncing(true);
     setBulkResults([]);
     onError(null);
     let okCount = 0;
+    let skipCount = 0;
     let cachedCount = 0;
     const totalSteps = plannedPeriods.length * actionList.length;
     let step = 0;
@@ -337,13 +338,33 @@ export function GstReconCockpit({
           }
           step += 1;
           setBulkProgressPct(Math.round((step / totalSteps) * 90));
-          setBulkProgressText(`${returnType === "GSTR9_9C" ? "GST" : item.label} — ${p} (${step}/${totalSteps})`);
-          setBulkSubLabel(item.act === "gstr2a_fetch_all" ? "B2B • B2BA • CDN • ISD • IMPG • IMPGSEZ" : item.act === "gstr1_fetch" ? "B2B Outward" : testMode ? "Sandbox Test Mode" : "Live GSTN Portal");
-          const res = (await onCallGsp(item.act, { retPeriod: p, fy: fyStr, ...(item.extra || {}) })) as Record<string, unknown> | null | undefined;
-          if (!res) {
-            setBulkResults((prev) => [...prev, { period: p, action: item.label, ok: false, note: "Failed / OTP or API key needed" }]);
-            haltedReason = `Stopped at ${p} (${item.label}) — connect GST OTP or verify API credentials first.`;
-            break;
+          setBulkProgressText(`${item.label} — ${mmYyyyToLabel(p) || p} (${step}/${totalSteps})`);
+          setBulkSubLabel(
+            item.act === "gstr2a_fetch_all"
+              ? "B2B • B2BA • CDN • ISD • IMPG • IMPGSEZ"
+              : item.act === "gstr1_fetch_all"
+                ? "B2B • CDNR (9B) • B2CS • EXP (6A)"
+                : testMode
+                  ? "Sandbox Test Mode"
+                  : "Live GSTN Portal"
+          );
+          const res = (await onCallGsp(item.act, { retPeriod: p, fy: fyStr, _wantErrorDetail: true, ...(item.extra || {}) })) as Record<string, unknown> | null | undefined;
+          const errMsg = res && typeof res.__gspError === "string" ? res.__gspError : "";
+          const errStatus = res && typeof res.__gspStatus === "number" ? res.__gspStatus : 0;
+          if (!res || errMsg) {
+            const detail = errMsg || "No response";
+            const isFatalAuth =
+              errStatus === 401 ||
+              errStatus === 403 ||
+              /otp|not connected|session expired|invalid api key|token expired|unauthoriz/i.test(detail);
+            skipCount += 1;
+            setBulkResults((prev) => [...prev, { period: p, action: item.label, ok: false, note: detail.slice(0, 80) }]);
+            if (isFatalAuth) {
+              haltedReason = `Auth/OTP needed at ${p} (${item.label}): ${detail}`;
+              break;
+            }
+            // Non-auth period error (e.g. old period >3y / not filed / no data) — skip cleanly and continue next month!
+            continue;
           }
           okCount += 1;
           let note = testMode ? "Sandbox OK" : "Fetched OK";
@@ -381,9 +402,9 @@ export function GstReconCockpit({
       await onRefreshWorkspace();
       setBulkProgressPct(100);
       if (haltedReason) {
-        onStatus(`${haltedReason} Completed ${okCount}/${totalSteps} call(s), cached ${cachedCount} portal row(s).`);
+        onStatus(`${haltedReason} Completed ${okCount}/${totalSteps} call(s), skipped ${skipCount}, cached ${cachedCount} portal row(s).`);
       } else {
-        onStatus(`Multi-period API sync done: ${okCount}/${totalSteps} call(s) across ${plannedPeriods.length} month(s), cached ${cachedCount} portal row(s) ✓`);
+        onStatus(`Multi-period API sync done: ${okCount}/${totalSteps} OK${skipCount > 0 ? `, ${skipCount} skipped/no data` : ""}, cached ${cachedCount} portal row(s) ✓`);
       }
     } finally {
       setBulkSyncing(false);

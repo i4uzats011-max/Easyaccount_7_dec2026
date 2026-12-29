@@ -769,6 +769,36 @@ export async function POST(request: Request) {
       );
     }
 
+    case "gstr1_fetch_all": {
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
+      const tables = ["b2b", "cdnr", "b2cs", "exp"];
+      const results = await Promise.all(
+        tables.map((t) =>
+          callGstinApi(
+            "/v1/gstr1/fetch",
+            "POST",
+            { gstin: effectiveGstin, ret_period: retPeriod, table: t, test_mode: testMode },
+            effectiveApiKey
+          )
+        )
+      );
+      const anyOk = results.some((r) => r.ok);
+      if (!anyOk && !testMode) {
+        const firstErr = results.find((r) => !r.ok);
+        return NextResponse.json(
+          { action: body.action, retPeriod, gstin: effectiveGstin, testMode, gspResponse: firstErr?.data ?? {}, status: firstErr?.status ?? 502 },
+          { status: firstErr?.status && firstErr.status >= 400 ? firstErr.status : 502 }
+        );
+      }
+      const merged: Record<string, unknown> = { gstin: effectiveGstin, fp: retPeriod };
+      tables.forEach((t, i) => {
+        const d = (results[i].data as Record<string, unknown>) ?? {};
+        const inner = (d.data as Record<string, unknown>) ?? d;
+        merged[t] = inner[t] ?? [];
+      });
+      return NextResponse.json({ action: body.action, retPeriod, gstin: effectiveGstin, testMode, gspResponse: merged, status: 200 });
+    }
+
     case "gstin_returns_history":
     case "gstr1_fetch": {
       const fy = String(body.fy ?? currentIndianFy());

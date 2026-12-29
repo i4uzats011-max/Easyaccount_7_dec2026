@@ -921,8 +921,10 @@ export function GstWorkspacePanel({
       return null;
     }
     const persistVoucherId = typeof extra?.voucherId === "string" ? extra.voucherId : "";
+    const wantErrorDetail = extra?._wantErrorDetail === true;
     const reqExtra = { ...extra };
     delete reqExtra.voucherId;
+    delete reqExtra._wantErrorDetail;
     setBusy(true);
     onError(null);
     try {
@@ -956,8 +958,12 @@ export function GstWorkspacePanel({
         if (json.needsCredentials || (isEwayOrIrnAction && /cred|auth|password|username|api\s*key|unauthoriz|login|401|403/i.test(msg))) {
           setNicUsername(currentEntity.eway_username ?? "");
           setShowNicModal(true);
-        } else if (/otp|connect|session|unauth|not connected/i.test(msg)) {
+        } else if (res.status === 401 || /otp|not connected|session expired/i.test(msg)) {
           setShowOtpModal(true);
+        }
+        if (wantErrorDetail) {
+          onError(msg);
+          return { __gspError: msg, __gspStatus: res.status };
         }
         throw new Error(msg);
       }
