@@ -228,6 +228,8 @@ export function VoucherAlterationModal({
   const [portCode, setPortCode] = useState("");
   const [currencyCode, setCurrencyCode] = useState("INR");
   const [exchangeRate, setExchangeRate] = useState(1);
+  const [headerForexAmount, setHeaderForexAmount] = useState(0);
+  const [fxLoading, setFxLoading] = useState(false);
   const [assessableValue, setAssessableValue] = useState(0);
 
   // Editable Lines
@@ -303,6 +305,7 @@ export function VoucherAlterationModal({
           setPortCode(v.port_code || "");
           setCurrencyCode(hdrCurr);
           setExchangeRate(hdrFx);
+          setHeaderForexAmount(Math.abs(Number(v.forex_amount || 0)));
           setAssessableValue(Math.abs(Number(v.assessable_value || 0)));
 
           setInvLines(
@@ -390,8 +393,43 @@ export function VoucherAlterationModal({
   const totalForexSum = useMemo(() => {
     const lineSum = invLines.reduce((s, l) => s + Math.abs(l.forex_amount || 0), 0);
     if (lineSum > 0) return Number(lineSum.toFixed(4));
+    if (headerForexAmount > 0) return Number(headerForexAmount.toFixed(4));
     return Math.abs(Number(data?.voucher?.forex_amount || 0));
-  }, [invLines, data?.voucher?.forex_amount]);
+  }, [invLines, headerForexAmount, data?.voucher?.forex_amount]);
+
+  async function fetchAlterAs11Rate(targetCurr: string) {
+    if (!targetCurr || targetCurr === "INR") {
+      setExchangeRate(1);
+      setHeaderForexAmount(0);
+      return;
+    }
+    setFxLoading(true);
+    try {
+      const qs = new URLSearchParams({
+        from: targetCurr,
+        to: "INR",
+        date: postingDate || new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10),
+        tenantId,
+      });
+      const res = await fetch(`/api/forex/as11-rate?${qs.toString()}`);
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && Number(json.rate) > 0) {
+        const nextR = Number(Number(json.rate).toFixed(4));
+        applyExchangeRateToAllLines(nextR);
+        if (invLines.length === 0) {
+          const baseInr = Math.abs(Number(data?.voucher?.total_amount || 0));
+          if (headerForexAmount <= 0 && baseInr > 0) {
+            setHeaderForexAmount(Number((baseInr / nextR).toFixed(2)));
+          }
+        }
+        setInfoMsg(`AS-11 spot rate fetched: 1 ${targetCurr} = ₹${nextR.toFixed(4)}`);
+      }
+    } catch {
+      // keep manual rate
+    } finally {
+      setFxLoading(false);
+    }
+  }
 
   const totalInvInrSum = useMemo(
     () => Number(invLines.reduce((s, l) => s + Math.abs(l.taxable_amount || 0), 0).toFixed(2)),
@@ -546,6 +584,12 @@ export function VoucherAlterationModal({
           hsnCode: jl.hsn_code || "",
           gstRate: Number(jl.gst_rate || 0),
           isRcm: Boolean(jl.is_rcm),
+          currencyCode,
+          exchangeRate,
+          forexAmount:
+            currencyCode !== "INR" && exchangeRate > 0
+              ? Number((Math.max(Number(jl.debit || 0), Number(jl.credit || 0)) / exchangeRate).toFixed(4))
+              : 0,
           description: jl.description || "",
         }));
         // Recompute GST header totals from edited journal lines so register/GST reports never drift
@@ -903,19 +947,50 @@ export function VoucherAlterationModal({
                       <option value="USD">USD ($)</option>
                       <option value="EUR">EUR (€)</option>
                       <option value="GBP">GBP (£)</option>
+                      <option value="AED">AED</option>
                       <option value="CNY">CNY (¥)</option>
+                      <option value="SGD">SGD</option>
+                      <option value="JPY">JPY (¥)</option>
                     </select>
                   </label>
                   <label className="space-y-0.5">
                     <span className="text-[10px] font-semibold text-slate-600">Exch. Rate (₹/{currencyCode})</span>
-                    <input
-                      type="number"
-                      step="0.0001"
-                      value={exchangeRate}
-                      onChange={(e) => setExchangeRate(Number(e.target.value) || 1)}
-                      className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono font-bold text-amber-950"
-                    />
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        step="0.0001"
+                        value={exchangeRate}
+                        onChange={(e) => setExchangeRate(Number(e.target.value) || 1)}
+                        className="w-full min-w-0 rounded border border-slate-300 bg-white px-2 py-1 font-mono font-bold text-amber-950"
+                      />
+                      {currencyCode !== "INR" && (
+                        <button
+                          type="button"
+                          disabled={fxLoading}
+                          onClick={() => void fetchAlterAs11Rate(currencyCode)}
+                          className="shrink-0 rounded border border-amber-400 bg-amber-100 hover:bg-amber-200 px-1.5 py-1 text-[9.5px] font-bold text-amber-950 disabled:opacity-50"
+                          title="Fetch AS-11 spot rate"
+                        >
+                          {fxLoading ? "..." : "AS-11"}
+                        </button>
+                      )}
+                    </div>
                   </label>
+                  {currencyCode !== "INR" && invLines.length === 0 && (
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] font-semibold text-amber-900">Forex Amt ({currencyCode})</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={headerForexAmount}
+                        onChange={(e) => {
+                          setHeaderForexAmount(Number(e.target.value) || 0);
+                          setJlDirty(true);
+                        }}
+                        className="w-full rounded border border-amber-400 bg-white px-2 py-1 font-mono font-bold text-amber-950"
+                      />
+                    </label>
+                  )}
                   <label className="space-y-0.5">
                     <span className="text-[10px] font-semibold text-slate-600">Bill of Entry No</span>
                     <input
