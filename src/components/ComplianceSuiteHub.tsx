@@ -20,6 +20,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { Entity, Voucher } from "@/db/schema";
+import { parseEntityFeatures } from "@/lib/features";
 import {
   CLIENT_LETTER_TEMPLATES,
   COMPLIANCE_SERVICE_CATALOG,
@@ -28,6 +29,7 @@ import {
   buildCmaForm1To5WorkbookXml,
   buildXbrlTaxonomyPayload,
   computeCmaProjection,
+  computeCompanyProfileApplicability,
   renderClientLetter,
   type ClientTaskRecord,
   type CmaInput,
@@ -150,6 +152,17 @@ export function ComplianceSuiteHub({
   const [xbrlFy, setXbrlFy] = useState("2026-03-31");
 
   const cmaRows = useMemo(() => computeCmaProjection(cmaInput), [cmaInput]);
+  const entityFeatures = useMemo(() => parseEntityFeatures(entity?.feature_flags), [entity?.feature_flags]);
+  const applicability = useMemo(
+    () =>
+      computeCompanyProfileApplicability({
+        constitution: entityFeatures.legalConstitution || "PROPRIETORSHIP",
+        isGstRegistered: Boolean(entity?.is_gst_registered),
+        tdsEnabled: Boolean(entityFeatures.tds),
+        importExportEnabled: Boolean(entityFeatures.importExport),
+      }),
+    [entityFeatures.legalConstitution, entityFeatures.tds, entityFeatures.importExport, entity?.is_gst_registered]
+  );
   const xbrlPreview = useMemo(
     () =>
       buildXbrlTaxonomyPayload({
@@ -296,12 +309,19 @@ export function ComplianceSuiteHub({
       const res = await fetch("/api/compliance/suite", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "seed_statutory_calendar", tenantId, fyStartYear: 2026 }),
+        body: JSON.stringify({
+          action: "seed_statutory_calendar",
+          tenantId,
+          fyStartYear: 2026,
+          constitution: applicability.constitution,
+          isGstRegistered: applicability.isGstRegistered,
+          tdsEnabled: applicability.tdsEnabled,
+        }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Calendar seed failed");
       setTasks(Array.isArray(json.store?.tasks) ? json.store.tasks : []);
-      onStatus("FY 2026-27 Statutory Compliance Calendar loaded (14 key due dates).");
+      onStatus(`FY 2026-27 Statutory Calendar loaded for ${applicability.constitution} (${applicability.applicableItrForm}).`);
     } catch (err) {
       onError(err instanceof Error ? err.message : "Calendar seed failed");
     } finally {
@@ -466,7 +486,9 @@ export function ComplianceSuiteHub({
               CA Compliance Suite &amp; Service Profile Hub
             </h3>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              Entity: <strong className="text-slate-700">{entity?.name || "Workspace"}</strong> • Choose <strong>Full ERP</strong> or standalone <strong>Compliance Suite Only</strong> (pick exact modules: GST, ITR, TDS, Audit, ROC, CMA, SFT, XBRL) with authenticated cross-module transfers.
+              Entity: <strong className="text-slate-700">{entity?.name || "Workspace"}</strong> •{" "}
+              <span className="font-semibold text-[#4c3cce]">{applicability.summaryNote}</span>
+              {applicability.editLogMandatory ? " • 🔒 Rule 11(g) Edit Log Mandatory" : ""}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -561,14 +583,21 @@ export function ComplianceSuiteHub({
       {subTab === "home" && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {enabledCatalog.map((svc) => (
-              <div key={svc.key} className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-col justify-between gap-3">
+            {enabledCatalog.map((svc) => {
+              const isApp = applicability.applicableServices[svc.key];
+              return (
+              <div key={svc.key} className={`bg-white border rounded-xl p-4 shadow-sm flex flex-col justify-between gap-3 ${isApp ? "border-slate-200" : "border-slate-200/70 bg-slate-50/70 opacity-75"}`}>
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-slate-900 text-xs">{svc.label}</span>
-                    <span className="rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[9px] font-bold text-[#4c3cce]">
-                      {svc.badge}
-                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span className={`rounded px-1.5 py-0.5 text-[9px] font-bold border ${isApp ? "bg-emerald-50 border-emerald-200 text-emerald-700" : "bg-slate-100 border-slate-200 text-slate-500"}`}>
+                        {isApp ? "APPLICABLE" : "N/A"}
+                      </span>
+                      <span className="rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[9px] font-bold text-[#4c3cce]">
+                        {svc.badge}
+                      </span>
+                    </div>
                   </div>
                   <p className="text-[11px] text-slate-500 mt-1">{svc.description}</p>
                 </div>
@@ -586,7 +615,8 @@ export function ComplianceSuiteHub({
                   Open {svc.shortLabel} →
                 </button>
               </div>
-            ))}
+              );
+            })}
           </div>
 
           {/* Authenticated Inter-Module Data Transfer Bridge */}
@@ -977,7 +1007,7 @@ export function ComplianceSuiteHub({
                 onClick={() => void handleSeedCalendar()}
                 className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-bold text-[#4c3cce] hover:bg-indigo-100 disabled:opacity-50"
               >
-                <Plus className="h-3.5 w-3.5" /> Load FY 2026-27 Calendar (14)
+                <Plus className="h-3.5 w-3.5" /> Load {applicability.constitution} Calendar
               </button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2">

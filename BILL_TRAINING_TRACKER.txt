@@ -115,6 +115,14 @@ TASK 3 — INCOME TAX COMPLIANCES, TDS, 3CB/3CD & ITR FILING
                   Operating P&L, BS, MPBF Method I vs II, Fund Flow, Ratios + +/-10% Sensitivity).
                   + Step 0 onboarding service pre-selector (ITR Only / GST Only / GST+ITR+TDS /
                   CA Suite / Full ERP + chips) saved directly in POST /api/accounting/bootstrap.
+                  + Company-profile applicability matrix (Proprietorship/Partnership/LLP/Pvt Ltd/
+                  GST/Non-GST/TDS filters Compliance Suite cards & Statutory Calendar due dates).
+                  + 18 structured Indian Customs schemas in PostgreSQL JSONB (`customs_doc_schemas_jsonb`
+                  via /api/customs/schemas): BOE (Home/Warehousing/Ex-Bond/Courier), Shipping Bill
+                  (Free/DBK-RoDTEP/EPCG-AA), e-BRC/FIRC, COO, B/L, AWB, Packing List, IGM/EGM,
+                  TR-6 ECL Challan, CHA/CFS, Marine Ins., DGFT Scrip + read-only ETA-USI structural
+                  knowledge (KG/CBM volumetric formula 60-950 clamp/245 default & bilingual Chinese/
+                  English UQC normalizer) wired into /api/ml/parse-document.
                   (Official ITD e-filing utility upload schema check remains manual.)
 
 ====================================================================

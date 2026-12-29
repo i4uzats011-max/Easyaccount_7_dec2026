@@ -218,6 +218,9 @@ const actionSchema = z.discriminatedUnion("action", [
     action: z.literal("seed_statutory_calendar"),
     tenantId: z.string().uuid(),
     fyStartYear: z.number().int().min(2017).max(2040).default(2026),
+    constitution: z.string().max(40).optional(),
+    isGstRegistered: z.boolean().optional(),
+    tdsEnabled: z.boolean().optional(),
   }),
   z.object({
     action: z.literal("authenticated_transfer"),
@@ -347,7 +350,20 @@ export async function POST(request: Request) {
   }
 
   if (d.action === "seed_statutory_calendar") {
-    const seeded = buildStatutoryCalendarTasks(d.fyStartYear);
+    const c = (d.constitution || "").trim().toUpperCase();
+    const isCompany = c === "PRIVATE_LIMITED" || c === "PUBLIC_LIMITED" || c === "OPC";
+    const isLlp = c === "LLP";
+    const seeded = buildStatutoryCalendarTasks(
+      d.fyStartYear,
+      d.constitution !== undefined
+        ? {
+            isCompany,
+            isLlp,
+            isGstRegistered: Boolean(d.isGstRegistered),
+            tdsEnabled: Boolean(d.tdsEnabled),
+          }
+        : undefined
+    );
     const next = await mutateStoreLocked(d.tenantId, (cur) => {
       const existingKeys = new Set(cur.tasks.map((t) => `${t.title}|${t.dueDate}`));
       const toAdd: ClientTaskRecord[] = seeded

@@ -33,6 +33,11 @@ import {
 import { saveUnstructuredArchive } from "@/lib/unstructured-store";
 import type { ImportArchiveDocument } from "@/lib/import-archive";
 import { verifyGstinCacheFirst, type VerifiedGstinResult } from "@/lib/gstin-cache-verifier";
+import { parseBoeOcrText } from "@/lib/container-bundle-parser";
+import {
+  classifyCustomsDocByText,
+  computeCustomsVolumetricCost,
+} from "@/lib/customs-doc-schemas-seed";
 import { applyLearnedExtractionRules, loadDocumentLearnerState } from "@/lib/document-learning-ml";
 import { getGstStateName } from "@/lib/gstin-utils";
 
@@ -963,8 +968,34 @@ export async function POST(request: Request) {
 
     // Recompute compliance flags AFTER GSTIN, Party & Item resolution
     inv.gstComplianceFlags = buildComplianceFlags(inv);
-    if (inv.docCategory === "CUSTOMS_BOE") {
-      inv.gstComplianceFlags.unshift("Customs Bill of Entry (BOE) detected — use Container/BOE Import Wizard");
+    const customsMatch = classifyCustomsDocByText(primaryRawText, inv.sourceFileName || filesToProcess[0]?.name || "");
+    if (inv.docCategory === "CUSTOMS_BOE" || (customsMatch && customsMatch.docCode.startsWith("BOE_"))) {
+      const boe = parseBoeOcrText(primaryRawText);
+      const boeWt = boe.grossWeightKg || boe.itemHsnMatches.reduce((s, x) => s + (x.cQty || 0), 0);
+      const vol = computeCustomsVolumetricCost({
+        totalDutyInr: boe.totalDutyInr,
+        qtyKgs: boeWt,
+        grossWeightKg: boe.grossWeightKg,
+      });
+      if (!inv.invoiceNo && boe.boeNo) inv.invoiceNo = boe.boeNo;
+      if (!inv.invoiceDate && boe.boeDate) inv.invoiceDate = boe.boeDate;
+      if (!inv.igstAmount && boe.igstInr > 0) inv.igstAmount = boe.igstInr;
+      if (!inv.grandTotal && (boe.totalDutyInr > 0 || boe.totalAssessableValueInr > 0)) {
+        inv.grandTotal = boe.totalDutyInr || boe.totalAssessableValueInr;
+      }
+      inv.docCategory = "CUSTOMS_BOE";
+      inv.gstComplianceFlags.unshift(
+        `${customsMatch?.label || "Customs Bill of Entry"} • Port=${boe.portCode || "?"} BE=${boe.boeNo || "?"} AV=₹${boe.totalAssessableValueInr.toFixed(0)} BCD=₹${boe.bcdInr.toFixed(0)} SWS=₹${boe.swsInr.toFixed(0)} IGST=₹${boe.igstInr.toFixed(0)} Duty/KG=₹${vol.costPerKg}`
+      );
+    } else if (customsMatch && customsMatch.docCode.startsWith("SHIPPING_BILL_")) {
+      inv.gstComplianceFlags.unshift(
+        `${customsMatch.label} detected — verify Port Code + 7-digit SB No. + LEO/EGM for GSTR-1 Table 6A & IGST/DBK/RoDTEP tracking`
+      );
+    } else if (customsMatch && customsMatch.isTrackingOnly) {
+      inv.docCategory = "TRACKING_SHEET";
+      inv.gstComplianceFlags.unshift(`${customsMatch.label} — tracking/compliance proof only (do NOT post as duplicate voucher)`);
+    } else if (customsMatch) {
+      inv.gstComplianceFlags.unshift(`${customsMatch.label} detected — reconcile against linked BOE / Shipping Bill`);
     } else if (inv.docCategory === "LEDGER_STATEMENT") {
       inv.gstComplianceFlags.unshift("Party Ledger Statement detected — do NOT post as single invoice voucher");
     } else if (inv.docCategory === "EWAY_BILL_ONLY") {

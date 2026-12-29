@@ -501,6 +501,79 @@ export interface DataTransferReceipt {
   summary: string;
 }
 
+// ==================== COMPANY-PROFILE APPLICABILITY MATRIX ====================
+export interface CompanyApplicability {
+  constitution: string;
+  isCompany: boolean;
+  isLlp: boolean;
+  isGstRegistered: boolean;
+  tdsEnabled: boolean;
+  importExportEnabled: boolean;
+  editLogMandatory: boolean;
+  applicableServices: Record<ComplianceServiceKey, boolean>;
+  applicableItrForm: string;
+  applicableAuditForm: string;
+  summaryNote: string;
+}
+
+export function computeCompanyProfileApplicability(params: {
+  constitution?: string | null;
+  isGstRegistered?: boolean;
+  tdsEnabled?: boolean;
+  importExportEnabled?: boolean;
+}): CompanyApplicability {
+  const c = (params.constitution || "PROPRIETORSHIP").trim().toUpperCase();
+  const isCompany = c === "PRIVATE_LIMITED" || c === "PUBLIC_LIMITED" || c === "OPC";
+  const isLlp = c === "LLP";
+  const isFirm = c === "PARTNERSHIP";
+  const isGstRegistered = Boolean(params.isGstRegistered);
+  const tdsEnabled = Boolean(params.tdsEnabled);
+  const importExportEnabled = Boolean(params.importExportEnabled);
+  const editLogMandatory = isCompany || isLlp;
+
+  const applicableItrForm = isCompany
+    ? "ITR-6"
+    : isLlp || isFirm
+      ? "ITR-5"
+      : c === "TRUST"
+        ? "ITR-7"
+        : "ITR-3 / ITR-4";
+  const applicableAuditForm = isCompany ? "Form 3CA-3CD" : "Form 3CB-3CD (if u/s 44AB)";
+
+  const applicableServices: Record<ComplianceServiceKey, boolean> = {
+    erp: true,
+    gst: isGstRegistered,
+    itr: true,
+    tds: tdsEnabled,
+    audit: true,
+    roc: isCompany || isLlp,
+    cma: true,
+    sft: true,
+    xbrl: isCompany,
+  };
+
+  const naList = (Object.entries(applicableServices) as Array<[ComplianceServiceKey, boolean]>)
+    .filter(([, on]) => !on)
+    .map(([k]) => k.toUpperCase());
+
+  return {
+    constitution: c,
+    isCompany,
+    isLlp,
+    isGstRegistered,
+    tdsEnabled,
+    importExportEnabled,
+    editLogMandatory,
+    applicableServices,
+    applicableItrForm,
+    applicableAuditForm,
+    summaryNote:
+      naList.length > 0
+        ? `${c} • ${applicableItrForm} • N/A for profile: ${naList.join(", ")}`
+        : `${c} • ${applicableItrForm} • Full compliance applicable`,
+  };
+}
+
 // ==================== CLIENT TASKS & STATUTORY COMPLIANCE CALENDAR ====================
 export interface ClientTaskRecord {
   id: string;
@@ -514,25 +587,45 @@ export interface ClientTaskRecord {
   updatedAt: string;
 }
 
-export function buildStatutoryCalendarTasks(fyStartYear: number): Array<Omit<ClientTaskRecord, "id" | "updatedAt">> {
+export function buildStatutoryCalendarTasks(
+  fyStartYear: number,
+  applicability?: Pick<CompanyApplicability, "isCompany" | "isLlp" | "isGstRegistered" | "tdsEnabled">
+): Array<Omit<ClientTaskRecord, "id" | "updatedAt">> {
   const y0 = fyStartYear;
   const y1 = fyStartYear + 1;
-  return [
-    { title: "MSME-1 Half-Yearly Return (H2)", category: "ROC", dueDate: `${y0}-04-30`, assignee: "CS / CA Team", priority: "MEDIUM", status: "OPEN", remarks: "Overdue dues > 45 days to Micro/Small suppliers" },
+  const all: Array<Omit<ClientTaskRecord, "id" | "updatedAt"> & { scope?: "COMPANY" | "COMPANY_OR_LLP" | "GST" | "TDS" | "NON_COMPANY" }> = [
+    { title: "MSME-1 Half-Yearly Return (H2)", category: "ROC", dueDate: `${y0}-04-30`, assignee: "CS / CA Team", priority: "MEDIUM", status: "OPEN", remarks: "Overdue dues > 45 days to Micro/Small suppliers", scope: "COMPANY" },
     { title: "SFT Form 61A Filing (Sec 285BA)", category: "SFT", dueDate: `${y0}-05-31`, assignee: "Tax Team", priority: "HIGH", status: "OPEN", remarks: "High-value cash/property/equity transactions" },
-    { title: "Q4 TDS/TCS Returns (24Q / 26Q / 27Q / 27EQ)", category: "TDS", dueDate: `${y0}-05-31`, assignee: "TDS Desk", priority: "HIGH", status: "OPEN", remarks: "Generate FVU & download Form 16/16A" },
-    { title: "DPT-3 Return of Deposits & Loans", category: "ROC", dueDate: `${y0}-06-30`, assignee: "CS / CA Team", priority: "MEDIUM", status: "OPEN", remarks: "Annual MCA filing for exempted loans/advances" },
-    { title: "ITR-1 / ITR-4 (Non-Audit Taxpayers)", category: "ITR", dueDate: `${y0}-07-31`, assignee: "ITR Team", priority: "HIGH", status: "OPEN", remarks: "Verify 26AS / AIS / TIS before filing" },
+    { title: "Q4 TDS/TCS Returns (24Q / 26Q / 27Q / 27EQ)", category: "TDS", dueDate: `${y0}-05-31`, assignee: "TDS Desk", priority: "HIGH", status: "OPEN", remarks: "Generate FVU & download Form 16/16A", scope: "TDS" },
+    { title: "LLP Form 11 Annual Return", category: "ROC", dueDate: `${y0}-05-30`, assignee: "CS / CA Team", priority: "HIGH", status: "OPEN", remarks: "Mandatory annual filing for LLPs", scope: "COMPANY_OR_LLP" },
+    { title: "DPT-3 Return of Deposits & Loans", category: "ROC", dueDate: `${y0}-06-30`, assignee: "CS / CA Team", priority: "MEDIUM", status: "OPEN", remarks: "Annual MCA filing for exempted loans/advances", scope: "COMPANY" },
+    { title: "ITR-1 / ITR-4 (Non-Audit Taxpayers)", category: "ITR", dueDate: `${y0}-07-31`, assignee: "ITR Team", priority: "HIGH", status: "OPEN", remarks: "Verify 26AS / AIS / TIS before filing", scope: "NON_COMPANY" },
     { title: "Form 3CA/3CB-3CD Tax Audit Report", category: "AUDIT", dueDate: `${y0}-09-30`, assignee: "Audit Partner", priority: "HIGH", status: "OPEN", remarks: "Sec 44AB audit + UDIN + Clause 22/44 checks" },
-    { title: "DIR-3 KYC Annual Verification", category: "ROC", dueDate: `${y0}-09-30`, assignee: "CS / CA Team", priority: "HIGH", status: "OPEN", remarks: "All active DIN holders — avoid ₹5,000 late fee" },
+    { title: "DIR-3 KYC Annual Verification", category: "ROC", dueDate: `${y0}-09-30`, assignee: "CS / CA Team", priority: "HIGH", status: "OPEN", remarks: "All active DIN / DPIN holders — avoid ₹5,000 late fee", scope: "COMPANY_OR_LLP" },
     { title: "ITR-3 / 5 / 6 (Audit Cases)", category: "ITR", dueDate: `${y0}-10-31`, assignee: "Tax Partner", priority: "HIGH", status: "OPEN", remarks: "Reconcile Sch-III Balance Sheet vs Part A-BS" },
-    { title: "AOC-4 Financial Statements (Companies)", category: "ROC", dueDate: `${y0}-10-30`, assignee: "CS / CA Team", priority: "HIGH", status: "OPEN", remarks: "30 days from AGM (30 Sep AGM baseline)" },
-    { title: "MSME-1 Half-Yearly Return (H1)", category: "ROC", dueDate: `${y0}-10-31`, assignee: "CS / CA Team", priority: "MEDIUM", status: "OPEN", remarks: "Apr–Sep Micro/Small overdue tracking" },
-    { title: "MGT-7 / MGT-7A Annual Return", category: "ROC", dueDate: `${y0}-11-29`, assignee: "CS / CA Team", priority: "MEDIUM", status: "OPEN", remarks: "60 days from AGM" },
-    { title: "GSTR-9 & GSTR-9C Annual Reconciliation", category: "GST", dueDate: `${y0}-12-31`, assignee: "GST Team", priority: "HIGH", status: "OPEN", remarks: "Reconcile Books vs GSTR-1/2B/3B Tables 4–18" },
+    { title: "AOC-4 Financial Statements (Companies)", category: "ROC", dueDate: `${y0}-10-30`, assignee: "CS / CA Team", priority: "HIGH", status: "OPEN", remarks: "30 days from AGM (30 Sep AGM baseline)", scope: "COMPANY" },
+    { title: "LLP Form 8 Statement of Account & Solvency", category: "ROC", dueDate: `${y0}-10-30`, assignee: "CS / CA Team", priority: "HIGH", status: "OPEN", remarks: "Mandatory annual solvency statement for LLPs", scope: "COMPANY_OR_LLP" },
+    { title: "MSME-1 Half-Yearly Return (H1)", category: "ROC", dueDate: `${y0}-10-31`, assignee: "CS / CA Team", priority: "MEDIUM", status: "OPEN", remarks: "Apr–Sep Micro/Small overdue tracking", scope: "COMPANY" },
+    { title: "MGT-7 / MGT-7A Annual Return", category: "ROC", dueDate: `${y0}-11-29`, assignee: "CS / CA Team", priority: "MEDIUM", status: "OPEN", remarks: "60 days from AGM", scope: "COMPANY" },
+    { title: "GSTR-9 & GSTR-9C Annual Reconciliation", category: "GST", dueDate: `${y0}-12-31`, assignee: "GST Team", priority: "HIGH", status: "OPEN", remarks: "Reconcile Books vs GSTR-1/2B/3B Tables 4–18", scope: "GST" },
     { title: "Q3 Advance Tax Installment (75%)", category: "ITR", dueDate: `${y0}-12-15`, assignee: "Tax Team", priority: "MEDIUM", status: "OPEN", remarks: "Challan 280 e-Pay Tax — avoid Sec 234B/C interest" },
     { title: "Q4 Advance Tax Installment (100%)", category: "ITR", dueDate: `${y1}-03-15`, assignee: "Tax Team", priority: "HIGH", status: "OPEN", remarks: "Final installment before FY close" },
   ];
+
+  return all
+    .filter((item) => {
+      if (!applicability) return item.scope !== "COMPANY_OR_LLP" || item.category === "ROC";
+      if (item.scope === "COMPANY") return applicability.isCompany;
+      if (item.scope === "COMPANY_OR_LLP") return applicability.isCompany || applicability.isLlp;
+      if (item.scope === "GST") return applicability.isGstRegistered;
+      if (item.scope === "TDS") return applicability.tdsEnabled;
+      if (item.scope === "NON_COMPANY") return !applicability.isCompany;
+      return true;
+    })
+    .map(({ scope: _scope, ...rest }) => {
+      void _scope;
+      return rest;
+    });
 }
 
 // ==================== CLIENT LETTER TEMPLATES ====================
