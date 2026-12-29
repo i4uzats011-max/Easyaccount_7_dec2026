@@ -2,6 +2,7 @@ import "server-only";
 import { and, eq, sql } from "drizzle-orm";
 import { db, entities, gstinDirectoryCache, partyProfiles } from "@/db";
 import { lookupGstin, validateGstinOrPanZeroToken } from "@/lib/gst";
+import { mutateMlRegistryJsonLocked } from "@/lib/ml-registry-upsert";
 
 export interface VerifiedGstinResult {
   ok: boolean;
@@ -195,6 +196,40 @@ export async function verifyGstinCacheFirst(params: {
             },
           })
           .catch(() => undefined);
+
+        // Mirror into global PostgreSQL JSONB supporting cache (shared across all users on VPS, separate from accounting tables)
+        await mutateMlRegistryJsonLocked<Record<string, Record<string, unknown>>, void>({
+          modelKey: "global_gstin_directory_jsonb",
+          tuningWindow: "GLOBAL_SUPPORTING_CACHE",
+          defaultAccuracyScore: "1.0000",
+          parse: (raw) => {
+            try {
+              const p = JSON.parse(raw || "{}");
+              return p && typeof p === "object" ? (p as Record<string, Record<string, unknown>>) : {};
+            } catch {
+              return {};
+            }
+          },
+          mutate: (cur) => {
+            const next = {
+              ...cur,
+              [clean]: {
+                gstin: clean,
+                pan: apiRes.pan || clean.slice(2, 12),
+                stateCode: apiRes.stateCode || clean.slice(0, 2),
+                stateName: apiRes.stateName || offline.stateName || "",
+                tradeName: apiRes.tradeName || apiRes.legalName || "",
+                legalName: apiRes.legalName || apiRes.tradeName || "",
+                address: apiRes.address || "",
+                pincode: apiRes.pincode || "",
+                status: apiRes.status || "Active",
+                taxpayerType: apiRes.taxpayerType || "",
+                cachedAt: new Date().toISOString(),
+              },
+            };
+            return { next, samplesTrained: Object.keys(next).length, result: undefined };
+          },
+        }).catch(() => undefined);
 
         return {
           ok: true,

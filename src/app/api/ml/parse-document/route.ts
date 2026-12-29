@@ -16,6 +16,8 @@ import { ensureTenantAccess } from "@/lib/accounting";
 import { saveFileToVpsStorage } from "@/lib/byos";
 import { filterAndRankFuzzyWithScores } from "@/lib/fuzzy-match";
 import { matchContainerItemsToCatalog } from "@/lib/item-semantic-mapper";
+import { lookupHsnByCode } from "@/lib/hsn-catalog";
+import { mutateMlRegistryJsonLocked } from "@/lib/ml-registry-upsert";
 import {
   buildComplianceFlags,
   markDuplicateInvoices,
@@ -821,6 +823,36 @@ export async function POST(request: Request) {
           gst_rate: it.gst_rate,
         })
       );
+      const enrichWithHsnVerify = (
+        hsnCode: string,
+        rawDesc: string
+      ): { hsnDescription?: string; hsnNameCheck: "VERIFIED" | "CHECK_HSN_NAME" | "UNKNOWN_HSN" } => {
+        const cleanHsn = (hsnCode || "").replace(/\D/g, "");
+        if (cleanHsn.length < 2) return { hsnNameCheck: "UNKNOWN_HSN" };
+        const info = lookupHsnByCode(cleanHsn);
+        if (!info?.description) return { hsnNameCheck: "UNKNOWN_HSN" };
+        const descWords = new Set(
+          (info.description || "")
+            .toLowerCase()
+            .replace(/[^a-z0-9\s]/g, " ")
+            .split(/\s+/)
+            .filter((w) => w.length >= 3)
+        );
+        const itemWords = (rawDesc || "")
+          .toLowerCase()
+          .replace(/[^a-z0-9\s]/g, " ")
+          .split(/\s+/)
+          .filter((w) => w.length >= 3);
+        const hasOverlap = itemWords.some(
+          (w) => descWords.has(w) || [...descWords].some((d) => d.startsWith(w.slice(0, 4)) || w.startsWith(d.slice(0, 4)))
+        );
+        return {
+          hsnDescription: info.description,
+          hsnNameCheck: itemWords.length === 0 || hasOverlap ? "VERIFIED" : "CHECK_HSN_NAME",
+        };
+      };
+
+      const hsnLearnEntries: Array<{ hsn: string; desc: string; gstRate: number; sampleName: string }> = [];
       if (entityCatalog.length > 0) {
         const mapped = await matchContainerItemsToCatalog({
           items: inv.items.map((it) => ({ itemName: it.description, hsnCode: it.hsnCode, unit: it.unit, gstRate: it.gstRate })),
@@ -830,10 +862,20 @@ export async function POST(request: Request) {
         });
         inv.itemVerificationPlan = mapped.map((m, lineIndex) => {
           const srcIt = inv.items[lineIndex];
+          const finalHsn = srcIt.hsnCode || m.matchedMasterHsn || "";
+          const hv = enrichWithHsnVerify(finalHsn, srcIt.description);
+          if (finalHsn.replace(/\D/g, "").length >= 4 && hv.hsnDescription) {
+            hsnLearnEntries.push({
+              hsn: finalHsn.replace(/\D/g, ""),
+              desc: hv.hsnDescription,
+              gstRate: Number(srcIt.gstRate || 0),
+              sampleName: (srcIt.description || "").slice(0, 80),
+            });
+          }
           return {
             lineIndex,
             rawDescription: srcIt.description,
-            hsnCode: srcIt.hsnCode || m.matchedMasterHsn || "",
+            hsnCode: finalHsn,
             qty: srcIt.qty,
             unit: srcIt.unit || m.matchedMasterUnit || "PCS",
             rate: srcIt.rate,
@@ -846,27 +888,76 @@ export async function POST(request: Request) {
             confidence: m.confidence,
             method: m.method,
             reviewStatus: m.reviewStatus,
-            reason: m.reason,
+            reason:
+              hv.hsnNameCheck === "CHECK_HSN_NAME" && hv.hsnDescription
+                ? `${m.reason} | Verify HSN ${finalHsn}: "${hv.hsnDescription.slice(0, 48)}"`
+                : m.reason,
+            hsnDescription: hv.hsnDescription,
+            hsnNameCheck: hv.hsnNameCheck,
           };
         });
       } else {
-        inv.itemVerificationPlan = inv.items.map((srcIt, lineIndex) => ({
-          lineIndex,
-          rawDescription: srcIt.description,
-          hsnCode: srcIt.hsnCode || "",
-          qty: srcIt.qty,
-          unit: srcIt.unit || "PCS",
-          rate: srcIt.rate,
-          gstRate: srcIt.gstRate,
-          matchedMasterItemId: null,
-          matchedMasterItemName: srcIt.description,
-          matchedMasterUnit: srcIt.unit || "PCS",
-          matchedMasterHsn: srcIt.hsnCode || "",
-          confidence: 0,
-          method: "NEW_ITEM" as const,
-          reviewStatus: "CREATE_NEW" as const,
-          reason: "No existing stock items in company — create new item",
-        }));
+        inv.itemVerificationPlan = inv.items.map((srcIt, lineIndex) => {
+          const hv = enrichWithHsnVerify(srcIt.hsnCode || "", srcIt.description);
+          if ((srcIt.hsnCode || "").replace(/\D/g, "").length >= 4 && hv.hsnDescription) {
+            hsnLearnEntries.push({
+              hsn: (srcIt.hsnCode || "").replace(/\D/g, ""),
+              desc: hv.hsnDescription,
+              gstRate: Number(srcIt.gstRate || 0),
+              sampleName: (srcIt.description || "").slice(0, 80),
+            });
+          }
+          return {
+            lineIndex,
+            rawDescription: srcIt.description,
+            hsnCode: srcIt.hsnCode || "",
+            qty: srcIt.qty,
+            unit: srcIt.unit || "PCS",
+            rate: srcIt.rate,
+            gstRate: srcIt.gstRate,
+            matchedMasterItemId: null,
+            matchedMasterItemName: srcIt.description,
+            matchedMasterUnit: srcIt.unit || "PCS",
+            matchedMasterHsn: srcIt.hsnCode || "",
+            confidence: 0,
+            method: "NEW_ITEM" as const,
+            reviewStatus: "CREATE_NEW" as const,
+            reason:
+              hv.hsnNameCheck === "CHECK_HSN_NAME" && hv.hsnDescription
+                ? `No existing stock items — create new | Verify HSN ${srcIt.hsnCode}: "${hv.hsnDescription.slice(0, 48)}"`
+                : "No existing stock items in company — create new item",
+            hsnDescription: hv.hsnDescription,
+            hsnNameCheck: hv.hsnNameCheck,
+          };
+        });
+      }
+      if (hsnLearnEntries.length > 0 && canPersistArchive) {
+        await mutateMlRegistryJsonLocked<Record<string, { desc: string; gstRate: number; samples: string[]; updatedAt: string }>, void>({
+          modelKey: "global_hsn_directory_jsonb",
+          tuningWindow: "GLOBAL_SUPPORTING_CACHE",
+          defaultAccuracyScore: "1.0000",
+          parse: (raw) => {
+            try {
+              const p = JSON.parse(raw || "{}");
+              return p && typeof p === "object" ? p : {};
+            } catch {
+              return {};
+            }
+          },
+          mutate: (cur) => {
+            const next = { ...cur };
+            const nowIso = new Date().toISOString();
+            for (const e of hsnLearnEntries.slice(0, 20)) {
+              const prev = next[e.hsn] || { desc: e.desc, gstRate: e.gstRate, samples: [], updatedAt: nowIso };
+              const sampleClean = e.sampleName.trim();
+              const samples = sampleClean && !prev.samples.includes(sampleClean)
+                ? [sampleClean, ...prev.samples].slice(0, 12)
+                : prev.samples;
+              next[e.hsn] = { desc: e.desc || prev.desc, gstRate: e.gstRate || prev.gstRate, samples, updatedAt: nowIso };
+            }
+            return { next, samplesTrained: Object.keys(next).length, result: undefined };
+          },
+        }).catch(() => undefined);
       }
     }
 

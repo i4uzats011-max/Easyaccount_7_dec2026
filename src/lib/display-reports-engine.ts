@@ -1827,6 +1827,34 @@ interface TrialBalanceTreeNode {
       }
     }
 
+    const estAltByItem = new Map<string, { inward: boolean; outward: boolean }>();
+    try {
+      const estRows = await db
+        .select({
+          itemId: inventoryMovements.item_id,
+          movType: inventoryMovements.movement_type,
+          unitQuantities: inventoryMovements.unit_quantities,
+        })
+        .from(inventoryMovements)
+        .where(
+          and(
+            eq(inventoryMovements.tenant_id, opts.tenantId),
+            ...(opts.entityIds?.length ? [inArray(inventoryMovements.entity_id, opts.entityIds)] : []),
+            sql`${inventoryMovements.unit_quantities} LIKE '%_altEstimated":true%'`
+          )
+        )
+        .limit(5000);
+      for (const er of estRows) {
+        if (!er.itemId) continue;
+        const cur = estAltByItem.get(er.itemId) ?? { inward: false, outward: false };
+        if (er.movType === "INWARD") cur.inward = true;
+        if (er.movType === "OUTWARD") cur.outward = true;
+        estAltByItem.set(er.itemId, cur);
+      }
+    } catch {
+      // non-blocking badge lookup
+    }
+
     const stockList = ds.items.map((it) => {
       const iLines = (linesByItemId.get(it.id) ?? linesByItemName.get(it.name.trim().toLowerCase()) ?? []).filter(
         (l) => l.entry_direction !== "NONE"
@@ -1926,10 +1954,13 @@ interface TrialBalanceTreeNode {
         reorderLevel: Number(it.reorder_level || 0),
         inwardQty: round2(inwardQty),
         inwardAltQty: round2(inwardAltQty),
+        inwardAltEstimated: Boolean(estAltByItem.get(it.id)?.inward),
         inwardEffRate: inwardQty > 0 ? round2(inwardVal / inwardQty) : 0,
         inwardVal: round2(inwardVal),
         outwardQty: round2(outwardQty),
         outwardAltQty: round2(outwardAltQty),
+        outwardAltEstimated: Boolean(estAltByItem.get(it.id)?.outward),
+        closingAltEstimated: Boolean(estAltByItem.get(it.id)?.inward || estAltByItem.get(it.id)?.outward),
         outwardEffRate: outwardQty > 0 ? round2(outwardVal / outwardQty) : 0,
         outwardVal: round2(outwardVal),
         lastPurchDate: rates.lastPurchDate,

@@ -1,7 +1,7 @@
 ====================================================================
 MYACCOUNT ERP — MASTER 8-TASK EXECUTION TRACKER
 (Local Project Tracker — No Client Secrets / No GSTINs / No Bills)
-Updated: 2026-12-29 07:52 IST
+Updated: 2026-12-29 08:16 IST
 ====================================================================
 
 STATUS LEGEND: [DONE] | [DONE-PART] | [IN_PROGRESS] | [TODO]
@@ -29,7 +29,11 @@ TASK 1 — DOCUMENT RECOGNITION, ENTRY WORKFLOW & PORTABLE ML TRAINING
                     Studio + GSTIN silent-wipe bug fixed in bootstrap/entities APIs.
                   - Modern SaaS PDF line-item Pattern 2g (KS/26-27/402) + residual freight
                     dedup guard (prevents unlabeled extra charge double-listed as item row).
-                  - [TODO] Persist _altEstimated badge in Stock Summary UI.
+                  - Stock Summary persistent _altEstimated yellow (Est) badge wired end-to-end
+                    (vouchers/route.ts -> display-reports-engine.ts -> Inventory Views).
+                  - Global VPS-shared GSTIN & HSN JSONB supporting caches (ml_model_registry
+                    global_gstin_directory_jsonb + global_hsn_directory_jsonb) + HSN-vs-Name
+                    cross-verification during parse-document.
 [DONE]        1B. Verified Accuracy (ZERO hardcoding):
                   - 247-doc v2: FAIL 147 -> 26 (-82.3%), 7/8 categories 100% PASS.
                   - Targeted 70-doc v3: trainOk=96.72%, holdoutOk=100%, gap=-3.28%, FAIL=2.
@@ -37,20 +41,19 @@ TASK 1 — DOCUMENT RECOGNITION, ENTRY WORKFLOW & PORTABLE ML TRAINING
 [DONE]        1C. Smart Item Matcher exact priority (HSN + GST Rate FIRST ->
                   word-order-invariant & typo-tolerant Name match): 6/6 PASS,
                   50-round permutation test: dedupDrift=0/50, itemMatcherDrift=0/300.
-[DONE]        1D. Portable PyTorch + ONNX Runtime bundle (outside Git, task-1321):
-                  - 500 Gold docs (398 train / 102 hold-out; 38 garbage scans skipped).
-                  - 8 shuffled rounds, 15% token dropout, WD=5e-2, label smoothing=0.08.
-                  - Real EntityAcc: 94.42% / 92.57% | Format CNN: 97.74% / 98.04%.
-                  - overfitGapPct: 1.85% (overfitAlarm: FALSE, down from 19.08%!).
+[DONE]        1D. Portable PyTorch + ONNX Runtime bundle v2 (promoted to portable_bundle/, v1_bak kept):
+                  - 1,200 Gold docs across all 5 folders (960 train / 240 hold-out; 158 garbage skipped).
+                  - 8 shuffled rounds (16 epochs), 15% token dropout, WD=5e-2, label smoothing=0.08.
+                  - Real EntityAcc: 98.33% / 94.97% (+2.40% vs v1!) | TokAcc: 99.01% / 98.35%.
+                  - Format CNN: 93.85% / 93.33% | overfitGapPct: 3.36% (overfitAlarm: FALSE!).
                   - Bundle: .pt + 2 .onnx + config.json + model.py + predict_standalone.py.
-                  - Standalone onnxruntime smoke test: PASSED.
+                  - Standalone onnxruntime v2 smoke test: PASSED.
 [DONE-HONEST] 1E. Cursive pink-carbon handwritten bills (14-15 photos): Tesseract alone fails
                   (conf 26-45). Cloud Vision fallback ready (GEMINI_API_KEY / Neon Paid Plan;
                   Neon Gateway currently returns HTTP 403 paid_plan_required).
 [IN_PROGRESS] 1F. Corpus copy (task-1098): bill_working 100% (13,384 files, 3.775 GB);
-                  utrakshi_invoice streaming (>8.0 GB). SHA-256 manifest DONE (16,650 files,
-                  12,076 unique, 4,229 dups, 11.055 GB). Regularized PyTorch+ONNX v2 retrain
-                  (1,200 Gold docs, 8 shuffled rounds) running autonomously on VPS (PID 338928).
+                  utrakshi_invoice streaming (>9.1 GB). SHA-256 manifest DONE (16,650 files,
+                  12,076 unique, 4,229 dups, 11.055 GB). PyTorch+ONNX v2 retrain DONE!
 
 ====================================================================
 TASK 2 — GST COMPLIANCES, ALL RECONCILIATIONS & FILING REDESIGN

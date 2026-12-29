@@ -237,19 +237,31 @@ export function InventoryAndAuditReportsRenderer({
                     {!hideValue && <td className="py-1.5 px-1.5 text-right border-r border-slate-200">{Number(it.openingVal || 0) > 0 ? fmtInr(Number(it.openingVal || 0)) : "—"}</td>}
                     <td className="py-1.5 px-1.5 text-right text-emerald-800 whitespace-nowrap">
                       {Number(it.inwardQty || 0) || "—"}
-                      {showAltUnits && Number(it.inwardAltQty || 0) > 0 && altU ? <div className="text-[9px] text-slate-500">{Number(it.inwardAltQty)} {altU}</div> : null}
+                      {showAltUnits && Number(it.inwardAltQty || 0) > 0 && altU ? (
+                        <div className={`text-[9px] inline-block mt-0.5 rounded px-1 ${it.inwardAltEstimated ? "bg-amber-100 border border-amber-300 text-amber-900 font-semibold" : "text-slate-500"}`} title={it.inwardAltEstimated ? "Contains system-estimated alternate quantity" : "Actual alternate quantity from bills"}>
+                          {Number(it.inwardAltQty)} {altU}{it.inwardAltEstimated ? " (Est)" : ""}
+                        </div>
+                      ) : null}
                     </td>
                     {!hideValue && <td className="py-1.5 px-1.5 text-right text-slate-500">{Number(it.inwardQty || 0) > 0 ? fmtInr(Number(it.inwardEffRate || 0)) : "—"}</td>}
                     {!hideValue && <td className="py-1.5 px-1.5 text-right text-emerald-800 border-r border-slate-200">{Number(it.inwardVal || 0) > 0 ? fmtInr(Number(it.inwardVal || 0)) : "—"}</td>}
                     <td className="py-1.5 px-1.5 text-right text-sky-800 whitespace-nowrap">
                       {Number(it.outwardQty || 0) || "—"}
-                      {showAltUnits && Number(it.outwardAltQty || 0) > 0 && altU ? <div className="text-[9px] text-slate-500">{Number(it.outwardAltQty)} {altU}</div> : null}
+                      {showAltUnits && Number(it.outwardAltQty || 0) > 0 && altU ? (
+                        <div className={`text-[9px] inline-block mt-0.5 rounded px-1 ${it.outwardAltEstimated ? "bg-amber-100 border border-amber-300 text-amber-900 font-semibold" : "text-slate-500"}`} title={it.outwardAltEstimated ? "Contains system-estimated alternate quantity" : "Actual alternate quantity from bills"}>
+                          {Number(it.outwardAltQty)} {altU}{it.outwardAltEstimated ? " (Est)" : ""}
+                        </div>
+                      ) : null}
                     </td>
                     {!hideValue && <td className="py-1.5 px-1.5 text-right text-slate-500">{Number(it.outwardQty || 0) > 0 ? fmtInr(Number(it.outwardEffRate || 0)) : "—"}</td>}
                     {!hideValue && <td className="py-1.5 px-1.5 text-right text-sky-800 border-r border-slate-200">{Number(it.outwardVal || 0) > 0 ? fmtInr(Number(it.outwardVal || 0)) : "—"}</td>}
                     <td className={`py-1.5 px-1.5 text-right font-bold whitespace-nowrap ${Number(it.qtyOnHand) < 0 ? "text-rose-700" : "text-indigo-950"}`}>
                       {Number(it.qtyOnHand) < 0 ? `(-)${Math.abs(Number(it.qtyOnHand))}` : String(it.qtyOnHand)} {String(it.unit)}
-                      {showAltUnits && Number(it.closingAltQty || 0) > 0 && altU ? <div className="text-[9px] text-slate-500 font-normal">{Number(it.closingAltQty)} {altU}</div> : null}
+                      {showAltUnits && Number(it.closingAltQty || 0) > 0 && altU ? (
+                        <div className={`text-[9px] inline-block mt-0.5 rounded px-1 font-normal ${it.closingAltEstimated ? "bg-amber-100 border border-amber-300 text-amber-900 font-semibold" : "text-slate-500"}`} title={it.closingAltEstimated ? "Contains system-estimated alternate balance" : "Actual dual-unit closing balance"}>
+                          {Number(it.closingAltQty)} {altU}{it.closingAltEstimated ? " (Est)" : ""}
+                        </div>
+                      ) : null}
                     </td>
                     {!hideValue && <td className="py-1.5 px-1.5 text-right text-slate-600">{fmtInr(Number(it.avgCost || 0))}</td>}
                     {!hideValue && (

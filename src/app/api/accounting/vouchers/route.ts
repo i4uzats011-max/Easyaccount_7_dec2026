@@ -1650,7 +1650,14 @@ export async function POST(request: Request) {
             unit_quantities: JSON.stringify({
               [line.unitCode.trim().toUpperCase()]: line.qty,
               ...(dual.resolvedAltUnit && dual.resolvedAltQty > 0
-                ? { [dual.resolvedAltUnit]: dual.resolvedAltQty }
+                ? {
+                    [dual.resolvedAltUnit]: dual.resolvedAltQty,
+                    _altEstimated: Boolean(
+                      (!line.altQty || line.altQty <= 0) ||
+                        dual.altSource === "HISTORICAL_AVG" ||
+                        String(dual.altSource).includes("CONVERSION")
+                    ),
+                  }
                 : {}),
             }),
             unit_cost: Math.max(0, effUnitCost).toFixed(4),

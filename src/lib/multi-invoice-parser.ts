@@ -150,6 +150,8 @@ export interface ParsedBatchInvoice {
     method: "EXACT" | "ALIAS_MEMORY" | "CODE_STRIPPED" | "SEMANTIC_FUZZY" | "AI_OLLAMA" | "NEW_ITEM";
     reviewStatus: "AUTO_LOCKED" | "NEEDS_VERIFY" | "CREATE_NEW";
     reason: string;
+    hsnDescription?: string;
+    hsnNameCheck?: "VERIFIED" | "CHECK_HSN_NAME" | "UNKNOWN_HSN";
   }>;
   gstinStateCheck?: {
     sellerStateCode: string;
