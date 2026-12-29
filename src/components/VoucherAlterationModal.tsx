@@ -34,6 +34,9 @@ interface VoucherHeader {
   party_gstin?: string;
   place_of_supply?: string;
   gst_registration_type?: string;
+  gst_return_section?: string;
+  is_rcm?: boolean;
+  is_eligible_for_itc?: boolean;
   taxable_amount: string;
   igst_amount?: string;
   cgst_amount?: string;
@@ -193,6 +196,10 @@ export function VoucherAlterationModal({
   // Editable Header Fields
   const [partyName, setPartyName] = useState("");
   const [partyGstin, setPartyGstin] = useState("");
+  const [placeOfSupply, setPlaceOfSupply] = useState("");
+  const [gstReturnSection, setGstReturnSection] = useState("");
+  const [isRcm, setIsRcm] = useState(false);
+  const [isEligibleForItc, setIsEligibleForItc] = useState(true);
   const [postingDate, setPostingDate] = useState("");
   const [effectiveDate, setEffectiveDate] = useState("");
   const [supplierInvoiceNo, setSupplierInvoiceNo] = useState("");
@@ -263,6 +270,10 @@ export function VoucherAlterationModal({
           setData(payload);
           setPartyName(v.party_name || "");
           setPartyGstin(v.party_gstin || "");
+          setPlaceOfSupply(v.place_of_supply || "");
+          setGstReturnSection(v.gst_return_section || "");
+          setIsRcm(Boolean(v.is_rcm));
+          setIsEligibleForItc(v.is_eligible_for_itc !== false);
           setPostingDate(v.posting_date || "");
           setEffectiveDate(v.effective_date || v.posting_date || "");
           setSupplierInvoiceNo(v.supplier_invoice_no || "");
@@ -487,6 +498,10 @@ export function VoucherAlterationModal({
         irnAckNo,
         irnAckDate,
         irnSignedQr,
+        placeOfSupply,
+        gstReturnSection,
+        isRcm,
+        isEligibleForItc,
         isImport,
         billOfEntryNo,
         billOfEntryDate,
@@ -982,6 +997,40 @@ export function VoucherAlterationModal({
                   <option value="CANCELLED">CANCELLED</option>
                 </select>
               </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] font-semibold text-indigo-800">GST Return Section</span>
+                <select value={gstReturnSection} onChange={(e) => setGstReturnSection(e.target.value)} className="w-full rounded border border-indigo-300 bg-white px-2 py-1 font-mono">
+                  <option value="">Auto-Derive</option>
+                  <option value="B2B">B2B</option>
+                  <option value="B2B_RCM">B2B_RCM</option>
+                  <option value="B2CL">B2CL</option>
+                  <option value="B2CS">B2CS</option>
+                  <option value="IMPG">IMPG (Import)</option>
+                  <option value="EXPWP">EXPWP (Export w/ Tax)</option>
+                  <option value="EXPWOP">EXPWOP (Export LUT)</option>
+                  <option value="SEZWP">SEZWP</option>
+                  <option value="SEZWOP">SEZWOP</option>
+                  <option value="CDNR">CDNR</option>
+                  <option value="CDNUR">CDNUR</option>
+                  <option value="CDNR_RCM">CDNR_RCM</option>
+                  <option value="NIL">NIL / Exempt</option>
+                  <option value="EXCLUDED">EXCLUDED</option>
+                </select>
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] font-semibold text-indigo-800">Place of Supply</span>
+                <input value={placeOfSupply} onChange={(e) => setPlaceOfSupply(e.target.value)} placeholder="e.g. 07-Delhi" className="w-full rounded border border-indigo-300 bg-white px-2 py-1" />
+              </label>
+              <div className="sm:col-span-2 flex items-center gap-4 pt-3 text-[11px] font-semibold text-slate-800">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={isRcm} onChange={(e) => setIsRcm(e.target.checked)} className="accent-[#4c3cce]" />
+                  Reverse Charge (RCM)
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={isEligibleForItc} onChange={(e) => setIsEligibleForItc(e.target.checked)} className="accent-[#4c3cce]" />
+                  ITC Eligible
+                </label>
+              </div>
               <label className="space-y-0.5">
                 <span className="text-[10px] font-semibold text-slate-700">e-Way Bill No</span>
                 <input value={ewayBillNo} onChange={(e) => setEwayBillNo(e.target.value)} placeholder="12-digit EWB" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />

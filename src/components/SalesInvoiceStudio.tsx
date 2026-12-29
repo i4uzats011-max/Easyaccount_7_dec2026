@@ -5472,11 +5472,21 @@ export function SalesInvoiceStudio({
                 gstAmount: 0,
               }),
           tdsAmount: 0,
+          currencyCode: activeCurrency.code,
+          exchangeRate: computed.fxRate,
+          forexAmount: activeCurrency.isSecondary ? Number((jvTotals.dr / computed.fxRate).toFixed(4)) : 0,
           importArchiveId: importArchiveId || undefined,
           autoCreateMasters: true,
           serviceFromDate: serviceFromDate || undefined,
           serviceToDate: serviceToDate || undefined,
-          lines,
+          lines: lines.map((jl) => ({
+            ...jl,
+            currencyCode: activeCurrency.code,
+            exchangeRate: computed.fxRate,
+            forexAmount: activeCurrency.isSecondary
+              ? Number((Math.max(jl.debit, jl.credit) / computed.fxRate).toFixed(4))
+              : 0,
+          })),
         }),
       });
       const json = await res.json();
@@ -6108,7 +6118,14 @@ export function SalesInvoiceStudio({
                 forexAmount: activeCurrency.isSecondary ? Number(r.txValue.toFixed(4)) : 0,
               };
             }),
-          lines,
+          lines: lines.map((jl) => ({
+            ...jl,
+            currencyCode: activeCurrency.code,
+            exchangeRate: fx,
+            forexAmount: activeCurrency.isSecondary
+              ? Number((Math.max(jl.debit, jl.credit) / fx).toFixed(4))
+              : 0,
+          })),
         }),
       });
       const json = await res.json();
@@ -23014,8 +23031,12 @@ export function SalesInvoiceStudio({
       <EwayBillPopupModal
         open={showEwayPopup}
         isSales={isSales}
-        invoiceNumber={savedInvoice?.voucher_number || alteringVoucher?.voucher_number || customVoucherNo}
-        invoiceDate={postingDate}
+        invoiceNumber={
+          !isSales
+            ? supplierInvoiceNo.trim() || savedInvoice?.voucher_number || alteringVoucher?.voucher_number || customVoucherNo
+            : savedInvoice?.voucher_number || alteringVoucher?.voucher_number || customVoucherNo
+        }
+        invoiceDate={!isSales ? supplierInvoiceDate || postingDate : postingDate}
         grandTotal={
           !isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))
             ? Number((computed.goodsTaxableTotalInr + (computed.boeIgstItcAmt || 0) + (computed.fineAmt || 0)).toFixed(2))

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowLeftRight, ArrowDownLeft, ArrowUpRight, CheckCircle2, Landmark, Loader2, Search, X } from "lucide-react";
 import type { Entity, GlAccount } from "@/db/schema";
+import { pickBestTaxLedgerId } from "@/lib/tax-ledger-selector";
 
 type BankEntryMode = "PAYMENT" | "RECEIPT" | "CONTRA";
 
@@ -74,6 +75,19 @@ export function QuickBankEntryModal({
   const [paymentMode, setPaymentMode] = useState<string>("NEFT");
   const [refNo, setRefNo] = useState<string>("");
   const [narration, setNarration] = useState<string>("");
+  // Inline GST (e.g. Bank Charges SAC 997159 / GST Expense Payment)
+  const [includeGst, setIncludeGst] = useState<boolean>(false);
+  const [gstMode, setGstMode] = useState<"INCLUSIVE" | "EXCLUSIVE">("INCLUSIVE");
+  const [gstRatePct, setGstRatePct] = useState<number>(18);
+  const [gstSupplyType, setGstSupplyType] = useState<"INTRA" | "INTER">("INTRA");
+  const [partyGstinInput, setPartyGstinInput] = useState<string>("");
+  const [gstInvNoInput, setGstInvNoInput] = useState<string>("");
+  const [hsnSacInput, setHsnSacInput] = useState<string>("997159");
+  const [isRcmGst, setIsRcmGst] = useState<boolean>(false);
+  const [isItcEligible, setIsItcEligible] = useState<boolean>(true);
+  const [igstAccOverride, setIgstAccOverride] = useState<string>("");
+  const [cgstAccOverride, setCgstAccOverride] = useState<string>("");
+  const [sgstAccOverride, setSgstAccOverride] = useState<string>("");
   const [saving, setSaving] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [lastSavedMsg, setLastSavedMsg] = useState<string | null>(null);
@@ -131,10 +145,81 @@ export function QuickBankEntryModal({
 
   const selectedBank = bankAccounts.find((a) => a.id === bankAccountId) || null;
   const selectedCp = entityAccounts.find((a) => a.id === counterpartyAccountId) || null;
+  const activeEntityObj = entities.find((e) => e.id === entityId) || null;
+  const ownStateCode = (activeEntityObj?.state_code || activeEntityObj?.gstin?.slice(0, 2) || "").trim();
 
   const fxAmount = Number(amountInput) || 0;
   const fxRate = currencyCode === "INR" ? 1 : Math.max(0.0001, Number(exchangeRateInput) || 1);
-  const inrTotal = Number((fxAmount * fxRate).toFixed(2));
+  const rawInrAmount = Number((fxAmount * fxRate).toFixed(2));
+
+  const gstActive = includeGst && entryMode !== "CONTRA" && gstRatePct > 0;
+  const gstBaseInr = useMemo(() => {
+    if (!gstActive) return rawInrAmount;
+    if (gstMode === "INCLUSIVE") {
+      return Number((rawInrAmount / (1 + gstRatePct / 100)).toFixed(2));
+    }
+    return rawInrAmount;
+  }, [gstActive, gstMode, rawInrAmount, gstRatePct]);
+  const gstTotalInr = useMemo(() => {
+    if (!gstActive) return 0;
+    if (gstMode === "INCLUSIVE") return Number(Math.max(0, rawInrAmount - gstBaseInr).toFixed(2));
+    return Number(((gstBaseInr * gstRatePct) / 100).toFixed(2));
+  }, [gstActive, gstMode, rawInrAmount, gstBaseInr, gstRatePct]);
+  const gstIgstInr = gstActive && gstSupplyType === "INTER" ? gstTotalInr : 0;
+  const gstCgstInr = gstActive && gstSupplyType === "INTRA" ? Number((gstTotalInr / 2).toFixed(2)) : 0;
+  const gstSgstInr = gstActive && gstSupplyType === "INTRA" ? Number((gstTotalInr - gstCgstInr).toFixed(2)) : 0;
+  const inrTotal = gstActive
+    ? gstMode === "INCLUSIVE"
+      ? rawInrAmount
+      : Number((gstBaseInr + gstTotalInr).toFixed(2))
+    : rawInrAmount;
+
+  const autoIgstId = useMemo(
+    () =>
+      pickBestTaxLedgerId({
+        accounts: entityAccounts,
+        isSales: entryMode === "RECEIPT",
+        isImport: false,
+        isInterState: true,
+        head: "IGST",
+        rate: gstRatePct,
+      }),
+    [entityAccounts, entryMode, gstRatePct]
+  );
+  const autoCgstId = useMemo(
+    () =>
+      pickBestTaxLedgerId({
+        accounts: entityAccounts,
+        isSales: entryMode === "RECEIPT",
+        isImport: false,
+        isInterState: false,
+        head: "CGST",
+        rate: gstRatePct,
+      }),
+    [entityAccounts, entryMode, gstRatePct]
+  );
+  const autoSgstId = useMemo(
+    () =>
+      pickBestTaxLedgerId({
+        accounts: entityAccounts,
+        isSales: entryMode === "RECEIPT",
+        isImport: false,
+        isInterState: false,
+        head: "SGST",
+        rate: gstRatePct,
+      }),
+    [entityAccounts, entryMode, gstRatePct]
+  );
+  const effIgstId = igstAccOverride || autoIgstId;
+  const effCgstId = cgstAccOverride || autoCgstId;
+  const effSgstId = sgstAccOverride || autoSgstId;
+  const taxLedgerChoices = useMemo(
+    () =>
+      entityAccounts.filter((a) =>
+        /(igst|cgst|sgst|utgst|gst|duties|tax)/i.test(`${a.name} ${a.sub_group || ""} ${a.parent_group_name || ""}`)
+      ),
+    [entityAccounts]
+  );
 
   const drAcc = entryMode === "PAYMENT" ? selectedCp : entryMode === "RECEIPT" ? selectedBank : selectedCp;
   const crAcc = entryMode === "PAYMENT" ? selectedBank : entryMode === "RECEIPT" ? selectedCp : selectedBank;
@@ -189,9 +274,190 @@ export function QuickBankEntryModal({
 
     const drId = entryMode === "RECEIPT" ? selectedBank.id : selectedCp.id;
     const crId = entryMode === "RECEIPT" ? selectedCp.id : selectedBank.id;
+    const cleanPartyGstin = partyGstinInput.trim().toUpperCase();
+    const isValidGstin = /^[0-9A-Z]{15}$/.test(cleanPartyGstin);
+    if (gstActive && cleanPartyGstin && !isValidGstin) {
+      return setErrMsg("Enter a valid 15-character Bank/Party GSTIN (or leave blank).");
+    }
+    if (gstActive && gstSupplyType === "INTER" && gstIgstInr > 0 && !effIgstId) {
+      return setErrMsg("Select an Input/Output IGST ledger for the GST split.");
+    }
+    if (gstActive && gstSupplyType === "INTRA" && gstCgstInr > 0 && (!effCgstId || !effSgstId)) {
+      return setErrMsg("Select Input/Output CGST and SGST ledgers for the GST split.");
+    }
+
+    const fxTag = currencyCode !== "INR" ? ` [${currencyCode} ${fxAmount.toFixed(2)} @ ₹${fxRate.toFixed(4)}]` : "";
+    const gstTag = gstActive
+      ? ` [GST ${gstRatePct}% ${gstMode === "INCLUSIVE" ? "Incl" : "Excl"} · Base ₹${gstBaseInr.toFixed(2)} + Tax ₹${gstTotalInr.toFixed(2)}${hsnSacInput.trim() ? ` · SAC ${hsnSacInput.trim()}` : ""}]`
+      : "";
     const finalNarration =
       narration.trim() ||
-      `${entryMode === "PAYMENT" ? "Paid to" : entryMode === "RECEIPT" ? "Received from" : "Transferred to"} ${selectedCp.name} via ${paymentMode}${refNo.trim() ? ` (Ref: ${refNo.trim()})` : ""}${currencyCode !== "INR" ? ` [${currencyCode} ${fxAmount.toFixed(2)} @ ₹${fxRate.toFixed(4)}]` : ""}`;
+      `${entryMode === "PAYMENT" ? "Paid to" : entryMode === "RECEIPT" ? "Received from" : "Transferred to"} ${selectedCp.name} via ${paymentMode}${refNo.trim() ? ` (Ref: ${refNo.trim()})` : ""}${gstTag}${fxTag}`;
+
+    const toFx = (inrVal: number) =>
+      currencyCode !== "INR" ? Number((inrVal / fxRate).toFixed(4)) : 0;
+
+    const linesPayload: Array<{
+      accountId: string;
+      debit: number;
+      credit: number;
+      hsnCode?: string;
+      gstRate?: number;
+      isRcm?: boolean;
+      currencyCode: string;
+      exchangeRate: number;
+      forexAmount: number;
+      description: string;
+    }> = [];
+
+    if (gstActive && entryMode === "PAYMENT") {
+      linesPayload.push({
+        accountId: selectedCp.id,
+        debit: gstBaseInr,
+        credit: 0,
+        hsnCode: hsnSacInput.trim(),
+        gstRate: gstRatePct,
+        isRcm: isRcmGst,
+        currencyCode,
+        exchangeRate: fxRate,
+        forexAmount: toFx(gstBaseInr),
+        description: finalNarration,
+      });
+      if (gstIgstInr > 0) {
+        linesPayload.push({
+          accountId: effIgstId,
+          debit: gstIgstInr,
+          credit: 0,
+          hsnCode: hsnSacInput.trim(),
+          gstRate: gstRatePct,
+          isRcm: isRcmGst,
+          currencyCode,
+          exchangeRate: fxRate,
+          forexAmount: toFx(gstIgstInr),
+          description: `Input IGST @${gstRatePct}% — ${selectedCp.name}`,
+        });
+      }
+      if (gstCgstInr > 0) {
+        linesPayload.push({
+          accountId: effCgstId,
+          debit: gstCgstInr,
+          credit: 0,
+          hsnCode: hsnSacInput.trim(),
+          gstRate: gstRatePct / 2,
+          isRcm: isRcmGst,
+          currencyCode,
+          exchangeRate: fxRate,
+          forexAmount: toFx(gstCgstInr),
+          description: `Input CGST @${gstRatePct / 2}% — ${selectedCp.name}`,
+        });
+      }
+      if (gstSgstInr > 0) {
+        linesPayload.push({
+          accountId: effSgstId,
+          debit: gstSgstInr,
+          credit: 0,
+          hsnCode: hsnSacInput.trim(),
+          gstRate: gstRatePct / 2,
+          isRcm: isRcmGst,
+          currencyCode,
+          exchangeRate: fxRate,
+          forexAmount: toFx(gstSgstInr),
+          description: `Input SGST @${gstRatePct / 2}% — ${selectedCp.name}`,
+        });
+      }
+      linesPayload.push({
+        accountId: selectedBank.id,
+        debit: 0,
+        credit: inrTotal,
+        currencyCode,
+        exchangeRate: fxRate,
+        forexAmount: toFx(inrTotal),
+        description: finalNarration,
+      });
+    } else if (gstActive && entryMode === "RECEIPT") {
+      linesPayload.push({
+        accountId: selectedBank.id,
+        debit: inrTotal,
+        credit: 0,
+        currencyCode,
+        exchangeRate: fxRate,
+        forexAmount: toFx(inrTotal),
+        description: finalNarration,
+      });
+      linesPayload.push({
+        accountId: selectedCp.id,
+        debit: 0,
+        credit: gstBaseInr,
+        hsnCode: hsnSacInput.trim(),
+        gstRate: gstRatePct,
+        currencyCode,
+        exchangeRate: fxRate,
+        forexAmount: toFx(gstBaseInr),
+        description: finalNarration,
+      });
+      if (gstIgstInr > 0) {
+        linesPayload.push({
+          accountId: effIgstId,
+          debit: 0,
+          credit: gstIgstInr,
+          hsnCode: hsnSacInput.trim(),
+          gstRate: gstRatePct,
+          currencyCode,
+          exchangeRate: fxRate,
+          forexAmount: toFx(gstIgstInr),
+          description: `Output IGST @${gstRatePct}% — ${selectedCp.name}`,
+        });
+      }
+      if (gstCgstInr > 0) {
+        linesPayload.push({
+          accountId: effCgstId,
+          debit: 0,
+          credit: gstCgstInr,
+          hsnCode: hsnSacInput.trim(),
+          gstRate: gstRatePct / 2,
+          currencyCode,
+          exchangeRate: fxRate,
+          forexAmount: toFx(gstCgstInr),
+          description: `Output CGST @${gstRatePct / 2}% — ${selectedCp.name}`,
+        });
+      }
+      if (gstSgstInr > 0) {
+        linesPayload.push({
+          accountId: effSgstId,
+          debit: 0,
+          credit: gstSgstInr,
+          hsnCode: hsnSacInput.trim(),
+          gstRate: gstRatePct / 2,
+          currencyCode,
+          exchangeRate: fxRate,
+          forexAmount: toFx(gstSgstInr),
+          description: `Output SGST @${gstRatePct / 2}% — ${selectedCp.name}`,
+        });
+      }
+    } else {
+      linesPayload.push(
+        {
+          accountId: drId,
+          debit: inrTotal,
+          credit: 0,
+          currencyCode,
+          exchangeRate: fxRate,
+          forexAmount: currencyCode !== "INR" ? fxAmount : 0,
+          description: finalNarration,
+        },
+        {
+          accountId: crId,
+          debit: 0,
+          credit: inrTotal,
+          currencyCode,
+          exchangeRate: fxRate,
+          forexAmount: currencyCode !== "INR" ? fxAmount : 0,
+          description: finalNarration,
+        }
+      );
+    }
+
+    const posCode = gstActive && isValidGstin ? cleanPartyGstin.slice(0, 2) : ownStateCode;
 
     setSaving(true);
     try {
@@ -202,36 +468,29 @@ export function QuickBankEntryModal({
           tenantId,
           entityId,
           voucherType: entryMode,
+          ...(gstActive && /bank\s*charges?/i.test(selectedCp.name) ? { voucherSubType: "BANK_CHARGES_GST" } : {}),
           status: "POSTED",
           postingDate,
+          supplierInvoiceNo: gstActive ? (gstInvNoInput.trim() || refNo.trim()) : "",
+          supplierInvoiceDate: gstActive ? postingDate : "",
           partyName: selectedCp.name,
+          partyGstin: gstActive && isValidGstin ? cleanPartyGstin : "",
+          placeOfSupply: posCode || "",
           narration: finalNarration,
-          taxableAmount: inrTotal,
-          gstAmount: 0,
+          taxableAmount: gstActive ? gstBaseInr : inrTotal,
+          gstAmount: gstActive ? gstTotalInr : 0,
+          igstAmount: gstIgstInr,
+          cgstAmount: gstCgstInr,
+          sgstAmount: gstSgstInr,
+          cessAmount: 0,
+          isRcm: gstActive && isRcmGst,
+          isEligibleForItc: gstActive ? isItcEligible : true,
+          gstReturnSection: gstActive ? (isRcmGst ? "B2B_RCM" : isValidGstin ? "B2B" : "") : "",
           tdsAmount: 0,
           currencyCode,
           exchangeRate: fxRate,
-          forexAmount: currencyCode !== "INR" ? fxAmount : 0,
-          lines: [
-            {
-              accountId: drId,
-              debit: inrTotal,
-              credit: 0,
-              currencyCode,
-              exchangeRate: fxRate,
-              forexAmount: currencyCode !== "INR" ? fxAmount : 0,
-              description: finalNarration,
-            },
-            {
-              accountId: crId,
-              debit: 0,
-              credit: inrTotal,
-              currencyCode,
-              exchangeRate: fxRate,
-              forexAmount: currencyCode !== "INR" ? fxAmount : 0,
-              description: finalNarration,
-            },
-          ],
+          forexAmount: currencyCode !== "INR" ? toFx(inrTotal) : 0,
+          lines: linesPayload,
           bankAllocations: [
             {
               bankAccountId: selectedBank.id,
@@ -260,6 +519,7 @@ export function QuickBankEntryModal({
         setLastSavedMsg(savedText);
         setAmountInput("");
         setRefNo("");
+        setGstInvNoInput("");
         setNarration("");
       } else {
         onClose();
@@ -465,6 +725,145 @@ export function QuickBankEntryModal({
             </div>
           </div>
 
+          {/* 5b. Inline GST Option (Bank Charges SAC 997159 / GST Expense Payment for GSTR-2A/2B Recon) */}
+          {entryMode !== "CONTRA" && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 font-bold text-indigo-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeGst}
+                    onChange={(e) => setIncludeGst(e.target.checked)}
+                    className="accent-[#4c3cce]"
+                  />
+                  Include GST (e.g. Bank Charges + GST / Expense ITC for 2A/2B Recon)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIncludeGst(true);
+                    setGstMode("INCLUSIVE");
+                    setGstRatePct(18);
+                    setHsnSacInput("997159");
+                    setIsItcEligible(true);
+                    const bc = entityAccounts.find((a) => /bank\s*charges?/i.test(a.name) && a.account_group === "EXPENSE");
+                    if (bc) setCounterpartyAccountId(bc.id);
+                  }}
+                  className="rounded-full border border-indigo-300 bg-white hover:bg-indigo-100 px-2.5 py-0.5 text-[10px] font-bold text-[#4c3cce]"
+                >
+                  ⚡ Bank Charges 18% (SAC 997159)
+                </button>
+              </div>
+              {includeGst && (
+                <div className="space-y-2 pt-1 border-t border-indigo-200/70">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div>
+                      <label className="block text-[9.5px] font-bold uppercase text-slate-600 mb-0.5">Amount Type</label>
+                      <select
+                        value={gstMode}
+                        onChange={(e) => setGstMode(e.target.value as "INCLUSIVE" | "EXCLUSIVE")}
+                        className="w-full rounded border border-indigo-300 bg-white px-2 py-1 text-[11px] font-semibold"
+                      >
+                        <option value="INCLUSIVE">Inclusive (Matches Bank Debit)</option>
+                        <option value="EXCLUSIVE">Exclusive (+ GST Added)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[9.5px] font-bold uppercase text-slate-600 mb-0.5">GST Rate</label>
+                      <select
+                        value={gstRatePct}
+                        onChange={(e) => setGstRatePct(Number(e.target.value))}
+                        className="w-full rounded border border-indigo-300 bg-white px-2 py-1 text-[11px] font-mono font-bold"
+                      >
+                        {[0, 5, 12, 18, 28].map((rt) => (
+                          <option key={rt} value={rt}>{rt}%</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[9.5px] font-bold uppercase text-slate-600 mb-0.5">Supply Head</label>
+                      <select
+                        value={gstSupplyType}
+                        onChange={(e) => setGstSupplyType(e.target.value as "INTRA" | "INTER")}
+                        className="w-full rounded border border-indigo-300 bg-white px-2 py-1 text-[11px] font-semibold"
+                      >
+                        <option value="INTRA">CGST + SGST (Intra)</option>
+                        <option value="INTER">IGST (Inter-State)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[9.5px] font-bold uppercase text-slate-600 mb-0.5">SAC / HSN</label>
+                      <input
+                        value={hsnSacInput}
+                        onChange={(e) => setHsnSacInput(e.target.value.replace(/[^0-9]/g, "").slice(0, 8))}
+                        placeholder="997159"
+                        className="w-full rounded border border-indigo-300 bg-white px-2 py-1 font-mono text-[11px]"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      value={partyGstinInput}
+                      onChange={(e) => {
+                        const v = e.target.value.toUpperCase().slice(0, 15);
+                        setPartyGstinInput(v);
+                        if (/^[0-9]{2}/.test(v) && ownStateCode) {
+                          setGstSupplyType(v.slice(0, 2) === ownStateCode ? "INTRA" : "INTER");
+                        }
+                      }}
+                      placeholder="Bank / Vendor GSTIN (for 2A/2B)"
+                      className="rounded border border-indigo-300 bg-white px-2 py-1 font-mono text-[11px] uppercase"
+                    />
+                    <input
+                      value={gstInvNoInput}
+                      onChange={(e) => setGstInvNoInput(e.target.value)}
+                      placeholder="Tax Invoice / Advice No."
+                      className="rounded border border-indigo-300 bg-white px-2 py-1 font-mono text-[11px]"
+                    />
+                    <div className="flex items-center gap-3 text-[10.5px] font-semibold text-slate-700 px-1">
+                      <label className="inline-flex items-center gap-1 cursor-pointer">
+                        <input type="checkbox" checked={isRcmGst} onChange={(e) => setIsRcmGst(e.target.checked)} className="accent-[#4c3cce]" />
+                        RCM
+                      </label>
+                      <label className="inline-flex items-center gap-1 cursor-pointer">
+                        <input type="checkbox" checked={isItcEligible} onChange={(e) => setIsItcEligible(e.target.checked)} className="accent-[#4c3cce]" />
+                        ITC Eligible
+                      </label>
+                    </div>
+                  </div>
+                  {((gstSupplyType === "INTER" && !effIgstId) || (gstSupplyType === "INTRA" && (!effCgstId || !effSgstId))) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {gstSupplyType === "INTER" ? (
+                        <select value={effIgstId} onChange={(e) => setIgstAccOverride(e.target.value)} className="rounded border border-amber-400 bg-amber-50 px-2 py-1 text-[10.5px]">
+                          <option value="">Select IGST Ledger...</option>
+                          {taxLedgerChoices.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                        </select>
+                      ) : (
+                        <>
+                          <select value={effCgstId} onChange={(e) => setCgstAccOverride(e.target.value)} className="rounded border border-amber-400 bg-amber-50 px-2 py-1 text-[10.5px]">
+                            <option value="">Select CGST Ledger...</option>
+                            {taxLedgerChoices.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                          </select>
+                          <select value={effSgstId} onChange={(e) => setSgstAccOverride(e.target.value)} className="rounded border border-amber-400 bg-amber-50 px-2 py-1 text-[10.5px]">
+                            <option value="">Select SGST Ledger...</option>
+                            {taxLedgerChoices.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                          </select>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  <div className="text-[10.5px] font-mono text-indigo-950 font-semibold">
+                    Base: ₹{fmtInr(gstBaseInr)} +{" "}
+                    {gstSupplyType === "INTER"
+                      ? `IGST: ₹${fmtInr(gstIgstInr)}`
+                      : `CGST: ₹${fmtInr(gstCgstInr)} + SGST: ₹${fmtInr(gstSgstInr)}`}{" "}
+                    = Total Bank: ₹{fmtInr(inrTotal)}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* 6. Mode, Ref/UTR, Narration */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -515,13 +914,27 @@ export function QuickBankEntryModal({
             <div>
               <span className="font-bold text-indigo-800">Dr</span>{" "}
               <span className="font-semibold text-slate-900">{drAcc?.name || "—"}</span>{" "}
-              <span className="font-mono font-bold text-indigo-900">₹{fmtInr(inrTotal)}</span>
+              <span className="font-mono font-bold text-indigo-900">
+                ₹{fmtInr(gstActive && entryMode === "PAYMENT" ? gstBaseInr : inrTotal)}
+              </span>
+              {gstActive && entryMode === "PAYMENT" && (
+                <span className="ml-1.5 text-indigo-700 font-mono">
+                  + GST ₹{fmtInr(gstTotalInr)}
+                </span>
+              )}
             </div>
             <span className="text-slate-400 font-bold">⇄</span>
             <div>
               <span className="font-bold text-sky-800">Cr</span>{" "}
               <span className="font-semibold text-slate-900">{crAcc?.name || "—"}</span>{" "}
-              <span className="font-mono font-bold text-sky-900">₹{fmtInr(inrTotal)}</span>
+              <span className="font-mono font-bold text-sky-900">
+                ₹{fmtInr(gstActive && entryMode === "RECEIPT" ? gstBaseInr : inrTotal)}
+              </span>
+              {gstActive && entryMode === "RECEIPT" && (
+                <span className="ml-1.5 text-sky-700 font-mono">
+                  + GST ₹{fmtInr(gstTotalInr)}
+                </span>
+              )}
             </div>
           </div>
         </div>
