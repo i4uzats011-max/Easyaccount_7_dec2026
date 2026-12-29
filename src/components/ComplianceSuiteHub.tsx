@@ -126,6 +126,13 @@ export function ComplianceSuiteHub({
   const [vatReturns, setVatReturns] = useState<VatReturnRecord[]>([]);
   const [serviceTaxReturns, setServiceTaxReturns] = useState<ServiceTaxRecord[]>([]);
   const [assessees, setAssessees] = useState<AssesseeClientRecord[]>([]);
+  const [activeClientId, setActiveClientId] = useState<string>("");
+  const activeClient = useMemo(
+    () => assessees.find((a) => a.id === activeClientId) || null,
+    [assessees, activeClientId]
+  );
+  const effectiveEntityName = activeClient?.name || entity?.name || "Company Name";
+  const effectivePan = activeClient?.pan || entity?.pan_number || "PAN_PENDING";
   const [eProceedings, setEProceedings] = useState<EProceedingRecord[]>([]);
   const [practiceSetup, setPracticeSetup] = useState<PracticeSetupConfig>({
     defaultYear: "AY_2026_27",
@@ -262,14 +269,14 @@ export function ComplianceSuiteHub({
   useEffect(() => {
     const tpl = CLIENT_LETTER_TEMPLATES.find((t) => t.id === selectedLetterId) || CLIENT_LETTER_TEMPLATES[0];
     const rendered = renderClientLetter(tpl, {
-      entityName: entity?.name || "Company Name",
-      pan: entity?.pan_number || "PAN_PENDING",
+      entityName: effectiveEntityName,
+      pan: effectivePan,
       gstin: entity?.gstin || "UNREGISTERED",
       fy: letterFy,
     });
     setLetterSubject(rendered.subject);
     setLetterBody(rendered.body);
-  }, [selectedLetterId, letterFy, entity?.name, entity?.pan_number, entity?.gstin]);
+  }, [selectedLetterId, letterFy, effectiveEntityName, effectivePan, entity?.gstin]);
 
   async function handleSaveTask(e: React.FormEvent) {
     e.preventDefault();
@@ -282,7 +289,7 @@ export function ComplianceSuiteHub({
         body: JSON.stringify({
           action: "upsert_task",
           tenantId,
-          title: taskTitle.trim(),
+          title: activeClient ? `[${activeClient.codeNo}] ${taskTitle.trim()}` : taskTitle.trim(),
           category: taskCategory,
           dueDate: taskDueDate,
           assignee: taskAssignee,
@@ -536,10 +543,31 @@ export function ComplianceSuiteHub({
               CA Compliance Suite &amp; Service Profile Hub
             </h3>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              Entity: <strong className="text-slate-700">{entity?.name || "Workspace"}</strong> •{" "}
+              Entity: <strong className="text-slate-700">{effectiveEntityName}</strong> •{" "}
               <span className="font-semibold text-[#4c3cce]">{applicability.summaryNote}</span>
               {applicability.editLogMandatory ? " • 🔒 Rule 11(g) Edit Log Mandatory" : ""}
             </p>
+            {assessees.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="font-semibold text-slate-500">Active Client Context:</span>
+                <select
+                  value={activeClientId}
+                  onChange={(e) => setActiveClientId(e.target.value)}
+                  aria-label="Select active client"
+                  className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-2 py-0.5 font-semibold text-[#4c3cce]"
+                >
+                  <option value="">Default Company ({entity?.name || "Workspace"})</option>
+                  {assessees.filter((a) => !a.isDeactive).map((a) => (
+                    <option key={a.id} value={a.id}>#{a.codeNo} — {a.name} ({a.clientGroup})</option>
+                  ))}
+                </select>
+                {activeClient && (
+                  <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                    Auto-fills Letters, Tasks &amp; DMS
+                  </span>
+                )}
+              </div>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -1274,7 +1302,7 @@ export function ComplianceSuiteHub({
       {subTab === "dms" && (
         <DmsVaultPanel
           tenantId={tenantId}
-          entityName={entity?.name || "Company"}
+          entityName={effectiveEntityName}
           busy={busy}
           setBusy={setBusy}
           onStatus={onStatus}
@@ -1328,7 +1356,7 @@ export function ComplianceSuiteHub({
 
       {subTab === "space" && (
         <CloudSpacePanel
-          entityName={entity?.name || "Company"}
+          entityName={effectiveEntityName}
           stats={storageStats}
           fullBackupPayload={{
             exportedAt: new Date().toISOString(),

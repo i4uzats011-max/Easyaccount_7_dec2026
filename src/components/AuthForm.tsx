@@ -5,6 +5,21 @@ import { Code2, Eye, EyeOff } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth/client";
+import {
+  COMPLIANCE_SERVICE_CATALOG,
+  DEFAULT_COMPLIANCE_PROFILE,
+  type ComplianceServiceKey,
+  type DashboardMode,
+} from "@/lib/compliance-suite";
+
+const SIGNUP_PRESETS: Array<{ label: string; mode: DashboardMode; services: ComplianceServiceKey[] }> = [
+  { label: "ERP Only", mode: "FULL_ERP", services: ["erp", "gst", "audit"] },
+  { label: "Non-ERP / CA Suite", mode: "COMPLIANCE_SUITE", services: ["gst", "itr", "tds", "audit", "roc", "cma", "sft", "xbrl"] },
+  { label: "Both (ERP + CA Suite)", mode: "FULL_ERP", services: DEFAULT_COMPLIANCE_PROFILE.services },
+  { label: "ITR Only", mode: "COMPLIANCE_SUITE", services: ["itr"] },
+  { label: "GST Only", mode: "COMPLIANCE_SUITE", services: ["gst"] },
+  { label: "Tax + TDS", mode: "COMPLIANCE_SUITE", services: ["gst", "itr", "tds"] },
+];
 
 export function AuthForm({ mode }: { mode: string }) {
   const isSignUp = mode === "sign-up";
@@ -30,6 +45,8 @@ export function AuthForm({ mode }: { mode: string }) {
   const [passcodeVerified, setPasscodeVerified] = useState<boolean>(true);
   const [passcodeChecking, setPasscodeChecking] = useState<boolean>(true);
   const [accessCode, setAccessCode] = useState("");
+  const [signupMode, setSignupMode] = useState<DashboardMode>("FULL_ERP");
+  const [signupServices, setSignupServices] = useState<ComplianceServiceKey[]>(DEFAULT_COMPLIANCE_PROFILE.services);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -267,6 +284,14 @@ export function AuthForm({ mode }: { mode: string }) {
         return;
       }
       if (isSignUp) {
+        try {
+          window.localStorage.setItem(
+            "ea_pending_signup_profile",
+            JSON.stringify({ mode: signupMode, services: signupServices })
+          );
+        } catch {
+          // ignore storage unavailability
+        }
         const res = await authClient.signUp.email({
           email,
           password,
@@ -454,6 +479,68 @@ export function AuthForm({ mode }: { mode: string }) {
                   </button>
                 </div>
               </div>
+
+              {isSignUp && (
+                <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-2">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-slate-200">Account Type: ERP, Non-ERP, or Both</span>
+                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                      {signupMode === "COMPLIANCE_SUITE" ? "Non-ERP / CA" : "ERP"} • {signupServices.length}/9
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SIGNUP_PRESETS.map((p) => {
+                      const active =
+                        signupMode === p.mode &&
+                        signupServices.length === p.services.length &&
+                        p.services.every((k) => signupServices.includes(k));
+                      return (
+                        <button
+                          key={p.label}
+                          type="button"
+                          onClick={() => {
+                            setSignupMode(p.mode);
+                            setSignupServices([...p.services]);
+                          }}
+                          className={`rounded-md border px-2 py-1 text-[10px] font-semibold transition ${
+                            active
+                              ? "border-emerald-400 bg-emerald-500/20 text-emerald-200"
+                              : "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500"
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {COMPLIANCE_SERVICE_CATALOG.map((svc) => {
+                      const on = signupServices.includes(svc.key);
+                      return (
+                        <button
+                          key={svc.key}
+                          type="button"
+                          onClick={() => {
+                            const next = on
+                              ? signupServices.filter((k) => k !== svc.key)
+                              : [...signupServices, svc.key];
+                            if (next.length === 0) return;
+                            setSignupServices(next);
+                            setSignupMode(next.includes("erp") ? "FULL_ERP" : "COMPLIANCE_SUITE");
+                          }}
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
+                            on
+                              ? "border-indigo-400/60 bg-indigo-500/20 text-indigo-200"
+                              : "border-slate-800 bg-slate-900 text-slate-500 line-through"
+                          }`}
+                        >
+                          {svc.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {notice && (
                 <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">

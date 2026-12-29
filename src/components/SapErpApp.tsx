@@ -446,6 +446,35 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [firstGstin, setFirstGstin] = useState("");
   const [firstWorkspaceMode, setFirstWorkspaceMode] = useState<DashboardMode>("FULL_ERP");
   const [firstServices, setFirstServices] = useState<ComplianceServiceKey[]>(DEFAULT_COMPLIANCE_PROFILE.services);
+  const [signupPrefilledNote, setSignupPrefilledNote] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const raw = window.localStorage.getItem("ea_pending_signup_profile");
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { mode?: DashboardMode; services?: ComplianceServiceKey[] };
+      const validKeys = new Set<ComplianceServiceKey>(DEFAULT_COMPLIANCE_PROFILE.services);
+      const svcs = Array.isArray(parsed.services)
+        ? parsed.services.filter((k): k is ComplianceServiceKey => validKeys.has(k))
+        : [];
+      if (svcs.length > 0 && (parsed.mode === "FULL_ERP" || parsed.mode === "COMPLIANCE_SUITE")) {
+        const id = window.setTimeout(() => {
+          setFirstWorkspaceMode(parsed.mode!);
+          setFirstServices(svcs);
+          setFirstFeatures((p) => ({
+            ...p,
+            inventory: svcs.includes("erp"),
+            tds: svcs.includes("tds"),
+            financialAccountingAdvanced: svcs.includes("audit") || svcs.includes("cma"),
+          }));
+          setSignupPrefilledNote(true);
+        }, 0);
+        return () => window.clearTimeout(id);
+      }
+    } catch {
+      // ignore invalid storage payload
+    }
+  }, []);
   const [firstConstitution, setFirstConstitution] = useState<LegalConstitutionType>("PROPRIETORSHIP");
   const [firstFeatures, setFirstFeatures] = useState({
     inventory: true,
@@ -1108,6 +1137,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to create business");
       setComplianceProfile({ mode: firstWorkspaceMode, services: firstServices, updatedAt: new Date().toISOString() });
+      try {
+        window.localStorage.removeItem("ea_pending_signup_profile");
+      } catch {
+        // ignore
+      }
+      setSignupPrefilledNote(false);
       setOrgName("");
       setOrgLegalName("");
       setFirstAddress("");
@@ -2084,6 +2119,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="font-bold text-slate-900 text-xs">
                     Step 0: Choose Services for This Profile (Change anytime later)
+                    {signupPrefilledNote && (
+                      <span className="ml-2 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                        Pre-selected from Sign-Up
+                      </span>
+                    )}
                   </label>
                   <span className="rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-bold text-[#4c3cce]">
                     {firstWorkspaceMode === "COMPLIANCE_SUITE" ? "Compliance Suite Only" : "Full ERP"} • {firstServices.length}/9
@@ -2092,11 +2132,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 <div className="flex flex-wrap gap-1.5 text-[11px]">
                   {(
                     [
+                      ["ERP Only", "FULL_ERP", ["erp", "gst", "audit"]],
+                      ["Non-ERP / CA Suite", "COMPLIANCE_SUITE", ["gst", "itr", "tds", "audit", "roc", "cma", "sft", "xbrl"]],
+                      ["Both (ERP + CA Suite)", "FULL_ERP", DEFAULT_COMPLIANCE_PROFILE.services],
                       ["ITR Only", "COMPLIANCE_SUITE", ["itr"]],
                       ["GST Only", "COMPLIANCE_SUITE", ["gst"]],
-                      ["GST + ITR + TDS", "COMPLIANCE_SUITE", ["gst", "itr", "tds"]],
-                      ["CA Suite (All Tax/MCA)", "COMPLIANCE_SUITE", ["gst", "itr", "tds", "audit", "roc", "cma", "sft", "xbrl"]],
-                      ["Full ERP + Compliance", "FULL_ERP", DEFAULT_COMPLIANCE_PROFILE.services],
+                      ["Tax + TDS", "COMPLIANCE_SUITE", ["gst", "itr", "tds"]],
                     ] as Array<[string, DashboardMode, ComplianceServiceKey[]]>
                   ).map(([lbl, m, svcs]) => {
                     const active =

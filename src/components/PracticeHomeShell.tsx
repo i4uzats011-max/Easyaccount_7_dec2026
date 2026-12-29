@@ -62,6 +62,7 @@ export function PracticeHomeShell({
 }: PracticeHomeShellProps) {
   const [leftTab, setLeftTab] = useState<LeftTab>("features");
   const [form, setForm] = useState<PracticeSetupConfig>(practiceSetup);
+  const [showGuide, setShowGuide] = useState(false);
 
   const openTasks = tasks.filter((t) => t.status !== "DONE").slice(0, 5);
 
@@ -268,12 +269,34 @@ export function PracticeHomeShell({
           ) : (
             <p className="text-[10px] text-slate-400">No open tasks. Open Tasks &amp; Calendar to load statutory due dates.</p>
           )}
-          <div className="pt-1 border-t border-slate-100 text-[10px] text-slate-500 flex items-center gap-1">
-            <ShieldCheck className="h-3 w-3 text-emerald-600 shrink-0" />
-            <span className="truncate">{practiceSetup.auditorFirm || "Add CA / Auditor Firm in Setup tab"}</span>
+          <div className="pt-1 border-t border-slate-100 text-[10px] text-slate-500 flex items-center justify-between gap-1">
+            <span className="flex items-center gap-1 min-w-0">
+              <ShieldCheck className="h-3 w-3 text-emerald-600 shrink-0" />
+              <span className="truncate">{practiceSetup.auditorFirm || "Add CA / Auditor Firm in Setup"}</span>
+            </span>
+            <button type="button" onClick={() => setShowGuide((v) => !v)} className="font-bold text-[#4c3cce] hover:underline shrink-0">
+              {showGuide ? "Hide Guide" : "User Guide"}
+            </button>
           </div>
         </div>
       </div>
+
+      {showGuide && (
+        <div className="lg:col-span-12 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 text-[11px] space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold text-[#4c3cce]">Quick Start User Training — ERP, Non-ERP &amp; Multi-Client Flow</span>
+            <a href="/guide" target="_blank" rel="noreferrer" className="rounded bg-[#4c3cce] px-2.5 py-1 text-[10px] font-bold text-white">
+              Open Full Video Academy (10 Modules) ↗
+            </a>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+            <div className="rounded-lg bg-white border border-indigo-100 p-2.5"><strong>1. Sign-Up &amp; Mode:</strong> Verify access code, pick <em>ERP Only</em>, <em>Non-ERP / CA Suite</em>, or <em>Both</em> (change anytime).</div>
+            <div className="rounded-lg bg-white border border-indigo-100 p-2.5"><strong>2. Multi-Client Desk:</strong> Open <em>Client Desk</em> → click <em>+ ADD</em> or <em>Import ITR JSON/XML</em> to manage up to 2,000 clients with Masked PAN.</div>
+            <div className="rounded-lg bg-white border border-indigo-100 p-2.5"><strong>3. Track Filing:</strong> Switch <em>Tax / TDS Q1–Q4 / Bal / ROC / CMA / SFT / GST / 26AS / BRS</em> and click status pill to cycle Pending → Filed → E-Verify.</div>
+            <div className="rounded-lg bg-white border border-indigo-100 p-2.5"><strong>4. Full Books &amp; Backup:</strong> For separate double-entry books, add an Entity via <em>Manage Companies</em>. Export backups regularly in <em>Space</em>.</div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

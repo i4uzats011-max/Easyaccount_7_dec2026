@@ -132,7 +132,11 @@ TASK 3 — INCOME TAX COMPLIANCES, TDS, 3CB/3CD & ITR FILING
                   non-ERP/CA users: TAX (ITR), TDS (Q1-Q4, Forms 140-26Q/138-24Q/144-27Q/143-27EQ/
                   137-24G), BAL (Sch-III + Verify UDIN), ROC, CMA, SFT, PAY, DMS, GST, 26AS/168, BRS
                   + 3-Column Practice Home Shell (PracticeHomeShell.tsx: Features | Utility | Setup
-                  w/ Auditor/TRP/Default Year persistence + 17-App Launcher + Reminders/Backup card).
+                  w/ Auditor/TRP/Default Year persistence + 17-App Launcher + Reminders/Backup card
+                  + inline Quick Start User Training Guide).
+                  + Sign-Up service selector (AuthForm.tsx: ERP Only / Non-ERP CA Suite / Both +
+                  ITR/GST/Tax+TDS + chips) hydrated into onboarding Step 0 + Active Client Context
+                  switcher across Letters, Tasks, DMS & Space backup.
                   (Official ITD e-filing utility upload schema check remains manual.)
 
 ====================================================================
