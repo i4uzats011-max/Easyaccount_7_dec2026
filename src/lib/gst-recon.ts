@@ -232,8 +232,10 @@ export function buildGstReconReport(input: {
   partyProfiles: PartyProfile[];
   /** Optional GL-side DEBIT_NOTE direction map keyed by voucher.id; defaults to INWARD when absent. */
   debitNoteDirections?: Map<string, "OUTWARD" | "INWARD" | "OTHER">;
+  /** Optional GL-side GST split fallback for vouchers where header gst_amount=0 (e.g. Tally XML imports). */
+  glTaxSplits?: Map<string, { taxable: number; igst: number; cgst: number; sgst: number; cess: number; taxTotal: number }>;
 }): GstReconSummaryReport {
-  const { returnType, vouchers, portalRecords, partyProfiles, debitNoteDirections } = input;
+  const { returnType, vouchers, portalRecords, partyProfiles, debitNoteDirections, glTaxSplits } = input;
   const dnDirOf = (v: Voucher): "OUTWARD" | "INWARD" | "OTHER" =>
     debitNoteDirections?.get(v.id) ?? "INWARD";
   const ownStateCode = (input.ownGstin || "").slice(0, 2);
@@ -251,6 +253,7 @@ export function buildGstReconReport(input: {
       return dir === "INWARD";
     }
     if (isOutward) return v.voucher_type === "SALES" || v.voucher_type === "CREDIT_NOTE";
+    if (v.voucher_type === "JOURNAL") return Boolean(glTaxSplits?.has(v.id));
     if (returnType === "GSTR3B") return ["SALES", "CREDIT_NOTE", "PURCHASE", "EXPENSE"].includes(v.voucher_type);
     return v.voucher_type === "PURCHASE" || (v.voucher_type === "EXPENSE" && num(v.gst_amount) > 0);
   });
@@ -304,9 +307,10 @@ export function buildGstReconReport(input: {
 
   for (const p of scopedPortal) {
     const ctin = (p.ctin || "").trim().toUpperCase();
+    const isImpP = p.section === "IMPG" || p.section === "IMPGSEZ";
     const key =
-      p.section === "IMPG" && p.boe_no
-        ? `BOE:${normalizeInvKey(p.boe_no)}`
+      isImpP && (p.boe_no || p.inum)
+        ? `BOE:${normalizeInvKey(p.boe_no || p.inum)}`
         : p.section === "CDNR" || p.section === "CDNUR"
           ? `CDN:${ctin}:${normalizeInvKey(p.inum)}`
           : `${ctin}:${normalizeInvKey(p.inum)}`;
@@ -335,14 +339,26 @@ export function buildGstReconReport(input: {
       : classifyInwardSection(v);
     const sec = ensureSection(secCode);
 
-    const txval = num(v.taxable_amount) * sign;
-    const split = computeTaxSplit(v, ownStateCode);
+    const isImportRow = secCode === "IMPG" || secCode === "IMPGSEZ" || Boolean(v.is_import || v.bill_of_entry_no);
+    const glFallback = !isImportRow && num(v.gst_amount) === 0 ? glTaxSplits?.get(v.id) : undefined;
+    const rawBooksTaxable = isImportRow && num(v.assessable_value) > 0
+      ? num(v.assessable_value)
+      : glFallback
+        ? glFallback.taxable > 0
+          ? glFallback.taxable
+          : Math.max(0, Number((Math.abs(num(v.total_amount)) - glFallback.taxTotal).toFixed(2)))
+        : num(v.taxable_amount);
+    const txval = rawBooksTaxable * sign;
+    const split = glFallback
+      ? { igst: glFallback.igst, cgst: glFallback.cgst, sgst: glFallback.sgst, cess: glFallback.cess, taxTotal: glFallback.taxTotal }
+      : computeTaxSplit(v, ownStateCode);
     const bIgst = split.igst * sign;
     const bCgst = split.cgst * sign;
     const bSgst = split.sgst * sign;
     const bCess = split.cess * sign;
     const bTax = split.taxTotal * sign;
-    const bTot = num(v.total_amount) * sign;
+    // Import Purchase & GL-recovered vouchers enforce Taxable + GST = Invoice Total for reconciliation
+    const bTot = isImportRow || glFallback ? Number((txval + bTax).toFixed(2)) : num(v.total_amount) * sign;
 
     sec.booksCount += 1;
     sec.booksTaxable = Number((sec.booksTaxable + txval).toFixed(2));
@@ -359,22 +375,20 @@ export function buildGstReconReport(input: {
     const partyMaster = partyMap.get(v.party_name.trim().toUpperCase());
     const masterGstin = (partyMaster?.gstin || "").trim().toUpperCase();
 
-    // Detect uncertain / master conflict first
-    let uncertainReason = v.gst_uncertain_reason || "";
+    // Detect real uncertain / master conflict (ignore stale UNCERTAIN badge when reason is empty and data is valid!)
+    let uncertainReason = (v.gst_uncertain_reason || "").trim();
     if (!uncertainReason && v.is_import && !v.bill_of_entry_no) {
       uncertainReason = "Missing Bill of Entry (BOE) No for Customs Import";
     } else if (!uncertainReason && g && !verifyGstinChecksum(g)) {
       uncertainReason = `Invalid GSTIN format/checksum (${g})`;
     } else if (!uncertainReason && !vIsOutward && !v.is_import && bTax > 0 && !g) {
       uncertainReason = "Taxable purchase missing Supplier GSTIN (B2B vs Unregistered)";
-    } else if (!uncertainReason && v.gst_recon_status === "UNCERTAIN") {
-      uncertainReason = "Flagged Uncertain — verify HSN, GST Rate, or Place of Supply";
     }
 
     const hasMasterConflict = Boolean(masterGstin && g && masterGstin !== g);
 
     const lookupKey =
-      secCode === "IMPG" && v.bill_of_entry_no
+      isImportRow && v.bill_of_entry_no
         ? `BOE:${normalizeInvKey(v.bill_of_entry_no)}`
         : secCode === "CDNR" || secCode === "CDNUR"
           ? `CDN:${g}:${normalizeInvKey(invNo)}`
@@ -396,7 +410,8 @@ export function buildGstReconReport(input: {
       pCgst = num(matchedPortal.camt);
       pSgst = num(matchedPortal.samt);
       pTax = Number((pIgst + pCgst + pSgst + num(matchedPortal.csamt)).toFixed(2));
-      pTot = num(matchedPortal.val);
+      const rawPTot = num(matchedPortal.val);
+      pTot = isImportRow || Math.abs(rawPTot) <= 0.01 ? Number((pTaxable + pTax).toFixed(2)) : rawPTot;
       portalPeriod = toMmYyyy(matchedPortal.ret_period || "") || matchedPortal.ret_period || portalPeriod;
 
       const diffTaxable = Math.abs(Math.abs(txval) - Math.abs(pTaxable));
@@ -414,7 +429,11 @@ export function buildGstReconReport(input: {
         reason = `Books period ${postingPeriod} vs Portal ${portalPeriod}`;
       } else if (diffTaxable <= 1 && diffTax <= 1) {
         bucket = "RECONCILED";
-        reason = "Exact Match";
+        reason = isImportRow
+          ? "Exact Match (Import Taxable + GST = Invoice)"
+          : glFallback
+            ? "Exact Match (Recovered from GL Tax Lines)"
+            : "Exact Match";
       } else {
         bucket = "MISMATCHED";
         reason = `Tax diff ₹${signedDispTaxDiff} | Taxable diff ₹${signedDispTaxableDiff}`;
@@ -481,7 +500,11 @@ export function buildGstReconReport(input: {
     const pSgst = num(p.samt);
     const pCess = num(p.csamt);
     const pTax = Number((pIgst + pCgst + pSgst + pCess).toFixed(2));
-    const pTot = num(p.val);
+    const rawPTot = num(p.val);
+    const pTot =
+      secCode === "IMPG" || secCode === "IMPGSEZ" || Math.abs(rawPTot) <= 0.01
+        ? Number((pTaxable + pTax).toFixed(2))
+        : rawPTot;
 
     sec.portalCount += 1;
     sec.portalTaxable = Number((sec.portalTaxable + pTaxable).toFixed(2));

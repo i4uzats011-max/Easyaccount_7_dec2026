@@ -882,7 +882,7 @@ export async function POST(request: Request) {
       tables.forEach((t, i) => {
         const d = (results[i].data as Record<string, unknown>) ?? {};
         const inner = (d.data as Record<string, unknown>) ?? d;
-        merged[t] = inner[t] ?? inner.b2b ?? inner.cdn ?? [];
+        merged[t] = inner[t] ?? (Array.isArray(inner) ? inner : []);
         merged[`_${t}_raw`] = results[i].data;
       });
       return NextResponse.json({

@@ -6016,13 +6016,13 @@ export function SalesInvoiceStudio({
             ? ` + PDF mapped (${attachedMeta.names.join(", ")}) ✓`
             : "";
         onStatus(
-          `Your data has been properly saved and secured. ${isServiceJvPost ? "Service JV " : ""}${createdVoucher.voucher_number} (${savedLoc2} • ₹${formatInr(computed.grandTotal)})${mappedSuffix}`
+          `Your entry has been saved successfully ✓ — ${isServiceJvPost ? "Service JV " : ""}${createdVoucher.voucher_number} (${savedLoc2} • ₹${formatInr(computed.grandTotal)})${mappedSuffix}`
         );
         dispatch(setRecentSavedIds({ voucherId: createdVoucher.id }));
         dispatch(
           notifySaveSuccess({
             kind: "VOUCHER",
-            title: `Your data has been properly saved and secured (${createdVoucher.voucher_number}) ✓`,
+            title: `Your entry has been saved successfully ✓ (${createdVoucher.voucher_number})`,
             subtitle: `Saved in: ${savedLoc2} • ${partyName || "Walk-in Party"} • Total: ${activeCurrency.symbol}${formatInr(computed.grandTotal)}${
               attachedMeta.savedCount > 0 ? ` • PDF: ${attachedMeta.names.join(", ")}` : ""
             }`,

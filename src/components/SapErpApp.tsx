@@ -1804,7 +1804,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       setPayGstApplied(null);
       setPayGstConfig(null);
       setPayGstMode("NON_GST");
-      setStatusBanner(`Saved ${gstMeta ? (gstMeta.isImport ? "Import GST " : "GST ") : ""}${json.voucher.voucher_number} (₹${fmt(total)})`);
+      setStatusBanner(`Your entry has been saved successfully ✓ — ${gstMeta ? (gstMeta.isImport ? "Import GST " : "GST ") : ""}${json.voucher.voucher_number} (₹${fmt(total)})`);
       await reloadWorkspace();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Voucher error");
@@ -8277,8 +8277,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             <CheckCircle2 className="h-5 w-5 text-emerald-100 shrink-0 mt-0.5" />
             <div className="min-w-0">
               <div className="text-xs font-extrabold tracking-wide uppercase text-emerald-100">
-                {/saved|posted|created|entry|voucher|recorded|imported|archived/i.test(statusBanner)
-                  ? "✓ Your entry is saved!"
+                {/saved|posted|created|updated|altered|entry|voucher|recorded|imported|archived/i.test(statusBanner)
+                  ? "Your entry has been saved successfully ✓"
                   : "✓ Done!"}
               </div>
               <div className="text-xs font-semibold leading-snug break-words">

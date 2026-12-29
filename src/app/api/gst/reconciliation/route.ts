@@ -44,14 +44,21 @@ function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
   if (!raw || typeof raw !== "object") return out;
 
   const pushInv = (section: string, ctin: string, partyName: string, inv: Record<string, unknown>) => {
-    const inum = String(inv.inum || inv.nt_num || inv.ntnum || inv.boenum || inv.invoiceNumber || "");
+    const boeObj = inv.boe && typeof inv.boe === "object" ? (inv.boe as Record<string, unknown>) : undefined;
+    const isImpSec = section === "IMPG" || section === "IMPGSEZ";
+    const boeNoRaw = String(
+      inv.boenum || inv.benum || inv.boe_no || inv.docnum || boeObj?.boenum || boeObj?.benum || boeObj?.docnum || ""
+    ).trim();
+    const inum = String(
+      inv.inum || inv.nt_num || inv.ntnum || boeNoRaw || inv.invoiceNumber || ""
+    ).trim();
     if (!inum) return;
     const items = Array.isArray(inv.itms) ? (inv.itms as Array<Record<string, unknown>>) : [];
-    let txval = Number(inv.txval ?? 0);
-    let iamt = Number(inv.iamt ?? inv.igst ?? 0);
+    let txval = Number(inv.txval ?? inv.taxable_value ?? boeObj?.txval ?? 0);
+    let iamt = Number(inv.iamt ?? inv.igst ?? boeObj?.iamt ?? boeObj?.igst ?? 0);
     let camt = Number(inv.camt ?? inv.cgst ?? 0);
     let samt = Number(inv.samt ?? inv.sgst ?? 0);
-    let csamt = Number(inv.csamt ?? inv.cess ?? 0);
+    let csamt = Number(inv.csamt ?? inv.cess ?? boeObj?.csamt ?? boeObj?.cess ?? 0);
 
     if (items.length > 0 && txval === 0) {
       for (const it of items) {
@@ -64,7 +71,10 @@ function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
       }
     }
 
-    let val = Number(inv.val ?? txval + iamt + camt + samt + csamt);
+    const computedInvTotal = Number((txval + iamt + camt + samt + csamt).toFixed(2));
+    const rawVal = Number(inv.val ?? boeObj?.val ?? 0);
+    // For Import Purchase (IMPG / IMPGSEZ) or when portal omits/zeroes val: Invoice Total = Taxable + GST
+    let val = isImpSec || !Number.isFinite(rawVal) || rawVal === 0 ? computedInvTotal : rawVal;
     // GSTR-1/2A/2B Credit Notes (ntty/typ = "C") carry positive JSON values but reduce outward tax / inward ITC.
     // Storing them negative keeps GSTR-2B Table 8A, section sums, varianceTax, and IMS auto-book guards exact.
     if (section === "CDNR" || section === "CDNUR") {
@@ -81,9 +91,9 @@ function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
     out.push({
       section,
       ctin: (ctin || String(inv.ctin || "")).toUpperCase(),
-      partyName: partyName || String(inv.trdnm || inv.partyName || ""),
+      partyName: partyName || String(inv.trdnm || inv.partyName || (isImpSec ? "Customs Import" : "")),
       inum,
-      idt: String(inv.idt || inv.nt_dt || inv.boedt || ""),
+      idt: String(inv.idt || inv.nt_dt || inv.boedt || inv.bedt || inv.refdt || inv.docdt || boeObj?.boedt || boeObj?.bedt || ""),
       pos: String(inv.pos || ""),
       txval: Number(txval.toFixed(2)),
       iamt: Number(iamt.toFixed(2)),
@@ -91,8 +101,8 @@ function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
       samt: Number(samt.toFixed(2)),
       csamt: Number(csamt.toFixed(2)),
       val: Number(val.toFixed(2)),
-      boeNo: String(inv.boenum || inv.boeNo || ""),
-      portCode: String(inv.portcd || inv.portCode || ""),
+      boeNo: boeNoRaw || (isImpSec ? inum : ""),
+      portCode: String(inv.portcd || inv.portcode || inv.portCode || boeObj?.portcd || boeObj?.portcode || ""),
       imsAction: "PENDING",
     });
   };
@@ -130,7 +140,20 @@ function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
     if (!Array.isArray(arr)) continue;
     const sec = impKey.toUpperCase();
     for (const inv of arr as Array<Record<string, unknown>>) {
-      pushInv(sec, "", String(inv.trdnm || "Customs Import"), inv);
+      const nestedList = Array.isArray(inv.boe)
+        ? (inv.boe as Array<Record<string, unknown>>)
+        : Array.isArray(inv.impg)
+          ? (inv.impg as Array<Record<string, unknown>>)
+          : Array.isArray(inv.inv)
+            ? (inv.inv as Array<Record<string, unknown>>)
+            : null;
+      if (nestedList && nestedList.length > 0) {
+        const ctin = String(inv.ctin || "");
+        const trdnm = String(inv.trdnm || inv.cname || "Customs Import");
+        for (const sub of nestedList) pushInv(sec, ctin, trdnm, sub);
+      } else {
+        pushInv(sec, String(inv.ctin || ""), String(inv.trdnm || inv.cname || "Customs Import"), inv);
+      }
     }
   }
 
@@ -218,7 +241,7 @@ export async function GET(request: Request) {
   const eConds = [eq(entities.tenant_id, tenantId)];
   if (scopedEntityId) eConds.push(eq(entities.id, scopedEntityId));
 
-  const [vRows, portalRows, parties, entityRows, dnDirRes, availVchRes, availPortalRes] = await Promise.all([
+  const [vRows, portalRows, parties, entityRows, dnDirRes, glTaxRes, availVchRes, availPortalRes] = await Promise.all([
     db.select().from(vouchers).where(and(...vConds)).orderBy(desc(vouchers.posting_date)),
     db.select().from(gstPortalRecords).where(and(...pConds)),
     db
@@ -253,6 +276,37 @@ export async function GET(request: Request) {
       .catch(() => ({ rows: [] })),
     db
       .execute(sql`
+        SELECT v.id,
+          COALESCE(SUM(CASE WHEN coa.name ~* '\\migst\\M' AND (coa.sub_group ~* '(duties|tax|gst)' OR coa.name ~* '(input|output|igst\\s*\\d)') THEN GREATEST(jl.debit, jl.credit) ELSE 0 END), 0)::text AS igst,
+          COALESCE(SUM(CASE WHEN coa.name ~* '\\mcgst\\M' AND (coa.sub_group ~* '(duties|tax|gst)' OR coa.name ~* '(input|output|cgst\\s*\\d)') THEN GREATEST(jl.debit, jl.credit) ELSE 0 END), 0)::text AS cgst,
+          COALESCE(SUM(CASE WHEN coa.name ~* '\\m(sgst|utgst)\\M' AND (coa.sub_group ~* '(duties|tax|gst)' OR coa.name ~* '(input|output|sgst\\s*\\d|utgst\\s*\\d)') THEN GREATEST(jl.debit, jl.credit) ELSE 0 END), 0)::text AS sgst,
+          COALESCE(SUM(CASE WHEN coa.name ~* '\\mcess\\M' AND (coa.sub_group ~* '(duties|tax|gst)' OR coa.name ~* '(input|output|cess)') THEN GREATEST(jl.debit, jl.credit) ELSE 0 END), 0)::text AS cess,
+          COALESCE(SUM(CASE WHEN (coa.account_group IN ('EXPENSE','REVENUE') OR coa.sub_group ~* '(fixed asset|purchase|sales)') AND coa.name !~* 'round\\s*off' AND coa.name !~* '\\m(igst|cgst|sgst|utgst|cess)\\M' THEN GREATEST(jl.debit, jl.credit) ELSE 0 END), 0)::text AS base_amt
+        FROM vouchers v
+        INNER JOIN journal_lines jl ON jl.voucher_id = v.id
+        INNER JOIN chart_of_accounts coa ON coa.id = jl.account_id
+        WHERE v.tenant_id = ${tenantId}::uuid
+          AND v.status = 'POSTED'
+          AND COALESCE(v.gst_amount, 0) = 0
+          AND v.is_import = false
+          AND v.voucher_type IN ('SALES','PURCHASE','CREDIT_NOTE','DEBIT_NOTE','EXPENSE','JOURNAL')
+          ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+          ${from ? sql`AND v.posting_date >= ${from}` : sql``}
+          ${to ? sql`AND v.posting_date <= ${to}` : sql``}
+        GROUP BY v.id
+        HAVING COALESCE(SUM(CASE WHEN coa.name ~* '\\m(igst|cgst|sgst|utgst|cess)\\M' AND (coa.sub_group ~* '(duties|tax|gst)' OR coa.name ~* '(input|output|\\m(igst|cgst|sgst|utgst)\\s*\\d)') THEN GREATEST(jl.debit, jl.credit) ELSE 0 END), 0) > 0
+          AND (
+            MIN(v.voucher_type) <> 'JOURNAL'
+            OR (
+              COALESCE(MIN(v.party_gstin), '') <> ''
+              AND COALESCE(SUM(CASE WHEN coa.name ~* '\\m(igst|cgst|sgst|utgst|cess)\\M' AND (coa.sub_group ~* '(duties|tax|gst)' OR coa.name ~* 'input') THEN jl.debit ELSE 0 END), 0) > 0
+              AND COALESCE(SUM(CASE WHEN (coa.account_group IN ('EXPENSE','REVENUE') OR coa.sub_group ~* '(fixed asset|purchase|sales)') AND coa.name !~* 'round\\s*off' AND coa.name !~* '\\m(igst|cgst|sgst|utgst|cess)\\M' THEN GREATEST(jl.debit, jl.credit) ELSE 0 END), 0) > 0
+            )
+          )
+      `)
+      .catch(() => ({ rows: [] })),
+    db
+      .execute(sql`
         SELECT DISTINCT SUBSTRING(v.posting_date, 6, 2) || SUBSTRING(v.posting_date, 1, 4) AS p
         FROM vouchers v
         WHERE v.tenant_id = ${tenantId}::uuid
@@ -278,6 +332,25 @@ export async function GET(request: Request) {
     dnDirMap.set(String(r.id), dir);
   }
 
+  const glTaxSplits = new Map<string, { taxable: number; igst: number; cgst: number; sgst: number; cess: number; taxTotal: number }>();
+  for (const r of (glTaxRes.rows ?? []) as Array<{ id: string; igst: string; cgst: string; sgst: string; cess: string; base_amt: string }>) {
+    const igst = Number(Number(r.igst || 0).toFixed(2));
+    const cgst = Number(Number(r.cgst || 0).toFixed(2));
+    const sgst = Number(Number(r.sgst || 0).toFixed(2));
+    const cess = Number(Number(r.cess || 0).toFixed(2));
+    const taxTotal = Number((igst + cgst + sgst + cess).toFixed(2));
+    if (taxTotal > 0) {
+      glTaxSplits.set(String(r.id), {
+        taxable: Number(Number(r.base_amt || 0).toFixed(2)),
+        igst,
+        cgst,
+        sgst,
+        cess,
+        taxTotal,
+      });
+    }
+  }
+
   const availPeriodSet = new Set<string>();
   for (const r of (availVchRes.rows ?? []) as Array<{ p?: string }>) {
     if (r.p && /^(0[1-9]|1[0-2])\d{4}$/.test(r.p)) availPeriodSet.add(r.p);
@@ -300,6 +373,7 @@ export async function GET(request: Request) {
     portalRecords: portalRows,
     partyProfiles: parties,
     debitNoteDirections: dnDirMap,
+    glTaxSplits,
   });
 
   const gstr9And9c = buildGstr9And9cArchitecture({
@@ -389,8 +463,8 @@ export async function POST(request: Request) {
 
       for (const row of extracted) {
         const match = bookVouchers.find((v) => {
-          if (row.section === "IMPG" && row.boeNo) {
-            return normalizeInvKey(v.bill_of_entry_no) === normalizeInvKey(row.boeNo);
+          if ((row.section === "IMPG" || row.section === "IMPGSEZ") && (row.boeNo || row.inum)) {
+            return normalizeInvKey(v.bill_of_entry_no) === normalizeInvKey(row.boeNo || row.inum);
           }
           if (!row.ctin || row.ctin.trim().length < 15) return false;
           const ctinMatch = (v.party_gstin || "").trim().toUpperCase() === row.ctin.trim().toUpperCase();
@@ -402,6 +476,11 @@ export async function POST(request: Request) {
         let reconStatus = "PORTAL_ONLY";
         if (match) {
           matchedCount++;
+          const isImpRow = row.section === "IMPG" || row.section === "IMPGSEZ" || Boolean(match.is_import || match.bill_of_entry_no);
+          const matchTaxable = isImpRow && Number(match.assessable_value || 0) > 0
+            ? Number(match.assessable_value)
+            : Number(match.taxable_amount || 0);
+          const diffTaxable = Math.abs(Math.abs(matchTaxable) - Math.abs(row.txval));
           const diffTax = Math.abs(
             Math.abs(Number(match.gst_amount || 0)) - Math.abs(row.iamt + row.camt + row.samt + row.csamt)
           );
@@ -409,7 +488,7 @@ export async function POST(request: Request) {
           reconStatus =
             vPeriod !== retPeriod
               ? "PERIOD_MISMATCH"
-              : diffTax <= 1
+              : diffTaxable <= 1 && diffTax <= 1
                 ? "RECONCILED"
                 : "MISMATCHED";
 
