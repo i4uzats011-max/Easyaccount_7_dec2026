@@ -399,6 +399,9 @@ export function GstWorkspacePanel({
   const [toPincode, setToPincode] = useState("");
   const [distanceKm, setDistanceKm] = useState("0");
   const [vehicleNo, setVehicleNo] = useState("");
+  const [ewbTransporterId, setEwbTransporterId] = useState("");
+  const [ewbTransporterName, setEwbTransporterName] = useState("");
+  const [ewbPartAOnly, setEwbPartAOnly] = useState(false);
   const [hsnCode, setHsnCode] = useState("");
   const [itemName, setItemName] = useState("Goods / Equipment");
   const [gstinVerifyInput, setGstinVerifyInput] = useState("");
@@ -2848,14 +2851,14 @@ export function GstWorkspacePanel({
                   <option value="3">3 — Bill From / Dispatch From (Godown Dispatch)</option>
                   <option value="4">4 — Combined 4-Party (Bill+Dispatch &amp; Bill+Ship)</option>
                 </select>
-                <select value={ewbTransMode} onChange={(e) => setEwbTransMode(Number(e.target.value))} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold">
+                <select value={ewbTransMode} disabled={ewbPartAOnly} onChange={(e) => setEwbTransMode(Number(e.target.value))} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold disabled:bg-slate-100 disabled:text-slate-400">
                   {EWAY_TRANS_MODES.map((tm) => (
                     <option key={tm.id} value={tm.id}>
                       Mode: {tm.label}
                     </option>
                   ))}
                 </select>
-                <select value={ewbVehicleType} onChange={(e) => setEwbVehicleType(e.target.value as "R" | "O")} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold">
+                <select value={ewbVehicleType} disabled={ewbPartAOnly} onChange={(e) => setEwbVehicleType(e.target.value as "R" | "O")} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold disabled:bg-slate-100 disabled:text-slate-400">
                   {EWAY_VEHICLE_TYPES.map((vt) => (
                     <option key={vt.code} value={vt.code}>
                       Cargo: {vt.label}
@@ -2863,7 +2866,13 @@ export function GstWorkspacePanel({
                   ))}
                 </select>
                 <input value={ewbDocNo} onChange={(e) => setEwbDocNo(e.target.value)} placeholder="Doc / Invoice / Challan / BOE #" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
-                <input value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value.toUpperCase())} placeholder="Vehicle No (e.g. DL01GC1234)" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase" />
+                <input value={ewbTransporterId} maxLength={15} onChange={(e) => setEwbTransporterId(e.target.value.toUpperCase())} placeholder={ewbPartAOnly ? "Transporter ID / GSTIN (Required *)" : "Transporter ID / GSTIN (Optional)"} className={`rounded-lg border px-2.5 py-1.5 font-mono uppercase ${ewbPartAOnly && !ewbTransporterId.trim() ? "border-amber-400 bg-amber-50/40" : "border-slate-300"}`} />
+                <input value={ewbTransporterName} onChange={(e) => setEwbTransporterName(e.target.value)} placeholder="Transporter Name (Optional)" className="rounded-lg border border-slate-300 px-2.5 py-1.5" />
+                <input value={vehicleNo} disabled={ewbPartAOnly} onChange={(e) => setVehicleNo(e.target.value.toUpperCase())} placeholder={ewbPartAOnly ? "Disabled — Part-A Only (Trans ID)" : "Vehicle No (optional w/ Trans ID)"} className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono uppercase disabled:bg-slate-100 disabled:text-slate-400" />
+                <label className="sm:col-span-3 inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-[11px] font-semibold text-emerald-950 cursor-pointer">
+                  <input type="checkbox" checked={ewbPartAOnly} onChange={(e) => setEwbPartAOnly(e.target.checked)} className="accent-emerald-600" />
+                  Generate without Vehicle No. (Part-A Only — via Transporter ID; omits transMode to prevent NIC Error 303)
+                </label>
                 <input value={hsnCode} onChange={(e) => setHsnCode(e.target.value.replace(/\D/g, "").slice(0, 8))} placeholder="HSN Code" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
                 <input value={fromPincode} onChange={(e) => setFromPincode(normalizePincode(e.target.value))} placeholder="From PIN" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
                 <input value={toPincode} onChange={(e) => setToPincode(normalizePincode(e.target.value))} placeholder="To PIN" className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono" />
@@ -2876,10 +2885,10 @@ export function GstWorkspacePanel({
                 )}
               </div>
               <div className="flex flex-wrap gap-2">
-                <button type="button" disabled={busy || !isValidIndianPincode(fromPincode) || !isValidIndianPincode(toPincode)} onClick={() => callGsp("ewaybill_generate", { subSupplyType: ewbSubSupplyType, subSupplyDesc: ewbSubSupplyDesc, docType: ewbDocType, transMode: ewbTransMode, vehicleType: ewbVehicleType, docNo: sanitizeNicDocNo(ewbDocNo) || ewbDocNo, taxableAmount: Number(ewbTaxableVal || 0), gstRate: ewbDocType === "BIL" ? 0 : Number(ewbGstRate || 0) })} className="rounded-lg bg-[#4c3cce] px-4 py-2 font-semibold text-white">
-                  Generate E-Way Bill
+                <button type="button" disabled={busy || !isValidIndianPincode(fromPincode) || !isValidIndianPincode(toPincode)} onClick={() => { const isPartA = ewbPartAOnly || Boolean(ewbTransporterId.trim() && !sanitizeNicVehicleNo(vehicleNo) && ewbTransMode === 1); callGsp("ewaybill_generate", { subSupplyType: ewbSubSupplyType, subSupplyDesc: ewbSubSupplyDesc, docType: ewbDocType, partAOnly: isPartA, transMode: isPartA ? "" : ewbTransMode, vehicleNo: isPartA ? "" : sanitizeNicVehicleNo(vehicleNo), ...(isPartA || !sanitizeNicVehicleNo(vehicleNo) ? {} : { vehicleType: ewbVehicleType }), transporterId: ewbTransporterId.trim().toUpperCase(), transporterName: ewbTransporterName.trim(), docNo: sanitizeNicDocNo(ewbDocNo) || ewbDocNo, taxableAmount: Number(ewbTaxableVal || 0), gstRate: ewbDocType === "BIL" ? 0 : Number(ewbGstRate || 0) }); }} className="rounded-lg bg-[#4c3cce] px-4 py-2 font-semibold text-white">
+                  {ewbPartAOnly ? "Generate Part-A E-Way Bill" : "Generate E-Way Bill"}
                 </button>
-                <button type="button" disabled={busy || !isValidIndianPincode(fromPincode) || !isValidIndianPincode(toPincode)} onClick={() => callGsp("ewaybill_validate", { subSupplyType: ewbSubSupplyType, docType: ewbDocType, transMode: ewbTransMode, vehicleType: ewbVehicleType })} className="rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 font-semibold text-emerald-800">
+                <button type="button" disabled={busy || !isValidIndianPincode(fromPincode) || !isValidIndianPincode(toPincode)} onClick={() => { const isPartA = ewbPartAOnly || Boolean(ewbTransporterId.trim() && !sanitizeNicVehicleNo(vehicleNo) && ewbTransMode === 1); callGsp("ewaybill_validate", { subSupplyType: ewbSubSupplyType, docType: ewbDocType, partAOnly: isPartA, transMode: isPartA ? "" : ewbTransMode, vehicleNo: isPartA ? "" : sanitizeNicVehicleNo(vehicleNo), transporterId: ewbTransporterId.trim().toUpperCase(), vehicleType: ewbVehicleType }); }} className="rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 font-semibold text-emerald-800">
                   Validate Payload Only
                 </button>
                 <button
@@ -2910,7 +2919,9 @@ export function GstWorkspacePanel({
                       toStateCode: indianPincodeToState(toPincode)?.stateCode ?? fromSt,
                       transMode: ewbTransMode,
                       transDistanceKm: Number(distanceKm || 0),
-                      vehicleNo: sanitizeNicVehicleNo(vehicleNo),
+                      transporterId: ewbTransporterId.trim().toUpperCase(),
+                      transporterName: ewbTransporterName.trim(),
+                      vehicleNo: ewbPartAOnly ? "" : sanitizeNicVehicleNo(vehicleNo),
                       vehicleType: ewbVehicleType,
                       items: [{ name: itemName || "Goods", hsnCode: hsnCode || "", qty: 1, unit: "PCS", taxableAmount: Number(ewbTaxableVal || 0), igstRate: rate }],
                     });

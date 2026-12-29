@@ -290,6 +290,7 @@ export function buildNicEwayBillPayload(input: {
   actToStateCode?: number;
   transactionType?: 1 | 2 | 3 | 4; // 1=Regular, 2=BillTo-ShipTo, 3=BillFrom-DispatchFrom, 4=Combo
   transMode?: "1" | "2" | "3" | "4" | ""; // 1=Road, 2=Rail, 3=Air, 4=Ship; omit/blank for Part-A-only Transporter ID bill
+  partAOnly?: boolean; // Explicit Part-A Only (Transporter ID without Vehicle No.)
   transDistance: number;
   transporterId?: string;
   transporterName?: string;
@@ -440,13 +441,32 @@ export function buildNicEwayBillPayload(input: {
   const cleanTransDocDate = input.transDocDate ? toDmyDateIst(input.transDocDate) : "";
   const subTypeStr = String(input.subSupplyType);
   // Official NIC Error 303 rule:
-  // When Transporter ID is given WITHOUT a Vehicle No. (Part-A slip only, Road or no LR Doc),
-  // transMode / vehicleNo / vehicleType / transDocNo / transDocDate MUST be omitted/blank!
+  // When generating Part-A Only (explicitly requested OR Transporter ID without Vehicle No. for Road/blank Doc),
+  // transMode / vehicleNo / vehicleType / transDocNo / transDocDate MUST be omitted!
   const isPartAOnlyWithTransporter = Boolean(
-    cleanTransId &&
-      !cleanVehicle &&
-      (!cleanTransDocNo || !input.transMode || input.transMode === "1")
+    input.partAOnly ||
+      (cleanTransId &&
+        !cleanVehicle &&
+        (!cleanTransDocNo || !input.transMode || input.transMode === "1"))
   );
+  const effectiveVehicle = isPartAOnlyWithTransporter ? "" : cleanVehicle;
+  // Official NIC Error 643 rule (ACT_STATE_MISMATCH):
+  // For Import BOE (fromStateCode=99 "Other Country") cleared from an Indian port (actFromStateCode=01..38),
+  // transactionType=1 (Regular) triggers NIC warning/error 643. Auto-promote to 3 (Bill From - Dispatch From)
+  // or 4 (Combination) when Ship To also differs from Bill To.
+  const rawTxType = input.transactionType ?? 1;
+  const effectiveTransactionType: 1 | 2 | 3 | 4 =
+    isImport && fromStcd === 99 && actFromState !== 99
+      ? rawTxType === 2 || rawTxType === 4 || actToState !== toStcd
+        ? 4
+        : 3
+      : rawTxType === 1 && actFromState !== fromStcd && actToState !== toStcd
+        ? 4
+        : rawTxType === 1 && actFromState !== fromStcd
+          ? 3
+          : rawTxType === 1 && actToState !== toStcd
+            ? 2
+            : rawTxType;
 
   return {
     supplyType: input.supplyType,
@@ -482,7 +502,7 @@ export function buildNicEwayBillPayload(input: {
     toPincode: validToPin,
     actToStateCode: actToState,
     toStateCode: toStcd,
-    transactionType: input.transactionType ?? 1,
+    transactionType: effectiveTransactionType,
     totalValue: baseTaxable,
     cgstValue,
     sgstValue,
@@ -498,7 +518,7 @@ export function buildNicEwayBillPayload(input: {
     ...(cleanTransName ? { transporterName: cleanTransName } : {}),
     ...(!isPartAOnlyWithTransporter && cleanTransDocNo ? { transDocNo: cleanTransDocNo } : {}),
     ...(!isPartAOnlyWithTransporter && cleanTransDocNo && cleanTransDocDate ? { transDocDate: cleanTransDocDate } : {}),
-    ...(cleanVehicle ? { vehicleNo: cleanVehicle, vehicleType: input.vehicleType || "R" } : {}),
+    ...(effectiveVehicle ? { vehicleNo: effectiveVehicle, vehicleType: input.vehicleType || "R" } : {}),
     mainHsnCode: items[0]?.hsnCode || 0,
     itemList: items,
   };

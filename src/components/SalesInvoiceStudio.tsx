@@ -61,6 +61,7 @@ import {
 } from "@/lib/hsn-catalog";
 import {
   hasRequiredEwayCreds,
+  isValidNicTransporterId,
   normalizeNicUqc,
   sanitizeNicDocNo,
   sanitizeNicVehicleNo,
@@ -8223,7 +8224,7 @@ export function SalesInvoiceStudio({
       onError("Add at least 1 item before downloading E-Way Bill JSON.");
       return;
     }
-    const isImpBoe = !isSales && (isImportExportContext || Boolean(boeNumber.trim()));
+    const isImpBoe = !isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()));
     if (isImpBoe) {
       const portCode = boePortCode.trim().toUpperCase();
       const portMeta = ICD_PORT_DIRECTORY[portCode];
@@ -8556,7 +8557,7 @@ export function SalesInvoiceStudio({
     }
   }
 
-  async function handleGenerateEwayBill(opts?: { testMode?: boolean; credsSavedJustNow?: boolean }) {
+  async function handleGenerateEwayBill(opts?: { testMode?: boolean; credsSavedJustNow?: boolean; partAOnly?: boolean }) {
     if (!currentEntity) {
       const msg = "Select a company before generating an E-Way Bill.";
       setEwbError(msg);
@@ -8665,6 +8666,27 @@ export function SalesInvoiceStudio({
       const impOtherValue = Number((computed.fineAmt || 0).toFixed(2));
       const impTotInvValue = Number((impTotalValue + impIgstValue + impOtherValue).toFixed(2));
 
+      const cleanTransIdSubmit = ewbTransporterId.trim().toUpperCase();
+      const rawVehSubmit = sanitizeNicVehicleNo(ewbVehicleNo);
+      const isPartAOnlySubmit = Boolean(
+        opts?.partAOnly || (cleanTransIdSubmit && !rawVehSubmit && (!lrNo.trim() || ewbTransMode === "1"))
+      );
+      if (!isTest && opts?.partAOnly && (!cleanTransIdSubmit || !isValidNicTransporterId(cleanTransIdSubmit))) {
+        throw new Error("Enter a valid 15-char Transporter ID / GSTIN to generate an E-Way Bill without Vehicle No. (Part-A Only).");
+      }
+      const cleanVehSubmit = isPartAOnlySubmit ? "" : rawVehSubmit;
+      const effTxType = isImpBoe
+        ? portStateCode > 0
+          ? shipToState && entityStateCode && shipToState !== entityStateCode
+            ? 4
+            : 3
+          : showShipTo && consigneeAddress && shipToState !== entityStateCode
+            ? 2
+            : 1
+        : showShipTo && consigneeAddress
+          ? 2
+          : 1;
+
       const res = await fetch("/api/gst/gsp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -8673,16 +8695,13 @@ export function SalesInvoiceStudio({
           entityId: currentEntity.id,
           gstin: (currentEntity.gstin || consigneeGstin || "").trim().toUpperCase(),
           testMode: isTest,
+          partAOnly: isPartAOnlySubmit,
           supplyType: isSales ? "O" : "I",
           subSupplyType: isImpBoe ? "2" : isSales && isImportExportContext ? "3" : "1",
           docType: ewbDocType,
           docNo: invNo,
           docDate,
-          transactionType: isImpBoe
-            ? (portStateCode && entityStateCode && shipToState && shipToState !== entityStateCode ? 2 : 1)
-            : showShipTo && consigneeAddress
-              ? 2
-              : 1,
+          transactionType: effTxType,
           fromGstin: isImpBoe ? "URP" : isSales ? currentEntity.gstin || "" : partyGstin || "",
           fromTrdName: isImpBoe
             ? (dispatchFromName || partyName || "OVERSEAS SUPPLIER").trim()
@@ -8721,14 +8740,14 @@ export function SalesInvoiceStudio({
           cessValue: isImpBoe ? 0 : Number((computed.cessTotal * computed.fxRate).toFixed(2)),
           otherValue: isImpBoe ? impOtherValue : Number((computed.roundVal * computed.fxRate).toFixed(2)),
           totInvValue: isImpBoe ? impTotInvValue : Number((computed.grandTotal * computed.fxRate).toFixed(2)),
-          transMode: ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1") ? "" : ewbTransMode,
+          transMode: isPartAOnlySubmit ? "" : ewbTransMode,
           transDistance: effectiveDist,
-          transporterId: ewbTransporterId.trim().toUpperCase(),
+          transporterId: cleanTransIdSubmit,
           transporterName: ewbTransporterName.trim(),
-          transDocNo: lrNo.trim(),
-          ...(lrNo.trim() ? { transDocDate: docDate } : {}),
-          vehicleNo: sanitizeNicVehicleNo(ewbVehicleNo),
-          ...(sanitizeNicVehicleNo(ewbVehicleNo) ? { vehicleType: ewbVehicleType } : {}),
+          transDocNo: isPartAOnlySubmit ? "" : lrNo.trim(),
+          ...(!isPartAOnlySubmit && lrNo.trim() ? { transDocDate: docDate } : {}),
+          vehicleNo: cleanVehSubmit,
+          ...(cleanVehSubmit ? { vehicleType: ewbVehicleType } : {}),
           salesHeadName,
           itemList: isImpBoe
             ? impItemList
@@ -8803,7 +8822,7 @@ export function SalesInvoiceStudio({
         );
       }
       setEwbResult(
-        `${json.recoveredFromDuplicate ? "Recovered existing" : "E-Way Bill Generated"}: ${ewbNo}${
+        `${json.recoveredFromDuplicate ? "Recovered existing" : json.partAOnly ? "Part-A E-Way Bill Generated (Transporter ID)" : "E-Way Bill Generated"}: ${ewbNo}${
           json.resolvedDistanceKm ? ` (${json.resolvedDistanceKm} km)` : ""
         }`
       );
@@ -8811,7 +8830,7 @@ export function SalesInvoiceStudio({
 
       const targetId = savedInvoice?.id ?? alteringVoucher?.id;
       if (targetId) {
-        const cleanVehSave = sanitizeNicVehicleNo(ewbVehicleNo);
+        const cleanVehSave = isPartAOnlySubmit ? "" : cleanVehSubmit;
         const patchRes = await fetch("/api/accounting/vouchers", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -8864,7 +8883,7 @@ export function SalesInvoiceStudio({
     }
   }
 
-  async function handleGenerateEinvoice(opts?: { testMode?: boolean; credsSavedJustNow?: boolean }) {
+  async function handleGenerateEinvoice(opts?: { testMode?: boolean; credsSavedJustNow?: boolean; partAOnly?: boolean }) {
     if (!currentEntity) return;
     const isTest = opts?.testMode ?? false;
     if (!isTest && !opts?.credsSavedJustNow && !hasRequiredEwayCreds(currentEntity)) {
@@ -8917,14 +8936,29 @@ export function SalesInvoiceStudio({
           otherCharges: computed.additionalChargesNet,
           roundOff: computed.roundVal,
           totInvValue: computed.grandTotal,
-          transMode: ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1") ? "" : ewbTransMode,
+          partAOnly: Boolean(
+            opts?.partAOnly || (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
+          ),
+          transMode:
+            opts?.partAOnly || (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
+              ? ""
+              : ewbTransMode,
           transDistance: Number(ewbDistanceKm) || 0,
           transporterId: ewbTransporterId.trim().toUpperCase() || undefined,
           transporterName: ewbTransporterName.trim() || undefined,
-          transDocNo: lrNo.trim() || undefined,
-          transDocDate: lrNo.trim() ? docDate : undefined,
-          vehicleNo: sanitizeNicVehicleNo(ewbVehicleNo) || undefined,
-          vehicleType: ewbVehicleType,
+          transDocNo:
+            opts?.partAOnly || (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
+              ? undefined
+              : lrNo.trim() || undefined,
+          transDocDate:
+            !(opts?.partAOnly || (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))) && lrNo.trim()
+              ? docDate
+              : undefined,
+          vehicleNo:
+            opts?.partAOnly || (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
+              ? undefined
+              : sanitizeNicVehicleNo(ewbVehicleNo) || undefined,
+          ...(sanitizeNicVehicleNo(ewbVehicleNo) && !opts?.partAOnly ? { vehicleType: ewbVehicleType } : {}),
           itemList: computed.rowDetails.map((r) => {
             const picked = resolveMlHsCode({
               explicitHsn: r.hsnCode,
@@ -21555,7 +21589,7 @@ export function SalesInvoiceStudio({
         irnNo={savedInvoice?.irn_no || (alteringVoucher as { irn_no?: string } | null)?.irn_no || ""}
         irnAckNo={savedInvoice?.irn_ack_no || (alteringVoucher as { irn_ack_no?: string } | null)?.irn_ack_no || ""}
         irnAckDate={savedInvoice?.irn_ack_date || (alteringVoucher as { irn_ack_date?: string } | null)?.irn_ack_date || ""}
-        isImportBoe={!isSales && (isImportExportContext || Boolean(boeNumber.trim()))}
+        isImportBoe={!isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))}
         boeDocNo={boeNumber.trim() || supplierInvoiceNo.trim()}
         boeDate={postingDate}
         boePortCode={boePortCode.trim().toUpperCase()}

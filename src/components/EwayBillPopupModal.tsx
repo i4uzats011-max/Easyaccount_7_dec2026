@@ -98,8 +98,8 @@ export interface EwayBillPopupModalProps {
   // Actions
   onVerifyGstin: (target: "dispatch" | "ship" | "transporter", gstin: string) => Promise<void>;
   onSavePartAB: () => void;
-  onGenerateEway: (opts?: { testMode?: boolean; credsSavedJustNow?: boolean }) => void;
-  onGenerateEinvoice?: (opts?: { testMode?: boolean; credsSavedJustNow?: boolean }) => void;
+  onGenerateEway: (opts?: { testMode?: boolean; credsSavedJustNow?: boolean; partAOnly?: boolean }) => void;
+  onGenerateEinvoice?: (opts?: { testMode?: boolean; credsSavedJustNow?: boolean; partAOnly?: boolean }) => void;
   irnNo?: string;
   irnAckNo?: string;
   irnAckDate?: string;
@@ -151,6 +151,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   const [credSaving, setCredSaving] = useState(false);
   const [credMsg, setCredMsg] = useState<string | null>(null);
   const [useSandboxMode, setUseSandboxMode] = useState(false);
+  const [partAOnlyMode, setPartAOnlyMode] = useState(false);
   const [savedLocally, setSavedLocally] = useState<{ user: string; hasPass: boolean; hasKey: boolean } | null>(null);
   const [pendingAction, setPendingAction] = useState<"EWAY" | "IRN">("EWAY");
 
@@ -216,9 +217,9 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
         if (andRun) {
           setShowCredsPanel(false);
           if (pendingAction === "IRN" && props.onGenerateEinvoice) {
-            props.onGenerateEinvoice({ testMode: useSandboxMode, credsSavedJustNow: true });
+            props.onGenerateEinvoice({ testMode: useSandboxMode, credsSavedJustNow: true, partAOnly: effectivePartAOnly });
           } else {
-            props.onGenerateEway({ testMode: useSandboxMode, credsSavedJustNow: true });
+            props.onGenerateEway({ testMode: useSandboxMode, credsSavedJustNow: true, partAOnly: effectivePartAOnly });
           }
         }
       } else {
@@ -232,10 +233,13 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   const cleanVeh = sanitizeNicVehicleNo(props.vehicleNo);
   const cleanDriverMob = (props.driverMobile || "").replace(/\D/g, "").slice(0, 10);
   const driverMobValid = !cleanDriverMob || /^[6-9]\d{9}$/.test(cleanDriverMob);
-  const vehFormatValid = !cleanVeh || isValidNicVehicleNo(cleanVeh);
   const transIdTrim = props.transporterId.trim().toUpperCase();
   const transIdValid = !transIdTrim || isValidNicTransporterId(transIdTrim);
-  const vehInfo = cleanVeh
+  const effectivePartAOnly = Boolean(
+    partAOnlyMode || (transIdTrim && transIdValid && !cleanVeh && (props.transMode === "1" || !props.lrNo.trim()))
+  );
+  const vehFormatValid = effectivePartAOnly || !cleanVeh || isValidNicVehicleNo(cleanVeh);
+  const vehInfo = !effectivePartAOnly && cleanVeh
     ? evaluateVehicleCapacityAndInsurance(
         cleanVeh,
         Number(props.cargoWeightKg || 0),
@@ -270,17 +274,18 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
     fromAddr1: props.dispatchFromAddress || impPortMeta?.addr1 || "",
     fromPlace: props.pinDistanceMeta?.fromPlace || impPortMeta?.place || props.dispatchFromState || props.dispatchFromAddress,
     fromPincode: effFromPinForCheck,
-    fromStateCode: props.isImportBoe ? fromStateNum || 99 : fromStateNum,
+    fromStateCode: props.isImportBoe ? 99 : fromStateNum,
     toGstin: props.shipToGstin.trim().toUpperCase(),
     toAddr1: props.shipToAddress,
     toPlace: props.pinDistanceMeta?.toPlace || props.shipToState || props.shipToAddress,
     toPincode: props.toPincode,
     toStateCode: toStateNum,
-    transMode: props.transMode,
+    transMode: effectivePartAOnly ? "" : props.transMode,
+    partAOnly: effectivePartAOnly,
     transDistance: distNum,
-    vehicleNo: cleanVeh,
+    vehicleNo: effectivePartAOnly ? "" : cleanVeh,
     transporterId: transIdTrim,
-    transDocNo: props.lrNo,
+    transDocNo: effectivePartAOnly ? "" : props.lrNo,
     items: props.items && props.items.length > 0 ? preflightItems : [{ hsnCode: "9999", taxableAmount: props.taxableTotal }],
   });
 
@@ -289,7 +294,9 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
     isValidIndianPincode(props.toPincode) &&
     Boolean(props.dispatchFromAddress.trim()) &&
     Boolean(props.shipToAddress.trim());
-  const partBReady = Boolean((transIdTrim && transIdValid) || (cleanVeh && vehFormatValid));
+  const partBReady = effectivePartAOnly
+    ? Boolean(transIdTrim && transIdValid)
+    : Boolean((transIdTrim && transIdValid) || (cleanVeh && vehFormatValid));
 
   async function triggerVerify(target: "dispatch" | "ship" | "transporter", gstin: string) {
     setVerifyingTarget(target);
@@ -392,8 +399,8 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
         transMode: Number(props.transMode) || 1,
         transporterId: transIdTrim,
         transporterName: props.transporterName.trim(),
-        transDocNo: props.lrNo.trim(),
-        vehicleNo: cleanVeh,
+        transDocNo: effectivePartAOnly ? "" : props.lrNo.trim(),
+        vehicleNo: effectivePartAOnly ? "" : cleanVeh,
         vehicleType: props.vehicleType,
         transDistanceKm: Math.max(0, Math.round(distNum)),
       });
@@ -422,8 +429,8 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
       transDistanceKm: Math.max(0, Math.round(distNum)),
       transporterId: transIdTrim,
       transporterName: props.transporterName.trim(),
-      transDocNo: props.lrNo.trim(),
-      vehicleNo: cleanVeh,
+      transDocNo: effectivePartAOnly ? "" : props.lrNo.trim(),
+      vehicleNo: effectivePartAOnly ? "" : cleanVeh,
       vehicleType: props.vehicleType,
       items:
         props.items && props.items.length > 0
@@ -492,7 +499,11 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                   : "bg-white/80 text-amber-950 border-amber-700/40"
               }`}
             >
-              Part-B {partBReady ? "Ready ✓" : "Add Vehicle/Trans ID"}
+              {effectivePartAOnly
+                ? partBReady
+                  ? "Part-A Only (Trans ID) ✓"
+                  : "Enter Valid Trans ID"
+                : `Part-B ${partBReady ? "Ready ✓" : "Add Vehicle/Trans ID"}`}
             </span>
             <button
               type="button"
@@ -685,10 +696,15 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {/* Dispatch From */}
             <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-900 flex items-center gap-1">
                   <MapPin className="h-3.5 w-3.5 text-[#4c3cce]" /> Part-A · Dispatch From
                 </span>
+                {props.isImportBoe && (
+                  <span className="rounded-full border border-indigo-300 bg-indigo-50 px-2 py-0.5 text-[9.5px] font-bold text-indigo-900">
+                    Import BOE · URP (99) → Port State {fromStateNum ? String(fromStateNum).padStart(2, "0") : "—"} (TxType {fromStateNum && toStateNum && fromStateNum !== toStateNum ? "3/4" : "3"})
+                  </span>
+                )}
               </div>
               <input
                 value={props.dispatchFromName}
@@ -829,17 +845,52 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
 
           {/* PART-B: TRANSPORTER & VEHICLE DETAILS */}
           <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3">
-            <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
-              <Truck className="h-3.5 w-3.5 text-amber-600" /> Part-B · Transporter &amp; Vehicle Details
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-900 flex items-center gap-1.5">
+                <Truck className="h-3.5 w-3.5 text-amber-600" /> Part-B · Transporter &amp; Vehicle Details
+              </div>
+              <div className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5 text-[10.5px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setPartAOnlyMode(false)}
+                  className={`rounded-md px-2.5 py-1 transition ${
+                    !partAOnlyMode
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  With Vehicle No. (Part-A + B)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPartAOnlyMode(true)}
+                  className={`rounded-md px-2.5 py-1 transition ${
+                    partAOnlyMode
+                      ? "bg-emerald-600 text-white shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Without Vehicle No. (Transporter ID)
+                </button>
+              </div>
             </div>
+
+            {effectivePartAOnly && (
+              <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-950 font-semibold">
+                Part-A Only Mode active — <strong>Vehicle No., Transport Mode &amp; LR Doc</strong> are omitted from the NIC API call (prevents Error <code>303: Vehicle number is required</code>). Enter a valid 15-char <strong>Transporter ID / GSTIN</strong> below so the transporter can update Part-B later.
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
-                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Transport Mode</label>
+                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                  Transport Mode {effectivePartAOnly ? "(Omitted for Part-A)" : ""}
+                </label>
                 <select
                   value={props.transMode}
+                  disabled={partAOnlyMode}
                   onChange={(e) => props.onChangeTransMode(e.target.value as "1" | "2" | "3" | "4")}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold disabled:bg-slate-100 disabled:text-slate-400"
                 >
                   <option value="1">1 — Road</option>
                   <option value="2">2 — Rail</option>
@@ -848,14 +899,22 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                 </select>
               </div>
               <div>
-                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Transporter ID / GSTIN</label>
+                <label className={`block text-[10px] font-bold mb-0.5 ${effectivePartAOnly ? "text-emerald-800" : "text-slate-500"}`}>
+                  Transporter ID / GSTIN {effectivePartAOnly ? "(Required *)" : ""}
+                </label>
                 <div className="flex gap-1">
                   <input
                     value={props.transporterId}
                     onChange={(e) => props.onChangeTransporterId(e.target.value.toUpperCase())}
                     placeholder="15-char GSTIN / TRANSIN"
                     maxLength={15}
-                    className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs uppercase"
+                    className={`flex-1 rounded-lg border px-2.5 py-1.5 font-mono text-xs uppercase ${
+                      transIdTrim && !transIdValid
+                        ? "border-rose-400 bg-rose-50"
+                        : effectivePartAOnly && !transIdTrim
+                          ? "border-amber-400 bg-amber-50/40"
+                          : "border-slate-300 bg-white"
+                    }`}
                   />
                   <button
                     type="button"
@@ -867,6 +926,11 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                     {verifyingTarget === "transporter" ? "..." : "Verify"}
                   </button>
                 </div>
+                {transIdTrim && !transIdValid && (
+                  <div className="text-[10px] text-rose-600 font-semibold mt-0.5">
+                    Invalid 15-char GSTIN / TRANSIN format
+                  </div>
+                )}
               </div>
               <div>
                 <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Transporter Name</label>
@@ -881,16 +945,19 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
-                <label className={`block text-[10px] font-bold mb-0.5 ${transIdTrim && transIdValid ? "text-emerald-700" : "text-slate-500"}`}>
-                  {transIdTrim && transIdValid
-                    ? "Vehicle No. (Optional — Transporter ID entered ✓)"
-                    : "Vehicle No. (Optional if Transporter ID given)"}
+                <label className={`block text-[10px] font-bold mb-0.5 ${effectivePartAOnly ? "text-emerald-700" : "text-slate-500"}`}>
+                  {partAOnlyMode
+                    ? "Vehicle No. (Disabled — Part-A Only)"
+                    : transIdTrim && transIdValid
+                      ? "Vehicle No. (Optional — Transporter ID entered ✓)"
+                      : "Vehicle No. (Optional if Transporter ID given)"}
                 </label>
                 <input
                   value={props.vehicleNo}
+                  disabled={partAOnlyMode}
                   onChange={(e) => props.onChangeVehicleNo(e.target.value.toUpperCase())}
-                  placeholder={transIdTrim && transIdValid ? "Optional — leave blank for Part-A only" : "e.g. DL01AB1234 (optional w/ Trans ID)"}
-                  className={`w-full rounded-lg border px-2.5 py-1.5 font-mono text-xs font-bold uppercase ${
+                  placeholder={partAOnlyMode ? "Omitted — Transporter adds Part-B" : transIdTrim && transIdValid ? "Optional — leave blank for Part-A only" : "e.g. DL01AB1234 (optional w/ Trans ID)"}
+                  className={`w-full rounded-lg border px-2.5 py-1.5 font-mono text-xs font-bold uppercase disabled:bg-slate-100 disabled:text-slate-400 ${
                     vehFormatValid ? "border-slate-300 bg-white" : "border-rose-400 bg-rose-50"
                   }`}
                 />
@@ -901,23 +968,29 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                 )}
               </div>
               <div>
-                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">Vehicle Type</label>
+                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                  Vehicle Type {effectivePartAOnly ? "(Omitted)" : ""}
+                </label>
                 <select
                   value={props.vehicleType}
+                  disabled={partAOnlyMode}
                   onChange={(e) => props.onChangeVehicleType(e.target.value as "R" | "O")}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:bg-slate-100 disabled:text-slate-400"
                 >
                   <option value="R">Regular (200 km / day)</option>
                   <option value="O">Over Dimensional Cargo — ODC (20 km / day)</option>
                 </select>
               </div>
               <div>
-                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">LR / GR / Transport Doc No.</label>
+                <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                  LR / GR / Transport Doc No. {effectivePartAOnly ? "(Omitted for Part-A)" : ""}
+                </label>
                 <input
                   value={props.lrNo}
+                  disabled={partAOnlyMode}
                   onChange={(e) => props.onChangeLrNo(e.target.value)}
-                  placeholder="LR / Bilty / Airway No."
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                  placeholder={partAOnlyMode ? "Omitted for Part-A Only" : "LR / Bilty / Airway No."}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs disabled:bg-slate-100 disabled:text-slate-400"
                 />
               </div>
             </div>
@@ -1084,7 +1157,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                     setCredMsg("Save your NIC IRP User ID & Password once — reused automatically for every future E-Invoice & E-Way Bill.");
                     return;
                   }
-                  props.onGenerateEinvoice?.({ testMode: useSandboxMode });
+                  props.onGenerateEinvoice?.({ testMode: useSandboxMode, partAOnly: effectivePartAOnly });
                 }}
                 className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
               >
@@ -1094,7 +1167,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
             )}
             <button
               type="button"
-              disabled={props.busy || !vehFormatValid || !transIdValid}
+              disabled={props.busy || !vehFormatValid || !transIdValid || (partAOnlyMode && !useSandboxMode && !transIdTrim)}
               onClick={() => {
                 if (!hasRequiredCreds && !useSandboxMode) {
                   setPendingAction("EWAY");
@@ -1102,12 +1175,18 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                   setCredMsg("Save your E-Way API User ID, Password (and optional API Key) once — we will store them encrypted & reuse them permanently.");
                   return;
                 }
-                props.onGenerateEway({ testMode: useSandboxMode });
+                props.onGenerateEway({ testMode: useSandboxMode, partAOnly: effectivePartAOnly });
               }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
             >
               <Truck className="h-3.5 w-3.5" />
-              {props.busy ? "Generating..." : props.ewayBillNo ? "Re-verify / Update EWB" : "Generate E-Way Bill"}
+              {props.busy
+                ? "Generating..."
+                : props.ewayBillNo
+                  ? "Re-verify / Update EWB"
+                  : effectivePartAOnly
+                    ? "Generate Part-A E-Way Bill"
+                    : "Generate E-Way Bill"}
             </button>
           </div>
         </div>

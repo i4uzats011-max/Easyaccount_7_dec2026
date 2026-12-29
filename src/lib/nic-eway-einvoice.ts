@@ -454,6 +454,7 @@ export function validateEwayPreflight(input: {
   toPincode?: string | number;
   toStateCode: number;
   transMode: string;
+  partAOnly?: boolean;
   transDistance: number;
   vehicleNo?: string;
   transporterId?: string;
@@ -512,7 +513,7 @@ export function validateEwayPreflight(input: {
     errors.push("Transport Distance must be between 0 (NIC auto) and 4,000 km.");
   }
 
-  const veh = sanitizeNicVehicleNo(input.vehicleNo);
+  const veh = input.partAOnly ? "" : sanitizeNicVehicleNo(input.vehicleNo);
   const transId = String(input.transporterId || "").trim().toUpperCase();
   if (veh && !isValidNicVehicleNo(veh)) {
     errors.push(`Vehicle No. "${veh}" is invalid (expected e.g. DL01AB1234 or 22BH1234AA).`);
@@ -520,10 +521,13 @@ export function validateEwayPreflight(input: {
   if (transId && !isValidNicTransporterId(transId)) {
     errors.push(`Transporter ID / GSTIN "${transId}" is invalid (expected 15-char GSTIN or TRANSIN).`);
   }
-  if (String(input.transMode) === "1" && !veh && !transId) {
+  if (input.partAOnly) {
+    if (!transId) {
+      errors.push("Enter a valid 15-char Transporter ID / GSTIN to generate an E-Way Bill without Vehicle No. (Part-A Only).");
+    }
+  } else if (String(input.transMode) === "1" && !veh && !transId) {
     errors.push("Road E-Way Bill requires either Vehicle No. (Part-B) OR 15-char Transporter ID (Part-A only).");
-  }
-  if (["2", "3", "4"].includes(String(input.transMode)) && !String(input.transDocNo || "").trim() && !transId) {
+  } else if (["2", "3", "4"].includes(String(input.transMode)) && !String(input.transDocNo || "").trim() && !transId) {
     errors.push("Rail / Air / Ship E-Way Bill requires Transport Doc No. (RR/AWB/BL) or Transporter ID.");
   }
 
@@ -612,6 +616,7 @@ export interface NicEinvoiceBuildInput {
     transId?: string;
     transName?: string;
     transMode?: string;
+    partAOnly?: boolean;
     distance?: number;
     transDocNo?: string;
     transDocDt?: string;
@@ -804,16 +809,23 @@ export function buildNicEinvoiceV11Payload(input: NicEinvoiceBuildInput) {
   }
 
   if (input.ewbDetails && (input.ewbDetails.vehNo || input.ewbDetails.transId)) {
-    const cleanVeh = sanitizeNicVehicleNo(input.ewbDetails.vehNo);
+    const cleanTransId = input.ewbDetails.transId?.trim().toUpperCase() || "";
+    const rawVeh = sanitizeNicVehicleNo(input.ewbDetails.vehNo);
+    const cleanTransDocNo = input.ewbDetails.transDocNo ? sanitizeNicText(input.ewbDetails.transDocNo, 15) : "";
+    const rawMode = String(input.ewbDetails.transMode || "");
+    const isPartAOnly = Boolean(
+      input.ewbDetails.partAOnly ||
+        (cleanTransId && !rawVeh && (!cleanTransDocNo || !rawMode || rawMode === "1"))
+    );
+    const cleanVeh = isPartAOnly ? "" : rawVeh;
     payload.EwbDtls = {
-      ...(input.ewbDetails.transId ? { TransId: input.ewbDetails.transId.trim().toUpperCase() } : {}),
+      ...(cleanTransId ? { TransId: cleanTransId } : {}),
       ...(input.ewbDetails.transName ? { TransName: sanitizeNicText(input.ewbDetails.transName, 100) } : {}),
-      TransMode: String(input.ewbDetails.transMode || "1"),
+      ...(!isPartAOnly && rawMode ? { TransMode: rawMode } : {}),
       Distance: Math.max(0, Math.min(4000, Math.round(Number(input.ewbDetails.distance || 0)))),
-      ...(input.ewbDetails.transDocNo ? { TransDocNo: sanitizeNicText(input.ewbDetails.transDocNo, 15) } : {}),
-      ...(input.ewbDetails.transDocDt ? { TransDocDt: toDmyDateIst(input.ewbDetails.transDocDt) } : {}),
-      ...(cleanVeh ? { VehNo: cleanVeh } : {}),
-      VehType: input.ewbDetails.vehType || "R",
+      ...(!isPartAOnly && cleanTransDocNo ? { TransDocNo: cleanTransDocNo } : {}),
+      ...(!isPartAOnly && cleanTransDocNo && input.ewbDetails.transDocDt ? { TransDocDt: toDmyDateIst(input.ewbDetails.transDocDt) } : {}),
+      ...(cleanVeh ? { VehNo: cleanVeh, VehType: input.ewbDetails.vehType || "R" } : {}),
     };
   }
 

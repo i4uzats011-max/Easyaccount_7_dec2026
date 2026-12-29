@@ -2897,10 +2897,15 @@ export function UtilitiesPanel({
                       </span>
                         <input
                           value={vehicleNo}
-                          placeholder="e.g. DL1GC1234"
+                          placeholder={transporterId.trim() ? "Leave blank (Part-A Only)" : "e.g. DL1GC1234"}
                           onChange={(e) => setVehicleNo(e.target.value.toUpperCase())}
                           className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono uppercase"
                         />
+                        {transporterId.trim() && !vehicleNo.trim() && (
+                          <span className="block text-[10px] font-semibold text-emerald-700">
+                            Part-A Only ✓ — Vehicle No. not required with Transporter ID
+                          </span>
+                        )}
                       </label>
                       <label className="space-y-1">
                         <span className="font-bold text-slate-700 flex items-center justify-between">

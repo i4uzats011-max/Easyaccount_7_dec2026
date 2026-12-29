@@ -9,6 +9,7 @@ import {
   buildNicEinvoiceV11Payload,
   extractEinvoiceFromResponse,
   extractEwbFromResponse,
+  isValidNicTransporterId,
   isValidNicVehicleNo,
   parseNicGspError,
   resolveNicStateCode,
@@ -231,16 +232,28 @@ export async function POST(request: Request) {
         ? String(body.transMode)
         : "1") as "1" | "2" | "3" | "4";
       const cleanTransId = String(body.transporterId ?? "").trim().toUpperCase();
-      const cleanVeh = sanitizeNicVehicleNo(
-        String(body.vehicleNo ?? (testMode && !cleanTransId ? "MH01AB1234" : ""))
+      const partAOnlyRequested = body.partAOnly === true;
+      const rawVeh = sanitizeNicVehicleNo(
+        String(body.vehicleNo ?? (testMode && !cleanTransId && !partAOnlyRequested ? "MH01AB1234" : ""))
       );
       const cleanTransName = String(body.transporterName ?? "").trim();
       const cleanTransDocNo = String(body.transDocNo ?? "").trim();
       const cleanTransDocDate = cleanTransDocNo && body.transDocDate ? String(body.transDocDate) : undefined;
       const isPartAOnlyWithTransId = Boolean(
-        cleanTransId && !cleanVeh && (!cleanTransDocNo || resolvedTransMode === "1")
+        partAOnlyRequested ||
+          (cleanTransId && !rawVeh && (!cleanTransDocNo || resolvedTransMode === "1"))
       );
+      const cleanVeh = isPartAOnlyWithTransId ? "" : rawVeh;
       const rawSubSupplyDesc = typeof body.subSupplyDesc === "string" ? body.subSupplyDesc.trim() : undefined;
+
+      if (!testMode && partAOnlyRequested && (!cleanTransId || !isValidNicTransporterId(cleanTransId))) {
+        return NextResponse.json(
+          {
+            error: "Enter a valid 15-char Transporter ID / GSTIN to generate an E-Way Bill without Vehicle No. (Part-A Only).",
+          },
+          { status: 400 }
+        );
+      }
 
       if (!testMode && (!effectiveGstin || !effectiveUser || !effectivePass)) {
         return NextResponse.json(
@@ -280,6 +293,7 @@ export async function POST(request: Request) {
             ? Number(body.transactionType)
             : 1) as 1 | 2 | 3 | 4,
           transMode: isPartAOnlyWithTransId ? "" : resolvedTransMode,
+          partAOnly: isPartAOnlyWithTransId,
           transDistance: dist,
           transporterId: cleanTransId || undefined,
           transporterName: cleanTransName || undefined,
@@ -323,7 +337,8 @@ export async function POST(request: Request) {
         toPlace: nicPayload.toPlace,
         toPincode: nicPayload.toPincode,
         toStateCode: nicPayload.actToStateCode || nicPayload.toStateCode,
-        transMode: resolvedTransMode,
+        transMode: isPartAOnlyWithTransId ? "" : resolvedTransMode,
+        partAOnly: isPartAOnlyWithTransId,
         transDistance: Number(nicPayload.transDistance) || 0,
         vehicleNo: nicPayload.vehicleNo,
         transporterId: cleanTransId,
@@ -420,6 +435,7 @@ export async function POST(request: Request) {
           ewayDate: extracted.ewayDate || undefined,
           ewayValidUntil: extracted.ewayValidUntil || undefined,
           ewayQrPayload: extracted.ewayQrPayload || undefined,
+          partAOnly: isPartAOnlyWithTransId,
           recoveredFromDuplicate,
           preflightWarnings: preflight.warnings,
           needsCredentials: !res.ok && parsedErr.needsCredentials,
@@ -1208,16 +1224,26 @@ export async function POST(request: Request) {
         totInvValueOverride: body.totInvValue !== undefined ? Number(body.totInvValue) : undefined,
         ewbDetails:
           body.vehicleNo || body.transporterId
-            ? {
-                transId: typeof body.transporterId === "string" ? body.transporterId : undefined,
-                transName: typeof body.transporterName === "string" ? body.transporterName : undefined,
-                transMode: typeof body.transMode === "string" ? body.transMode : "1",
-                distance: Number(body.transDistance ?? 0),
-                transDocNo: typeof body.transDocNo === "string" ? body.transDocNo : undefined,
-                transDocDt: typeof body.transDocDate === "string" ? body.transDocDate : undefined,
-                vehNo: typeof body.vehicleNo === "string" ? body.vehicleNo : undefined,
-                vehType: body.vehicleType === "O" ? "O" : "R",
-              }
+            ? (() => {
+                const ewbTransId = typeof body.transporterId === "string" ? body.transporterId.trim().toUpperCase() : "";
+                const ewbVeh = typeof body.vehicleNo === "string" ? sanitizeNicVehicleNo(body.vehicleNo) : "";
+                const ewbDocNo = typeof body.transDocNo === "string" ? body.transDocNo.trim() : "";
+                const ewbMode = typeof body.transMode === "string" ? body.transMode : "";
+                const ewbPartAOnly = Boolean(
+                  body.partAOnly === true || (ewbTransId && !ewbVeh && (!ewbDocNo || !ewbMode || ewbMode === "1"))
+                );
+                return {
+                  transId: ewbTransId || undefined,
+                  transName: typeof body.transporterName === "string" ? body.transporterName : undefined,
+                  transMode: ewbPartAOnly ? "" : ewbMode || "1",
+                  partAOnly: ewbPartAOnly,
+                  distance: Number(body.transDistance ?? 0),
+                  transDocNo: ewbPartAOnly ? undefined : ewbDocNo || undefined,
+                  transDocDt: !ewbPartAOnly && ewbDocNo && typeof body.transDocDate === "string" ? body.transDocDate : undefined,
+                  vehNo: ewbPartAOnly ? undefined : ewbVeh || undefined,
+                  vehType: body.vehicleType === "O" ? "O" : "R",
+                };
+              })()
             : undefined,
       });
 
@@ -1529,14 +1555,24 @@ export async function POST(request: Request) {
 
     case "ewaybill_from_irn": {
       const irn = String(body.irn ?? "").trim();
-      const vehicleNo = sanitizeNicVehicleNo(String(body.vehicleNo ?? ""));
+      const transId = String(body.transId ?? body.transporterId ?? "").trim().toUpperCase();
+      const rawVeh = sanitizeNicVehicleNo(String(body.vehicleNo ?? ""));
+      const transDocNo = String(body.transDocNo ?? "").trim();
+      const rawMode = String(body.transMode ?? "");
+      const isPartAOnly = Boolean(
+        body.partAOnly === true || (transId && !rawVeh && (!transDocNo || !rawMode || rawMode === "1"))
+      );
+      const vehicleNo = isPartAOnly ? "" : rawVeh;
       if (!testMode && (!effectiveUser || !effectivePass)) {
         return NextResponse.json({ error: "Save NIC IRP API credentials first.", needsCredentials: true }, { status: 400 });
       }
       if (!testMode && irn.length < 32) {
         return NextResponse.json({ error: "Valid 64-character IRN is required to generate E-Way Bill from IRN." }, { status: 400 });
       }
-      if (!testMode && !vehicleNo && !body.transId) {
+      if (!testMode && isPartAOnly && (!transId || !isValidNicTransporterId(transId))) {
+        return NextResponse.json({ error: "Valid 15-char Transporter ID / GSTIN is required for Part-A Only E-Way Bill from IRN." }, { status: 400 });
+      }
+      if (!testMode && !vehicleNo && !transId) {
         return NextResponse.json({ error: "Provide Vehicle No. or Transporter ID to generate E-Way Bill from IRN." }, { status: 400 });
       }
       const res = await callGstinApi(
@@ -1548,12 +1584,12 @@ export async function POST(request: Request) {
           password: effectivePass,
           irn,
           distance: Math.max(0, Math.min(4000, Math.round(Number(body.distance ?? body.transDistance ?? 0)))),
-          trans_mode: String(body.transMode ?? "1"),
+          ...(!isPartAOnly ? { trans_mode: rawMode || "1" } : {}),
           ...(vehicleNo ? { vehicle_no: vehicleNo } : {}),
-          ...(body.transId ? { trans_id: String(body.transId).trim().toUpperCase() } : {}),
+          ...(transId ? { trans_id: transId } : {}),
           ...(body.transName ? { trans_name: String(body.transName).trim() } : {}),
-          ...(body.transDocNo ? { trans_doc_no: String(body.transDocNo).trim() } : {}),
-          ...(body.transDocDate ? { trans_doc_dt: toDmyDateIst(String(body.transDocDate)) } : {}),
+          ...(!isPartAOnly && transDocNo ? { trans_doc_no: transDocNo } : {}),
+          ...(!isPartAOnly && transDocNo && body.transDocDate ? { trans_doc_dt: toDmyDateIst(String(body.transDocDate)) } : {}),
           test_mode: testMode,
         },
         effectiveApiKey
