@@ -6184,6 +6184,70 @@ export function SalesInvoiceStudio({
     }
   }
 
+  async function handleVoucherStatusChange(nextStatus: "CANCELLED" | "POSTED") {
+    if (!alteringVoucher || !tenantId) return;
+    const isCancel = nextStatus === "CANCELLED";
+    const promptMsg = isCancel
+      ? `Cancel voucher ${alteringVoucher.voucher_number}?\nIt will be marked CANCELLED (serial kept for GSTR-1 Table 13) and its ledger/stock impact will be reversed.`
+      : `Restore voucher ${alteringVoucher.voucher_number} back to POSTED?\nIts ledger/stock impact will be active again.`;
+    if (!window.confirm(promptMsg)) return;
+    setBusy(true);
+    onError(null);
+    try {
+      const res = await fetch("/api/accounting/display-reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          voucherId: alteringVoucher.id,
+          action: "update_voucher_status",
+          status: nextStatus,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(formatApiError(json.error, isCancel ? "Failed to cancel voucher" : "Failed to restore voucher"));
+      onStatus(
+        isCancel
+          ? `Voucher ${alteringVoucher.voucher_number} cancelled (serial retained for GSTR-1 Table 13) ✓`
+          : `Voucher ${alteringVoucher.voucher_number} restored to POSTED ✓`
+      );
+      await onReloadWorkspace();
+      onCancelAlter?.();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Voucher status update failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteOpenedVoucher() {
+    if (!alteringVoucher || !tenantId) return;
+    if (
+      !window.confirm(
+        `Permanently DELETE voucher ${alteringVoucher.voucher_number}?\nThis removes the entry, journal lines, and stock movement. This cannot be undone.`
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    onError(null);
+    try {
+      const res = await fetch(
+        `/api/accounting/vouchers?tenantId=${encodeURIComponent(tenantId)}&voucherId=${encodeURIComponent(alteringVoucher.id)}`,
+        { method: "DELETE" }
+      );
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(formatApiError(json.error, "Failed to delete voucher"));
+      onStatus(`Voucher ${alteringVoucher.voucher_number} deleted permanently ✓`);
+      await onReloadWorkspace();
+      onCancelAlter?.();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed to delete voucher");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleSheetFileUpload(file: File) {
     setSheetBusy(true);
     onError(null);
@@ -10566,8 +10630,38 @@ export function SalesInvoiceStudio({
                 E-Way PDF
               </button>
             )}
+            {alteringVoucher.status === "CANCELLED" ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleVoucherStatusChange("POSTED")}
+                className="rounded border border-emerald-500 bg-emerald-50 px-2.5 py-1 text-[10.5px] font-bold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
+                title="Restore this cancelled voucher back to POSTED"
+              >
+                Restore Vch
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleVoucherStatusChange("CANCELLED")}
+                className="rounded border border-amber-500 bg-amber-50 px-2.5 py-1 text-[10.5px] font-bold text-amber-950 hover:bg-amber-100 disabled:opacity-50"
+                title="Cancel this voucher (reverses impact, keeps serial for GSTR-1 Table 13)"
+              >
+                Cancel Vch
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleDeleteOpenedVoucher()}
+              className="inline-flex items-center gap-1 rounded border border-rose-400 bg-rose-50 px-2.5 py-1 text-[10.5px] font-bold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
+              title="Permanently delete this opened voucher"
+            >
+              <Trash2 className="h-3 w-3" /> Delete Vch
+            </button>
             <button type="button" onClick={() => onCancelAlter?.()} className="font-semibold underline">
-              Cancel Edit
+              Close Editor
             </button>
           </div>
         </div>
@@ -15532,6 +15626,39 @@ export function SalesInvoiceStudio({
               Double-entry balanced automatically across Party, Items &amp; Tax accounts.
             </div>
             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {alteringVoucher && (
+                <>
+                  {alteringVoucher.status === "CANCELLED" ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleVoucherStatusChange("POSTED")}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-500 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      Restore Vch
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleVoucherStatusChange("CANCELLED")}
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-500 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-950 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
+                      title="Cancel voucher (sets CANCELLED, keeps serial for GSTR-1 Table 13)"
+                    >
+                      Cancel Vch
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleDeleteOpenedVoucher()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-400 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-800 hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap"
+                    title="Permanently delete this voucher"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Delete
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={handleDirectPdfDownload}
