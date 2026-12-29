@@ -125,7 +125,7 @@ function buildQuickTallyImportXml(params: {
     const rate = qty > 0 ? val / qty : val;
     const hasOverride = l.assessableValue > 0 && Math.abs(l.assessableValue - val) > 0.01;
     out.push(
-      `    <ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>${xmlEsc(l.tallyItemName)}</STOCKITEMNAME>${l.hsnCode ? `<GSTHSNNAME>${xmlEsc(l.hsnCode)}</GSTHSNNAME>` : ""}<ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>${hasOverride ? `<ISGSTASSESSABLEVALUEOVERRIDDEN>Yes</ISGSTASSESSABLEVALUEOVERRIDDEN>` : ""}<RATE>${rate.toFixed(4)}/${xmlEsc(l.unit || "PCS")}</RATE><AMOUNT>-${val.toFixed(2)}</AMOUNT>${hasOverride ? `<GSTOVRDNASSESSABLEVALUE>-${l.assessableValue.toFixed(2)}</GSTOVRDNASSESSABLEVALUE>` : ""}<ACTUALQTY>${qty.toFixed(4)} ${xmlEsc(l.unit || "PCS")}</ACTUALQTY><BILLEDQTY>${qty.toFixed(4)} ${xmlEsc(l.unit || "PCS")}</BILLEDQTY><BATCHALLOCATIONS.LIST><GODOWNNAME>Main Location</GODOWNNAME><BATCHNAME>Primary Batch</BATCHNAME><AMOUNT>-${val.toFixed(2)}</AMOUNT><ACTUALQTY>${qty.toFixed(4)} ${xmlEsc(l.unit || "PCS")}</ACTUALQTY><BILLEDQTY>${qty.toFixed(4)} ${xmlEsc(l.unit || "PCS")}</BILLEDQTY></BATCHALLOCATIONS.LIST></ALLINVENTORYENTRIES.LIST>`
+      `    <ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>${xmlEsc(l.tallyItemName)}</STOCKITEMNAME>${l.hsnCode ? `<GSTHSNNAME>${xmlEsc(l.hsnCode)}</GSTHSNNAME>` : ""}<ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>${hasOverride ? `<ISGSTASSESSABLEVALUEOVERRIDDEN>Yes</ISGSTASSESSABLEVALUEOVERRIDDEN>` : ""}<RATE>${rate.toFixed(4)}/${xmlEsc(l.unit || "PCS")}</RATE><AMOUNT>-${val.toFixed(2)}</AMOUNT>${hasOverride ? `<GSTOVRDNASSESSABLEVALUE>-${l.assessableValue.toFixed(2)}</GSTOVRDNASSESSABLEVALUE>` : ""}<ACTUALQTY>${qty.toFixed(4)} ${xmlEsc(l.unit || "PCS")}</ACTUALQTY><BILLEDQTY>${qty.toFixed(4)} ${xmlEsc(l.unit || "PCS")}</BILLEDQTY><BATCHALLOCATIONS.LIST><GODOWNNAME>Main Location</GODOWNNAME><BATCHNAME>Primary Batch</BATCHNAME><AMOUNT>-${val.toFixed(2)}</AMOUNT><ACTUALQTY>${qty.toFixed(4)} ${xmlEsc(l.unit || "PCS")}</ACTUALQTY><BILLEDQTY>${qty.toFixed(4)} ${xmlEsc(l.unit || "PCS")}</BILLEDQTY></BATCHALLOCATIONS.LIST><ACCOUNTINGALLOCATIONS.LIST><LEDGERNAME>IMPORT PURCHASE</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><ISPARTYLEDGER>No</ISPARTYLEDGER><AMOUNT>-${val.toFixed(2)}</AMOUNT></ACCOUNTINGALLOCATIONS.LIST></ALLINVENTORYENTRIES.LIST>`
     );
   }
   out.push(`   </VOUCHER></TALLYMESSAGE>`, `  </REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>`);
@@ -267,7 +267,7 @@ export async function POST(request: Request) {
       const mappings: SemanticItemMappingResult[] =
         parsed.draft.lines.length > 0 && billCat.catalog.length > 0
           ? await matchContainerItemsToCatalog({
-              items: parsed.draft.lines.map((l) => ({ itemName: l.itemName, hsnCode: l.hsnCode, unit: l.unit })),
+              items: parsed.draft.lines.map((l) => ({ itemName: l.itemName, hsnCode: l.hsnCode, unit: l.unit, gstRate: l.gstRate })),
               catalog: billCat.catalog,
               savedAliases: billCat.savedAliases,
               supplierName: parsed.draft.partyName,
@@ -539,7 +539,7 @@ export async function POST(request: Request) {
   const itemMappings: SemanticItemMappingResult[] =
     draft.lines.length > 0 && catalog.length > 0
       ? await matchContainerItemsToCatalog({
-          items: draft.lines.map((l) => ({ itemName: l.itemName, hsnCode: l.hsnCode, unit: l.unit })),
+          items: draft.lines.map((l) => ({ itemName: l.itemName, hsnCode: l.hsnCode, unit: l.unit, gstRate: l.gstRate })),
           catalog,
           savedAliases,
           supplierName: draft.partyName,

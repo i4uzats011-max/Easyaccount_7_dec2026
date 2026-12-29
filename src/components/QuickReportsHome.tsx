@@ -284,7 +284,7 @@ export function QuickReportsHome({
   const [ledPageSize, setLedPageSize] = useState(50);
   const [ledFocusIdx, setLedFocusIdx] = useState(0);
   const [stmtPageSize, setStmtPageSize] = useState(100);
-  const [stmtAllDates, setStmtAllDates] = useState(true);
+  const [stmtAllDates, setStmtAllDates] = useState(false);
   const [stmtFxOnly, setStmtFxOnly] = useState(false);
   // Alt+H Ledger History Modal state (Party-Wise, Voucher-Wise, Master Audit)
   const [histTarget, setHistTarget] = useState<{ ids: string; name: string; entityName?: string; groupName?: string } | null>(null);
@@ -372,6 +372,7 @@ export function QuickReportsHome({
   const [f4Loading, setF4Loading] = useState(false);
   const [stmtData, setStmtData] = useState<{
     isCombined?: boolean;
+    period?: { from: string; to: string };
     availableRange?: { minDate: string; maxDate: string; totalCount: number } | null;
     ledger: { id: string; name: string; glCode: string; gstin?: string; parentGroupName: string; entityId?: string; entityCode: string; entityName?: string };
     summary: { openingNet: number; periodDr: number; periodCr: number; closingNet: number; fxLineCount?: number };
@@ -816,7 +817,8 @@ export function QuickReportsHome({
     total: number,
     onSet: (p: number) => void,
     pageSize = 50,
-    onSetPageSize?: (sz: number) => void
+    onSetPageSize?: (sz: number) => void,
+    allowAllOption = false
   ) => {
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const safe = Math.min(page, totalPages);
@@ -840,6 +842,9 @@ export function QuickReportsHome({
               <option value={100}>100 / page</option>
               <option value={250}>250 / page</option>
               <option value={500}>500 / page</option>
+              {allowAllOption && (
+                <option value={5000}>All (up to 5,000)</option>
+              )}
             </select>
           )}
           <div className="flex items-center gap-1">
@@ -1973,7 +1978,17 @@ export function QuickReportsHome({
                   ) : null}
                 </div>
                 <div className="text-[10px] text-slate-300 font-mono">
-                  {stmtData?.ledger.parentGroupName} • Period: {stmtFrom} → {stmtTo} • F1: Detailed/Condensed • F4: Switch Ledger • Esc: Close
+                  {stmtData?.ledger.parentGroupName} •{" "}
+                  {stmtAllDates ? (
+                    <span className="text-emerald-300 font-bold">
+                      All Dates: {stmtData?.period?.from || "Start"} → {stmtData?.period?.to || "Latest"}
+                    </span>
+                  ) : (
+                    <span>
+                      Period: {stmtData?.period?.from || stmtFrom} → {stmtData?.period?.to || stmtTo}
+                    </span>
+                  )}{" "}
+                  • F1: Detailed/Condensed • F4: Switch Ledger • Esc: Close
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -2051,7 +2066,7 @@ export function QuickReportsHome({
                       companyName: stmtData.ledger.entityName || stmtData.ledger.entityCode || "EasyAccount ERP",
                       gstin: stmtData.ledger.gstin || null,
                       ledgerName: stmtData.ledger.name,
-                      periodLabel: `${stmtFrom} to ${stmtTo}`,
+                      periodLabel: `${stmtData.period?.from || stmtFrom} to ${stmtData.period?.to || stmtTo}`,
                       openingBalance: stmtData.summary.openingNet,
                       closingBalance: stmtData.summary.closingNet,
                       rows: stmtData.rows.map((row) => ({
@@ -2142,14 +2157,14 @@ export function QuickReportsHome({
                 </button>
                 <input
                   type="date"
-                  value={stmtFrom}
+                  value={stmtAllDates && stmtData?.period?.from ? stmtData.period.from : stmtFrom}
                   onChange={(e) => { setStmtAllDates(false); setStmtLocalFrom(e.target.value); setStmtPage(1); }}
                   className="rounded border border-slate-300 bg-white px-2 py-0.5 font-mono text-[11px]"
                 />
                 <span className="text-slate-400">–</span>
                 <input
                   type="date"
-                  value={stmtTo}
+                  value={stmtAllDates && stmtData?.period?.to ? stmtData.period.to : stmtTo}
                   onChange={(e) => { setStmtAllDates(false); setStmtLocalTo(e.target.value); setStmtPage(1); }}
                   className="rounded border border-slate-300 bg-white px-2 py-0.5 font-mono text-[11px]"
                 />
@@ -2339,6 +2354,7 @@ export function QuickReportsHome({
                               <button
                                 type="button"
                                 onClick={() => {
+                                  setStmtAllDates(false);
                                   setStmtLocalFrom(stmtData.availableRange!.minDate);
                                   setStmtLocalTo(stmtData.availableRange!.maxDate);
                                   setStmtPage(1);
@@ -2357,6 +2373,7 @@ export function QuickReportsHome({
                             onClick={() => {
                               const [yy, mm] = m.monthKey.split("-").map(Number);
                               const lastD = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+                              setStmtAllDates(false);
                               setStmtLocalFrom(`${m.monthKey}-01`);
                               setStmtLocalTo(`${m.monthKey}-${String(lastD).padStart(2, "0")}`);
                               setStmtPage(1);
@@ -2380,7 +2397,7 @@ export function QuickReportsHome({
                 </div>
               ) : stmtData ? (
                 <>
-                  {renderPager(stmtPage, stmtData.totalCount, setStmtPage, stmtPageSize, setStmtPageSize)}
+                  {renderPager(stmtPage, stmtData.totalCount, setStmtPage, stmtPageSize, setStmtPageSize, true)}
                   {vchModalMsg && (
                     <div
                       className={`rounded-lg border px-3 py-1.5 text-[11px] flex items-center justify-between ${
@@ -2411,7 +2428,7 @@ export function QuickReportsHome({
                       <tbody className="divide-y divide-slate-100">
                         {/* Opening Balance top row */}
                         <tr className="bg-amber-50/60 font-semibold">
-                          <td className="py-1.5 px-2.5 font-mono text-slate-600">{stmtFrom}</td>
+                          <td className="py-1.5 px-2.5 font-mono text-slate-600">{stmtData.period?.from || stmtFrom}</td>
                           {stmtData.isCombined && <td />}
                           <td className="py-1.5 px-2 text-slate-900 italic" colSpan={3}>Opening Balance</td>
                           <td className="py-1.5 px-2 text-right font-mono text-indigo-800">
@@ -2431,11 +2448,12 @@ export function QuickReportsHome({
                         {stmtData.rows.length === 0 ? (
                           <tr>
                             <td colSpan={(stmtShowRunning ? 8 : 7) + (stmtData.isCombined ? 1 : 0)} className="py-8 text-center text-slate-400 space-y-2">
-                              <div>No posted entries match {stmtFrom} → {stmtTo}{stmtVType !== "ALL" ? ` (${stmtVType})` : ""}.</div>
+                              <div>No posted entries match {stmtData.period?.from || stmtFrom} → {stmtData.period?.to || stmtTo}{stmtVType !== "ALL" ? ` (${stmtVType})` : ""}.</div>
                               {stmtData.availableRange && (
                                 <button
                                   type="button"
                                   onClick={() => {
+                                    setStmtAllDates(false);
                                     setStmtLocalFrom(stmtData.availableRange!.minDate);
                                     setStmtLocalTo(stmtData.availableRange!.maxDate);
                                     setStmtVType("ALL");

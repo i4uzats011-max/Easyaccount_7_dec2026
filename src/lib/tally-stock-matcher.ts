@@ -1537,6 +1537,8 @@ export interface TallyXmlPurchaseBuildParams {
   bcdLedgerName?: string;
   swsLedgerName?: string;
   otherCustomDutyLedgerName?: string;
+  fineLedgerName?: string;
+  fineInr?: number;
   dutyPayableLedgerName?: string;
   dutyUsesAddlAllocType?: boolean;
   includeBillAllocations?: boolean;
@@ -1614,6 +1616,7 @@ export function buildTallyImportPurchaseXml(params: TallyXmlPurchaseBuildParams)
   const bcdLedger = normalizeSingleLine(params.bcdLedgerName || tpl?.bcdLedgerName || "BCD") || "BCD";
   const swsLedger = normalizeSingleLine(params.swsLedgerName || tpl?.swsLedgerName || "SWS 10% NEW") || "SWS 10% NEW";
   const addlDutyLedger = normalizeSingleLine(params.otherCustomDutyLedgerName || tpl?.otherCustomDutyLedgerName || "CUSTOM DUTY OTHER") || "CUSTOM DUTY OTHER";
+  const fineLedger = normalizeSingleLine(params.fineLedgerName || "Fine") || "Fine";
   const dutyPayLedger = normalizeSingleLine(params.dutyPayableLedgerName || tpl?.dutyPayableLedgerName || "DUTY PAYABLE") || "DUTY PAYABLE";
   const dutyUseAddlAlloc = params.dutyUsesAddlAllocType ?? tpl?.dutyUsesAddlAllocType ?? true;
   const includeBillAllocs = params.includeBillAllocations ?? tpl?.includeBillAllocations ?? true;
@@ -1695,8 +1698,9 @@ export function buildTallyImportPurchaseXml(params: TallyXmlPurchaseBuildParams)
       .reduce((s, v) => s + v, 0)
       .toFixed(2)
   );
+  const totalFine = Number(Math.max(0, Number(params.fineInr || 0)).toFixed(2));
   // Guarantee Dr === Cr to the exact paisa
-  const totalDutyPayable = Number((totalBcd + totalSws + totalAddlCustoms + totalIgst).toFixed(2));
+  const totalDutyPayable = Number((totalBcd + totalSws + totalAddlCustoms + totalFine + totalIgst).toFixed(2));
 
   // Resolve clean Stock Item create list & units/groups needed
   const resolvedLines = linePayloads.map((p) => {
@@ -1758,6 +1762,7 @@ export function buildTallyImportPurchaseXml(params: TallyXmlPurchaseBuildParams)
       if (totalBcd > 0) queueMissingLedger({ name: bcdLedger, parent: "Direct Expenses" });
       if (totalSws > 0) queueMissingLedger({ name: swsLedger, parent: "Direct Expenses" });
       if (totalAddlCustoms > 0) queueMissingLedger({ name: addlDutyLedger, parent: "Direct Expenses" });
+      if (totalFine > 0) queueMissingLedger({ name: fineLedger, parent: "Indirect Expenses" });
       if (totalDutyPayable > 0) queueMissingLedger({ name: dutyPayLedger, parent: "Current Liabilities" });
     }
 
@@ -2095,6 +2100,16 @@ export function buildTallyImportPurchaseXml(params: TallyXmlPurchaseBuildParams)
       chunks.push(`       <ISLASTDEEMEDPOSITIVE>${dutyUseAddlAlloc ? "No" : "Yes"}</ISLASTDEEMEDPOSITIVE>`);
       chunks.push(`       <AMOUNT>-${totalAddlCustoms.toFixed(2)}</AMOUNT>`);
       if (!dutyUseAddlAlloc) chunks.push(`       <VATEXPAMOUNT>-${totalAddlCustoms.toFixed(2)}</VATEXPAMOUNT>`);
+      chunks.push(`      </LEDGERENTRIES.LIST>`);
+    }
+    if (totalFine > 0) {
+      chunks.push(`      <LEDGERENTRIES.LIST>`);
+      chunks.push(`       <LEDGERNAME>${escXml(fineLedger)}</LEDGERNAME>`);
+      chunks.push(`       <GSTCLASS>&#4; Not Applicable</GSTCLASS>`);
+      chunks.push(`       <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>`);
+      chunks.push(`       <ISPARTYLEDGER>No</ISPARTYLEDGER>`);
+      chunks.push(`       <ISLASTDEEMEDPOSITIVE>Yes</ISLASTDEEMEDPOSITIVE>`);
+      chunks.push(`       <AMOUNT>-${totalFine.toFixed(2)}</AMOUNT>`);
       chunks.push(`      </LEDGERENTRIES.LIST>`);
     }
 

@@ -109,6 +109,7 @@ export interface ParsedBoePdfData {
 }
 
 export interface ContainerBundleDraft extends NormalizedVoucherDraft {
+  invoiceDate?: string;
   exporterAddress?: string;
   countryOfOrigin?: string;
   consigneeName?: string;
@@ -453,8 +454,13 @@ function parseBoePart2Items(text: string): Array<{
     );
     if (m) {
       let desc = m[3].replace(/\s+/g, " ").trim();
-      const next = lines[i + 1]?.trim() || "";
-      if (next && !/^\d/.test(next) && !/^(SS|SE|ED|AS|CO|PY|GLOSSARY|Page)/i.test(next) && next.length <= 45) {
+      const next = (lines[i + 1] || "").split(/\s{4,}/)[0].trim();
+      const isMarginSectionLabel =
+        /^[A-Z]\.?$/i.test(next) ||
+        /^(?:ITEM\s*DETAILS|TRANSACTING\s*PARTIES|COST\s*&\s*SERVICES|VALUATION|DUTY\s*SUMMARY|MANIFEST|INVOICE|ASSESSED(?:\s+COPY)?|FIRST\s*COPY|SS|SE|ED|AS|CO|PY|GLOSSARY|Page|DECLARANT|OTHER\s+ADDITIONAL)\b/i.test(
+          next
+        );
+      if (next && !/^\d/.test(next) && !isMarginSectionLabel && next.length <= 45) {
         desc = `${desc} ${next}`.replace(/\s+/g, " ");
       }
       out.push({
@@ -764,6 +770,8 @@ export function parseBoeOcrText(ocrText: string): ParsedBoePdfData {
   let bcdInr = 0;
   let swsInr = 0;
   let igstInr = 0;
+  let gCessInr = 0;
+  let otherHdrDutyInr = 0;
   let fineInr = 0;
   let interestInr = 0;
   let penaltyInr = 0;
@@ -772,33 +780,101 @@ export function parseBoeOcrText(ocrText: string): ParsedBoePdfData {
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
     if (/1\.BCD[\s\S]*18\.TOT\.?ASS/i.test(ln)) {
+      const colOffsets = [
+        { key: "BCD", pos: ln.search(/1\.\s*BCD/i) },
+        { key: "ACD", pos: ln.search(/2\.\s*ACD/i) },
+        { key: "SWS", pos: ln.search(/3\.\s*SWS/i) },
+        { key: "NCCD", pos: ln.search(/4\.\s*NCCD/i) },
+        { key: "ADD", pos: ln.search(/5\.\s*ADD/i) },
+        { key: "CVD", pos: ln.search(/6\.\s*CVD/i) },
+        { key: "IGST", pos: ln.search(/7\.\s*IGST/i) },
+        { key: "GCESS", pos: ln.search(/8\.\s*G\.?\s*CESS/i) },
+        { key: "ASSVAL", pos: ln.search(/18\.\s*TOT\.?\s*ASS/i) },
+      ].filter((c) => c.pos >= 0);
       const block =
         lines
           .slice(i + 1, i + 12)
-          .find((l) => (l.match(/\d[\d,]*(?:\.\d{1,2})?/g) || []).length >= 3) || "";
-      const nums = (block.match(/\d[\d,]*(?:\.\d{1,2})?/g) || []).map((x) => numVal(x));
-      if (nums.length >= 4) {
-        totalAssessableValueInr = nums[nums.length - 1];
-        bcdInr = nums[0];
-        if (nums.length >= 7) {
-          swsInr = nums[2];
-          // G.CESS sits between IGST and TOT.ASS VAL (usually 0)
-          igstInr = nums[nums.length - 2] === 0 ? nums[nums.length - 3] : nums[nums.length - 2];
-        } else {
-          igstInr = nums[nums.length - 2];
-          swsInr = nums.length >= 5 ? nums[1] : 0;
+          .find((l) => !/^\s*9\.\s*SG/i.test(l) && (l.match(/\d[\d,]*(?:\.\d{1,2})?/g) || []).length >= 3) || "";
+      const mapped = assignRowValuesByHeaderColumns(block, colOffsets);
+      if (mapped.ASSVAL !== undefined || mapped.BCD !== undefined || mapped.IGST !== undefined) {
+        bcdInr = mapped.BCD ?? 0;
+        swsInr = mapped.SWS ?? 0;
+        igstInr = mapped.IGST ?? 0;
+        gCessInr = mapped.GCESS ?? 0;
+        otherHdrDutyInr = Number(
+          (
+            otherHdrDutyInr +
+            (mapped.ACD ?? 0) +
+            (mapped.NCCD ?? 0) +
+            (mapped.ADD ?? 0) +
+            (mapped.CVD ?? 0) +
+            gCessInr
+          ).toFixed(2)
+        );
+        if (mapped.ASSVAL !== undefined) totalAssessableValueInr = mapped.ASSVAL;
+      } else {
+        const nums = (block.match(/\d[\d,]*(?:\.\d{1,2})?/g) || []).map((x) => numVal(x));
+        if (nums.length >= 4) {
+          totalAssessableValueInr = nums[nums.length - 1];
+          bcdInr = nums[0];
+          if (nums.length >= 7) {
+            swsInr = nums[2];
+            igstInr = nums[nums.length - 2] === 0 ? nums[nums.length - 3] : nums[nums.length - 2];
+          } else {
+            igstInr = nums[nums.length - 2];
+            swsInr = nums.length >= 5 ? nums[1] : 0;
+          }
         }
       }
     }
     if (/14\.TOTAL DUTY[\s\S]*19\.TOT\.\s*AMOUNT/i.test(ln)) {
-      const block = lines.slice(i + 1, i + 12).find((l) => /\d{3,}/.test(l)) || "";
-      const nums = (block.match(/\d[\d,]*(?:\.\d{1,2})?/g) || []).map((x) => numVal(x));
-      if (nums.length >= 1) {
-        totalDutyInr = nums[0];
-        if (nums.length >= 5) {
-          interestInr = nums[1];
-          penaltyInr = nums[2];
-          fineInr = nums[3];
+      const colOffsets2 = [
+        { key: "SG", pos: ln.search(/9\.\s*SG/i) },
+        { key: "SAED", pos: ln.search(/10\.\s*SAED/i) },
+        { key: "GSIA", pos: ln.search(/11\.\s*GSIA/i) },
+        { key: "TTA", pos: ln.search(/12\.\s*TTA/i) },
+        { key: "HEALTH", pos: ln.search(/13\.\s*HEALTH/i) },
+        { key: "TOTDUTY", pos: ln.search(/14\.\s*TOTAL\s*DUTY/i) },
+        { key: "INT", pos: ln.search(/15\.\s*INT/i) },
+        { key: "PNLTY", pos: ln.search(/16\.\s*PNLTY/i) },
+        { key: "FINE", pos: ln.search(/17\.\s*FINE/i) },
+        { key: "TOTAMT", pos: ln.search(/19\.\s*TOT\.?\s*AMOUNT/i) },
+      ].filter((c) => c.pos >= 0);
+      const block = lines.slice(i + 1, i + 12).find((l) => /\d/.test(l) && !/DUTY\s+SUMMARY|IGM\s+NO/i.test(l)) || "";
+      const mapped2 = assignRowValuesByHeaderColumns(block, colOffsets2);
+      if (mapped2.TOTDUTY !== undefined || mapped2.TOTAMT !== undefined || mapped2.SG !== undefined) {
+        totalDutyInr = mapped2.TOTDUTY ?? mapped2.SG ?? mapped2.TOTAMT ?? 0;
+        // ICEGATE sometimes renders 14.TOTAL DUTY directly under column 9.SG when 9..13 are blank!
+        if (!totalDutyInr && mapped2.TOTAMT !== undefined) {
+          totalDutyInr = Math.max(
+            0,
+            mapped2.TOTAMT - (mapped2.INT ?? 0) - (mapped2.PNLTY ?? 0) - (mapped2.FINE ?? 0)
+          );
+        }
+        otherHdrDutyInr = Number(
+          (
+            otherHdrDutyInr +
+            (mapped2.SAED ?? 0) +
+            (mapped2.GSIA ?? 0) +
+            (mapped2.TTA ?? 0) +
+            (mapped2.HEALTH ?? 0)
+          ).toFixed(2)
+        );
+        interestInr = mapped2.INT ?? 0;
+        penaltyInr = mapped2.PNLTY ?? 0;
+        fineInr = mapped2.FINE ?? 0;
+        if (mapped2.SG !== undefined && mapped2.TOTDUTY !== undefined) {
+          otherHdrDutyInr = Number((otherHdrDutyInr + mapped2.SG).toFixed(2));
+        }
+      } else {
+        const nums = (block.match(/\d[\d,]*(?:\.\d{1,2})?/g) || []).map((x) => numVal(x));
+        if (nums.length >= 1) {
+          totalDutyInr = nums[0];
+          if (nums.length >= 5) {
+            interestInr = nums[1];
+            penaltyInr = nums[2];
+            fineInr = nums[3];
+          }
         }
       }
     }
@@ -816,7 +892,12 @@ export function parseBoeOcrText(ocrText: string): ParsedBoePdfData {
     ...text.matchAll(/\b(ICD\s+[A-Z][A-Z0-9\s,.\-\/()]{4,95})/gi),
   ];
   for (const m of portCandMatches) {
-    const cleaned = m[1].replace(/^PORT\s*[:\-]\s*/i, "").replace(/\s+/g, " ").trim();
+    const cleaned = m[1]
+      .split(/\s{3,}/)[0]
+      .replace(/^PORT\s*[:\-]\s*/i, "")
+      .replace(/\s+(?:Nos|PKG|INV|ITEM|CONT|G\.?\s*WT)\b.*$/i, "")
+      .replace(/\s+/g, " ")
+      .trim();
     if (/BILL\s+OF|HOME\s+CONSUMPTION|^Nos\b|ITEMSN|INVSNO|PACK\s+LIST|S\.\s*NO/i.test(cleaned)) {
       continue;
     }
@@ -870,8 +951,27 @@ export function parseBoeOcrText(ocrText: string): ParsedBoePdfData {
   const importerAddress = impLines.slice(1, 6).join(", ").replace(/\s+/g, " ").trim();
 
   let supplierName = "";
-  const supMatch = text.match(/3\.SUPPLIER NAME & ADDRESS[\s\S]{0,100}?\n\s*([A-Z][A-Z0-9\s.,&()\-']{3,65})/);
-  if (supMatch) supplierName = supMatch[1].trim().replace(/,\s*$/, "");
+  let supplierAddress = "";
+  const supBlockM = text.match(
+    /3\.SUPPLIER\s+NAME\s*&\s*ADDRESS[^\r\n]*\r?\n([\s\S]{0,420}?)(?:\n\s*5\.AEO|\n\s*1\.INV\s+VALUE|\n\s*C\.\s*VALUATION|$)/i
+  );
+  if (supBlockM) {
+    const supLines = supBlockM[1]
+      .split(/\r?\n/)
+      .map((l) =>
+        l
+          .trimStart()
+          .split(/\s{5,}/)[0]
+          .replace(/^(?:TRANSACTING\s+PARTIES)\s+/i, "")
+          .replace(/\s+/g, " ")
+          .trim()
+      )
+      .filter((l) => l.length > 1 && !/^(?:3\.SUPPLIER|4\.THIRD\s*PARTY|5\.AEO|6\.\s*AD\s*CODE)/i.test(l));
+    if (supLines.length > 0) {
+      supplierName = supLines[0].replace(/,\s*$/, "").trim().slice(0, 100);
+      supplierAddress = supLines.slice(1, 5).join(", ").replace(/,\s*,/g, ",").replace(/\s+/g, " ").trim();
+    }
+  }
 
   const part2Items = parseBoePart2Items(text);
   const part3Items = parseBoePart3Duties(text);
@@ -920,16 +1020,21 @@ export function parseBoeOcrText(ocrText: string): ParsedBoePdfData {
   const declaredSum = bcdInr + swsInr + igstInr;
   const residualDuty = totalDutyInr > declaredSum + 1 ? Number((totalDutyInr - declaredSum).toFixed(2)) : 0;
   const caidcOrOtherDutyInr =
-    caidcFromPart3 > 0 || residualDuty > 0
-      ? Number(Math.max(caidcFromPart3, residualDuty).toFixed(2))
+    caidcFromPart3 > 0 || otherHdrDutyInr > 0 || residualDuty > 0
+      ? Number(Math.max(caidcFromPart3, otherHdrDutyInr, residualDuty).toFixed(2))
       : 0;
 
   const pkgM = text.match(/PKG\s*\|?\s*(\d{1,5})\s*\|?\s*G\.?WT\s*\(KGS\)\s*\|?\s*([\d,.]+)/i);
   const challanM = text.match(/CHALLAN\s*NO[\s\S]{0,80}?\b(20\d{8})\b/i) || text.match(/\b(20\d{8})\b/);
   const blM = text.match(/HAWB\s*NO[\s\S]{0,120}?\b([A-Z]{2,4}\d{6,10})\b/i);
+  const mawbM = text.match(/6\.MAWB\s*NO[\s\S]{0,160}?\n[^\n]*\b([A-Z]{2,4}\d{6,12})\b/i);
   const invM =
     text.match(/INVOICE\s*DETAILS\s*-\s*SUMMARY#[\s\S]{0,120}?\b([A-Z0-9\/\-]{5,20})\s+[\d,.]+\s+(USD|EUR|GBP|CNY|AED)/i) ||
     text.match(/\b(USI[\dA-Z]{4,14})\b/i);
+  const invDateBlockM = text.match(/2\.INVOICE\s+NO\.?\s*&\s*DT\.?[\s\S]{0,240}/i);
+  const invoiceDateRaw =
+    invDateBlockM?.[0].match(/\b(\d{1,2}[\/\-](?:[A-Za-z]{3}|\d{1,2})[\/\-]\d{2,4})\b/)?.[1] || "";
+  const invoiceDate = invoiceDateRaw ? toIsoDate(invoiceDateRaw) : "";
 
   const invSumAmt = Number(mergedItems.reduce((s, x) => s + x.amountForex, 0).toFixed(2));
 
@@ -940,10 +1045,10 @@ export function parseBoeOcrText(ocrText: string): ParsedBoePdfData {
     importerName,
     importerGstin: gstin,
     supplierName,
-    supplierAddress: "",
+    supplierAddress,
     countryOfOrigin: /CHINA/i.test(text) ? "CHINA" : "",
     invoiceNo: invM?.[1]?.toUpperCase() || "",
-    invoiceDate: "",
+    invoiceDate,
     invoiceCurrency,
     invoiceAmountForex: invSumAmt || numVal(text.match(/1\.INV VALUE[\s\S]{0,80}?\b([\d,.]+)\b/i)?.[1]),
     exchangeRate,
@@ -957,7 +1062,7 @@ export function parseBoeOcrText(ocrText: string): ParsedBoePdfData {
     penaltyInr,
     totalDutyInr,
     challanNo: challanM?.[1] || "",
-    blNo: blM?.[1]?.toUpperCase() || "",
+    blNo: (blM?.[1] || mawbM?.[1] || "").toUpperCase(),
     containerNo: text.match(/\b([A-Z]{4}\d{7})\b/)?.[1]?.toUpperCase() || "",
     pkgCount: numVal(pkgM?.[1]),
     grossWeightKg: numVal(pkgM?.[2]),
@@ -1159,16 +1264,18 @@ export function buildContainerBundleDraft(params: {
       const hsnMatch = matchedBoeByInvIdx[idx];
       const netWtKg = it.netWtKg || plMatch?.netWtKg || hsnMatch?.sQty || 0;
       const totalPcsFromPl = plMatch?.totalQty || 0;
+      const normUnit =
+        it.unit === "KG" ? "KGS" : it.unit === "PC" ? "PCS" : it.unit === "DZ" || it.unit === "DZN" ? "DOZ" : it.unit === "NO" ? "NOS" : it.unit === "CARTON" || it.unit === "CARTONS" ? "CTN" : (it.unit || "PCS").toUpperCase();
 
       // Tally XML Dual-Unit Rule:
       // - If billed in PCS/DOZ -> Alt Unit is KGS (Net Wt), OR if DOZ and PL has PCS -> PCS/KGS
       // - If billed in KGS -> Alt Unit is PCS from Packing List TOTAL QTY IN PCS!
       let altQty: number | undefined;
       let altUnit: string | undefined;
-      if (it.unit !== "KGS" && netWtKg > 0) {
+      if (normUnit !== "KGS" && netWtKg > 0) {
         altQty = netWtKg;
         altUnit = "KGS";
-      } else if (it.unit === "KGS" && totalPcsFromPl > 0) {
+      } else if (normUnit === "KGS" && totalPcsFromPl > 0) {
         altQty = totalPcsFromPl;
         altUnit = "PCS";
       }
@@ -1201,7 +1308,7 @@ export function buildContainerBundleDraft(params: {
           )
         : boe
           ? Number(((boe.bcdInr + boe.swsInr + boe.caidcOrOtherDutyInr) * share).toFixed(2))
-          : Number((allocAv * 0.11).toFixed(2));
+          : 0;
       const igstRate =
         hsnMatch && typeof hsnMatch.igstRate === "number" && Number.isFinite(hsnMatch.igstRate)
           ? hsnMatch.igstRate
@@ -1220,12 +1327,12 @@ export function buildContainerBundleDraft(params: {
         itemName: it.description,
         hsnCode: hsnMatch?.hsnCode || "",
         qty: it.qty,
-        unit: it.unit || "PCS",
+        unit: normUnit,
         altQty: altQty || 0,
         altUnit: altUnit || "",
         rateForex: it.rateForex,
         rateInr: Number((it.rateForex * exRate).toFixed(4)),
-        rateUnitCode: it.unit || "PCS",
+        rateUnitCode: normUnit,
         amountForex: it.amountForex,
         basicAmountInr: basicInr,
         assessableValueInr: allocAv,
@@ -1234,7 +1341,7 @@ export function buildContainerBundleDraft(params: {
         caidcAmountInr: hsnMatch?.caidcAmount || 0,
         otherCustomDutyInr: hsnMatch?.otherCustomDutyAmount || 0,
         hasExplicitBoeDuties: hasExplicitBoe,
-        customDutyPct: hsnMatch?.bcdRate ?? 10,
+        customDutyPct: hsnMatch ? (hsnMatch.bcdRate ?? 0) : 0,
         gstRate: igstRate,
         gstAmountInr: allocIgst,
         godownName: "Main Location",
@@ -1461,6 +1568,7 @@ export function buildContainerBundleDraft(params: {
     sourceFormat: !boe && !invoice && baseSheet ? baseSheet.sourceFormat : "PDF_CONTAINER_BUNDLE",
     postingDate,
     invoiceNo,
+    invoiceDate: invoice?.invoiceDate || boe?.invoiceDate || "",
     boeOrShippingBillNo: boeNo,
     boeOrShippingBillDate: boeDate,
     portCode,

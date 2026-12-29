@@ -74,7 +74,8 @@ export function normalizeSheetUnit(raw: string): string {
   if (s === "KG" || s === "KILOGRAM" || s === "KILOGRAMS") return "KGS";
   if (s === "NO" || s === "NOS." || s === "NUMBER") return "NOS";
   if (s === "DOZEN" || s === "DZN") return "DOZ";
-  if (s === "CTN" || s === "CARTON" || s === "CARTONS") return "BOX";
+  if (s === "CTN" || s === "CARTON" || s === "CARTONS" || s === "CRTN") return "CTN";
+  if (s === "BOXES" || s === "BXS") return "BOX";
   return s.replace(/[^A-Z0-9]/g, "").slice(0, 8) || "PCS";
 }
 

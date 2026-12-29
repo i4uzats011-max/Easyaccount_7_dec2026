@@ -124,7 +124,7 @@ export function buildUniversalNicEwayBillJson(input: GenericEwayBuildInput): Nic
       itemNo: idx + 1,
       productName: sanitizeNicText(it.name, 100) || "Goods",
       productDesc: sanitizeNicText(it.desc || it.name, 100) || "Goods",
-      hsnCode: String(it.hsnCode || "0").replace(/\D/g, "").slice(0, 8) || "0",
+      hsnCode: Number(String(it.hsnCode || "0").replace(/\D/g, "").slice(0, 8)) || 0,
       quantity: Number((Number(it.qty || 0) || 1).toFixed(3)),
       qtyUnit: normalizeNicUqc(it.unit),
       taxableAmount: round2(Number(it.taxableAmount || 0)),

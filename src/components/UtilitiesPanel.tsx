@@ -199,7 +199,7 @@ export function UtilitiesPanel({
   const [docDateIso, setDocDateIso] = useState("");
   const [portCode, setPortCode] = useState("INCML6");
   const [fromAddr1, setFromAddr1] = useState(ICD_PORT_DIRECTORY.INCML6.addr1);
-  const [fromAddr2, setFromAddr2] = useState("0");
+  const [fromAddr2, setFromAddr2] = useState("");
   const [fromPlace, setFromPlace] = useState(ICD_PORT_DIRECTORY.INCML6.place);
   const [fromPincode, setFromPincode] = useState(String(ICD_PORT_DIRECTORY.INCML6.pincode));
   const [fromStateCode, setFromStateCode] = useState<number>(99);
@@ -233,7 +233,7 @@ export function UtilitiesPanel({
   const [transDocDateIso, setTransDocDateIso] = useState("");
   const [vehicleNo, setVehicleNo] = useState("");
   const [vehicleType, setVehicleType] = useState<"R" | "O">("R");
-  const [transDistanceKm, setTransDistanceKm] = useState("169");
+  const [transDistanceKm, setTransDistanceKm] = useState("");
   const [fineOthValue, setFineOthValue] = useState("0");
 
   const [rows, setRows] = useState<EditableEwayRow[]>([]);
@@ -465,10 +465,10 @@ export function UtilitiesPanel({
     setCurrencyCode((parsedDraft.currencyCode || "USD").toUpperCase());
     setExchangeRateStr(String(Number(parsedDraft.exchangeRate || 85.5)));
     setDocDateIso(parsedDraft.boeOrShippingBillDate || parsedDraft.postingDate || "");
-    setTransDocDateIso(parsedDraft.postingDate || parsedDraft.boeOrShippingBillDate || "");
+    setTransDocDateIso("");
     setPortCode(pk);
     setFromAddr1(b?.fromAddr1 || parsedDraft.portHeaderAddress || portMeta?.addr1 || "");
-    setFromAddr2(b?.fromAddr2 || "0");
+    setFromAddr2(b?.fromAddr2 && b.fromAddr2 !== "0" ? b.fromAddr2 : "");
     setFromPlace(b?.fromPlace || parsedDraft.portPlace || portMeta?.place || "");
     const resolvedFromPin = String(b?.fromPincode || parsedDraft.fromPincode || portMeta?.pincode || "");
     setFromPincode(resolvedFromPin);
@@ -532,7 +532,7 @@ export function UtilitiesPanel({
     const routeDist =
       ICD_ROUTE_DISTANCE_KM[`${resolvedFromPin}->${shipPin}`] ||
       estimateLocalPinDistanceKm(resolvedFromPin, shipPin);
-    setTransDistanceKm(String(routeDist || parsedDraft.distanceKm || b?.transDistance || 169));
+    setTransDistanceKm(String(routeDist || parsedDraft.distanceKm || b?.transDistance || 0));
 
     const defaultLineTaxables = computeDefaultBoeLineTaxableAmounts(parsedDraft);
     const exRateNum = Number(parsedDraft.exchangeRate || 85.5) || 1;
@@ -1198,7 +1198,7 @@ export function UtilitiesPanel({
       transDocDate: transDocDateIso,
       vehicleNo,
       vehicleType,
-      transDistanceKm: Number(transDistanceKm) || 169,
+      transDistanceKm: Number(transDistanceKm) || 0,
       preserveBoeIgstTotal: !taxManuallyEdited,
     });
   }, [
@@ -1289,6 +1289,11 @@ export function UtilitiesPanel({
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (validation && !validation.ok) {
+      const failedLabels = validation.checks.filter((c) => !c.ok).map((c) => c.label).join(", ");
+      notifyErr(`Downloaded EWAY_BILL_${safeBoE}.json WITH WARNINGS — fix before NIC portal upload: ${failedLabels}`);
+      return;
+    }
     notifyOk(`Downloaded EWAY_BILL_${safeBoE}.json (NIC v1.0.0621 Ready for E-Way Portal Upload) ✓`);
   }
 
@@ -1617,6 +1622,7 @@ export function UtilitiesPanel({
         bcdLedgerName,
         swsLedgerName,
         otherCustomDutyLedgerName,
+        fineInr: Number(fineOthValue) || 0,
         dutyPayableLedgerName,
         sampleTemplate,
         existingLedgerNames: masterLedgerNames,
@@ -1678,6 +1684,7 @@ export function UtilitiesPanel({
       otherCustomDutyLedgerName,
       igstRateLedgerMap,
       dutyPayableLedgerName,
+      fineOthValue,
       godownName,
       sampleTemplate,
       masterLedgerNames,
@@ -1747,10 +1754,12 @@ export function UtilitiesPanel({
         `${igstLedgerPrefix || "INPUT IGST"} ${rate}%`;
       entries.push({ role: `IGST @ ${rate}% (on Taxable)`, ledgerName: nm, side: "Dr", amount: amt });
     }
+    const fineSum = Number(Math.max(0, Number(fineOthValue) || 0).toFixed(2));
     if (bcdSum > 0) entries.push({ role: "Basic Customs Duty", ledgerName: bcdLedgerName || "BCD", side: "Dr", amount: bcdSum });
     if (swsSum > 0) entries.push({ role: "Social Welfare Surcharge", ledgerName: swsLedgerName || "SWS", side: "Dr", amount: swsSum });
     if (addlSum > 0) entries.push({ role: "CAIDC / Other Customs Duty", ledgerName: otherCustomDutyLedgerName || "CUSTOM DUTY OTHER", side: "Dr", amount: addlSum });
-    const dutyPayTotal = Number((bcdSum + swsSum + addlSum + igstTotal).toFixed(2));
+    if (fineSum > 0) entries.push({ role: "Customs Fine / Interest / Penalty", ledgerName: "Fine", side: "Dr", amount: fineSum });
+    const dutyPayTotal = Number((bcdSum + swsSum + addlSum + fineSum + igstTotal).toFixed(2));
     if (dutyPayTotal > 0) entries.push({ role: "Customs Duty Payable", ledgerName: dutyPayableLedgerName || "DUTY PAYABLE", side: "Cr", amount: dutyPayTotal });
     const totalDr = Number(entries.filter((e) => e.side === "Dr").reduce((s, e) => s + e.amount, 0).toFixed(2));
     const totalCr = Number(entries.filter((e) => e.side === "Cr").reduce((s, e) => s + e.amount, 0).toFixed(2));
@@ -1767,6 +1776,7 @@ export function UtilitiesPanel({
     swsLedgerName,
     otherCustomDutyLedgerName,
     dutyPayableLedgerName,
+    fineOthValue,
   ]);
 
   const tallyXmlString = useMemo(
@@ -2084,8 +2094,60 @@ export function UtilitiesPanel({
 
   function handleSendToPurchaseStudio() {
     if (!draft || !onOpenCreatePurchaseWithBundle) return;
+    const exRate = Number(exchangeRateStr || draft.exchangeRate || 1) || 1;
+    const cur = (currencyCode || draft.currencyCode || "USD").toUpperCase();
+    const updatedLines = rows.map((r, idx) => {
+      const origLine = draft.lines[idx];
+      const qty = Number(r.quantity || 0) || 1;
+      const basicInr = Number((r.basicAmountInr || (cur !== "INR" ? r.amountForex * exRate : r.taxableAmount) || 0).toFixed(2));
+      const amtFx = Number((r.amountForex || (cur !== "INR" && exRate > 0 ? basicInr / exRate : basicInr) || 0).toFixed(4));
+      const rateFx = Number((r.rateForex || (qty > 0 ? amtFx / qty : 0)).toFixed(6));
+      const bcd = Number((r.bcdAmountInr || 0).toFixed(2));
+      const sws = Number((r.swsAmountInr || 0).toFixed(2));
+      const caidc = Number((r.caidcAmountInr || 0).toFixed(2));
+      const otherDuty = Number((r.otherCustomDutyInr || 0).toFixed(2));
+      const igstAmt = Number(((Number(r.taxableAmount || 0) * Number(r.igstRate || 0)) / 100).toFixed(2));
+      return {
+        itemName: r.productName || r.productDesc || origLine?.itemName || "Imported Item",
+        hsnCode: (r.hsnCode || origLine?.hsnCode || "").replace(/\D/g, "").slice(0, 8),
+        qty,
+        unit: (r.qtyUnit || origLine?.unit || "PCS").toUpperCase(),
+        altQty: Number(r.altQty || origLine?.altQty || 0),
+        altUnit: (r.altUnit || origLine?.altUnit || "").replace(/^NONE$/i, ""),
+        rateForex: rateFx,
+        rateInr: qty > 0 ? Number((basicInr / qty).toFixed(4)) : 0,
+        amountForex: amtFx,
+        basicAmountInr: basicInr,
+        assessableValueInr: Number((r.assessableValueInr || Math.max(0, r.taxableAmount - bcd - sws - caidc - otherDuty)).toFixed(2)),
+        bcdAmountInr: bcd,
+        swsAmountInr: sws,
+        caidcAmountInr: caidc,
+        otherCustomDutyInr: otherDuty,
+        hasExplicitBoeDuties: origLine?.hasExplicitBoeDuties ?? (bcd > 0 || sws > 0 || caidc > 0 || igstAmt > 0),
+        customDutyPct: Number(r.bcdRate ?? origLine?.customDutyPct ?? 0),
+        gstRate: Number(r.igstRate ?? origLine?.gstRate ?? 0),
+        gstAmountInr: igstAmt,
+        godownName: r.godownName || godownName || origLine?.godownName || "Main Location",
+        rateUnitCode: (r.qtyUnit || origLine?.rateUnitCode || "PCS").toUpperCase(),
+      };
+    });
+    const sumForex = Number(updatedLines.reduce((s, l) => s + l.amountForex, 0).toFixed(4));
+    const sumBasicInr = Number(updatedLines.reduce((s, l) => s + l.basicAmountInr, 0).toFixed(2));
+    const sumAvInr = Number(updatedLines.reduce((s, l) => s + l.assessableValueInr, 0).toFixed(2));
+    const sumBcd = Number(updatedLines.reduce((s, l) => s + l.bcdAmountInr, 0).toFixed(2));
+    const sumSws = Number(updatedLines.reduce((s, l) => s + l.swsAmountInr, 0).toFixed(2));
+    const sumCaidc = Number(updatedLines.reduce((s, l) => s + (l.caidcAmountInr || 0) + (l.otherCustomDutyInr || 0), 0).toFixed(2));
+    const sumIgst = Number(updatedLines.reduce((s, l) => s + l.gstAmountInr, 0).toFixed(2));
+    const igstMap = new Map<number, number>();
+    for (const l of updatedLines) {
+      if (l.gstAmountInr > 0) igstMap.set(l.gstRate, Number(((igstMap.get(l.gstRate) || 0) + l.gstAmountInr).toFixed(2)));
+    }
     const enrichedDraft: ContainerBundleDraft = {
       ...draft,
+      invoiceNo: invoiceNo || draft.invoiceNo,
+      currencyCode: cur,
+      exchangeRate: exRate,
+      cbicRate: exRate,
       portCode,
       portHeaderAddress: fromAddr1,
       portPlace: fromPlace,
@@ -2099,6 +2161,16 @@ export function UtilitiesPanel({
       consigneeAddress: combinedConsigneeAddress,
       fineInr: Number(fineOthValue) || 0,
       distanceKm: Number(transDistanceKm) || draft.distanceKm,
+      totalForex: sumForex,
+      totalBasicInr: sumBasicInr,
+      totalAssessableInr: sumAvInr,
+      bcdInr: sumBcd,
+      swsInr: sumSws,
+      caidcOrOtherDutyInr: sumCaidc,
+      totalCustomDutyInr: Number((sumBcd + sumSws + sumCaidc).toFixed(2)),
+      totalIgstInr: sumIgst,
+      igstBreakdownByRate: Array.from(igstMap.entries()).sort((a, b) => b[0] - a[0]).map(([gstRate, igstAmount]) => ({ gstRate, igstAmount })),
+      lines: updatedLines,
       rawBoeDescriptions: rows.map((r) => r.productDesc),
     };
     const syncedMappings: SemanticItemMappingResult[] = rows.map((r, idx) => {
@@ -3680,7 +3752,7 @@ export function UtilitiesPanel({
                       <div className="text-xs font-bold text-slate-900">
                         NIC E-Way Bill Portal Validation (`version: 1.0.0621`):{" "}
                         <span className={validation?.ok ? "text-emerald-700" : "text-amber-700"}>
-                          {validation?.ok ? "ALL 6 CHECKS PASSED — READY FOR PORTAL UPLOAD" : "CHECK WARNINGS BELOW"}
+                          {validation?.ok ? `ALL ${validation.checks.length} CHECKS PASSED — READY FOR PORTAL UPLOAD` : "CHECK WARNINGS BELOW"}
                         </span>
                       </div>
                     </div>

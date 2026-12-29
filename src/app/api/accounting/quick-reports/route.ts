@@ -194,7 +194,9 @@ export async function GET(request: Request) {
   const search = (url.searchParams.get("search") || "").trim();
   const includeOptional = url.searchParams.get("includeOptional") === "true";
   const page = Math.max(1, Number(url.searchParams.get("page") || "1") || 1);
-  const pageSize = Math.min(500, Math.max(10, Number(url.searchParams.get("pageSize") || "50") || 50));
+  const rawPageSize = Number(url.searchParams.get("pageSize") || "50") || 50;
+  const maxPageSize = mode === "ledger_statement" ? 5000 : 500;
+  const pageSize = Math.min(maxPageSize, Math.max(10, rawPageSize));
   const offset = (page - 1) * pageSize;
   const exportCsv = url.searchParams.get("exportCsv") === "true";
   const exportXls = url.searchParams.get("exportXls") === "true";
@@ -871,9 +873,14 @@ export async function GET(request: Request) {
       const stmtLimit = isExport ? 100000 : pageSize;
       const stmtOffset = isExport ? 0 : offset;
 
-      // In allDates ("From Start -> End") mode, pull exact earliest/latest date without cutting off old years
+      // Compute opening/closing & transactions strictly for the selected date range (or full span when allDates=true)
       let effFrom = from;
       let effTo = to;
+      if (effFrom > effTo) {
+        const tmp = effFrom;
+        effFrom = effTo;
+        effTo = tmp;
+      }
       if (allDates) {
         const spanRes = await db.execute(sql`
           SELECT COALESCE(MIN(v.posting_date), ${from}) AS min_date, COALESCE(MAX(v.posting_date), ${to}) AS max_date

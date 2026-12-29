@@ -3778,9 +3778,28 @@ export function SalesInvoiceStudio({
         )
         .toFixed(2)
     );
+    const rowRawAvWithoutDuties = Number(
+      rowDetails
+        .reduce((s, r) => {
+          const lineTax = r.useCustomTaxable && Number(r.customTaxableValue) > 0 ? Number(r.customTaxableValue) : 0;
+          const lineDuty = (Number(r.boeBcdAmt) || 0) + (Number(r.boeSwsAmt) || 0) + (Number(r.boeCaidcAmt) || 0);
+          return s + Math.max(0, lineTax - lineDuty);
+        }, 0)
+        .toFixed(2)
+    );
+    const rowAlreadyIncludesDuty =
+      isForeignImportNoGst &&
+      rowDetails.some(
+        (r) =>
+          r.useCustomTaxable &&
+          Number(r.customTaxableValue) > 0 &&
+          (Number(r.boeBcdAmt) || 0) + (Number(r.boeSwsAmt) || 0) + (Number(r.boeCaidcAmt) || 0) > 0
+      );
     const assessableValueInr =
       isForeignImportNoGst && rowCustomAssessableSum > 0
-        ? rowCustomAssessableSum
+        ? rowAlreadyIncludesDuty
+          ? rowRawAvWithoutDuties
+          : rowCustomAssessableSum
         : Number((itemsSubtotal * cbicFx + freightInsInr).toFixed(2));
     const bcdAmt =
       boeBcdInr.trim() !== "" && Number(boeBcdInr) >= 0
@@ -3793,17 +3812,8 @@ export function SalesInvoiceStudio({
         : Number((((bcdAmt + caidcAmt) * (Number(boeSwsPct) || 0)) / 100).toFixed(2));
     const fineAmt = Number(boeFineInr) || 0;
     const as2NonCreditableDuty = Number((bcdAmt + swsAmt + caidcAmt).toFixed(2));
-    // Avoid double-adding BCD+SWS+CAIDC when rowCustomAssessableSum already holds Sec 3(7) Taxable Value (AV+BCD+SWS+CAIDC)
-    const rowAlreadyIncludesDuty =
-      isForeignImportNoGst &&
-      rowDetails.some(
-        (r) =>
-          r.useCustomTaxable &&
-          Number(r.customTaxableValue) > 0 &&
-          (Number(r.boeBcdAmt) || 0) + (Number(r.boeSwsAmt) || 0) + (Number(r.boeCaidcAmt) || 0) > 0
-      );
     const igstCustomsBase = rowAlreadyIncludesDuty
-      ? assessableValueInr
+      ? rowCustomAssessableSum
       : Number((assessableValueInr + as2NonCreditableDuty).toFixed(2));
     const rowBoeIgstSum = Number(
       rowDetails.reduce((s, r) => s + (Number(r.boeIgstAmt) || 0), 0).toFixed(2)
@@ -5451,20 +5461,33 @@ export function SalesInvoiceStudio({
       // Item rows against selected per-item Sales/Purchase/Return ledger (AS-2: Purchase includes Freight + Non-Creditable BCD+SWS when Import BOE mode is active)
       if (voucherType === "PURCHASE" && isImportExportContext && applyAs2BoeLoading && computed.as2LandedCost > 0) {
         autoHeaderIgst = Number(computed.boeIgstItcAmt.toFixed(2));
-        const boeExtra = Number((computed.freightInsInr + computed.as2NonCreditableDuty).toFixed(2));
+        const boeExtra = Number((computed.freightInsInr + computed.as2NonCreditableDuty + computed.fineAmt).toFixed(2));
+        const as2Led = resolveTallyImportLedgers(accounts, resolvedMainLedgerId, resolvedIgstLedgerId || resolvedGstLedgerId, resolvedCustomDutyLedgerId);
         lines.push({
-          accountId: computed.rowDetails[0]?.salesLedgerId || resolvedMainLedgerId,
+          accountId: computed.rowDetails[0]?.salesLedgerId || as2Led.purchaseAccId,
           debit: computed.as2LandedCost,
           credit: 0,
           hsnCode: computed.rowDetails[0]?.hsnCode ?? "",
           gstRate: Number(boeIgstPct) || 0,
           isRcm: false,
           itemDescription: `AS-2 Landed Import Purchase${boeNumber ? ` (BOE ${boeNumber})` : ""}`,
-          description: `AS-2 Landed Cost: FOB Rs.${computed.fobInr} + Frt/Ins Rs.${computed.freightInsInr} + BCD Rs.${computed.bcdAmt} + SWS Rs.${computed.swsAmt}`,
+          description: `AS-2 Landed Cost: FOB Rs.${computed.fobInr} + Frt/Ins Rs.${computed.freightInsInr} + BCD Rs.${computed.bcdAmt} + SWS Rs.${computed.swsAmt}${computed.caidcAmt > 0 ? ` + CAIDC Rs.${computed.caidcAmt}` : ""}`,
         });
+        if (computed.fineAmt > 0) {
+          lines.push({
+            accountId: as2Led.fineAccId,
+            debit: Number(computed.fineAmt.toFixed(2)),
+            credit: 0,
+            hsnCode: "",
+            gstRate: 0,
+            isRcm: false,
+            itemDescription: "Fine",
+            description: `Customs Fine / Interest / Penalty${boeNumber ? ` (BOE ${boeNumber})` : ""}`,
+          });
+        }
         if (computed.boeIgstItcAmt > 0) {
           lines.push({
-            accountId: resolvedGstLedgerId,
+            accountId: as2Led.findInputIgstId(Number(boeIgstPct) || 18),
             debit: computed.boeIgstItcAmt,
             credit: 0,
             hsnCode: computed.rowDetails[0]?.hsnCode ?? "",
@@ -5477,14 +5500,14 @@ export function SalesInvoiceStudio({
         const customsPayableTotal = Number((boeExtra + computed.boeIgstItcAmt).toFixed(2));
         if (customsPayableTotal > 0) {
           lines.push({
-            accountId: resolvedCustomDutyLedgerId,
+            accountId: as2Led.dutyPayableAccId,
             debit: 0,
             credit: customsPayableTotal,
             hsnCode: computed.rowDetails[0]?.hsnCode ?? "",
             gstRate: 0,
             isRcm: false,
             itemDescription: `Customs ICEGATE Duty & Clearing (${boePortCode})`,
-            description: `TR-6 Customs Challan BCD+SWS+IGST (Rs.${computed.totalCustomsChallan}) + Freight/Ins (Rs.${computed.freightInsInr})`,
+            description: `TR-6 Customs Challan BCD+SWS+CAIDC+Fine+IGST (Rs.${computed.totalCustomsChallan}) + Freight/Ins (Rs.${computed.freightInsInr})`,
           });
         }
       } else {
@@ -6282,24 +6305,33 @@ export function SalesInvoiceStudio({
       if (impAcc) setMainLedgerId(impAcc.id);
       setSupplierInvoiceNo(d.invoiceNo || "");
       setSupplierBillNoCustomized(true);
-      syncSupplierDateFromIso(d.boeOrShippingBillDate || d.postingDate);
+      syncSupplierDateFromIso(d.invoiceDate || d.boeOrShippingBillDate || d.postingDate);
       setBoeNumber(d.boeOrShippingBillNo || "");
       setBoePortCode(d.portCode || "");
       setBoeFreightInsInr(String((d.freightInr || 0) + (d.insuranceInr || 0)));
       const useSeparateTally = containerDutyMode === "TALLY_XML_SEPARATE";
+      const lineBcdSum = Number(d.lines.reduce((s, l) => s + Number(l.bcdAmountInr || 0), 0).toFixed(2));
+      const lineSwsSum = Number(d.lines.reduce((s, l) => s + Number(l.swsAmountInr || 0), 0).toFixed(2));
+      const lineCaidcSum = Number(
+        d.lines.reduce((s, l) => s + Number(l.caidcAmountInr || 0) + Number(l.otherCustomDutyInr || 0), 0).toFixed(2)
+      );
+      const hasExplicitDutySource = Boolean(d.boeOrShippingBillNo) || d.lines.some((l) => Boolean(l.hasExplicitBoeDuties));
+      const effBcd = d.bcdInr !== undefined && d.bcdInr !== null ? (d.bcdInr > 0 ? d.bcdInr : lineBcdSum) : lineBcdSum;
+      const effSws = d.swsInr !== undefined && d.swsInr !== null ? (d.swsInr > 0 ? d.swsInr : lineSwsSum) : lineSwsSum;
+      const effCaidc = d.caidcOrOtherDutyInr !== undefined && d.caidcOrOtherDutyInr !== null ? (d.caidcOrOtherDutyInr > 0 ? d.caidcOrOtherDutyInr : lineCaidcSum) : lineCaidcSum;
       setBoeDutySeparateMode(useSeparateTally);
       setApplyAs2BoeLoading(!useSeparateTally);
-      setBoeBcdInr(d.bcdInr && d.bcdInr > 0 ? String(d.bcdInr) : "");
-      setBoeSwsInr(d.swsInr && d.swsInr > 0 ? String(d.swsInr) : "");
-      setBoeCaidcInr(d.caidcOrOtherDutyInr && d.caidcOrOtherDutyInr > 0 ? String(d.caidcOrOtherDutyInr) : "");
+      setBoeBcdInr(effBcd > 0 ? String(effBcd) : hasExplicitDutySource ? "0" : "");
+      setBoeSwsInr(effSws > 0 ? String(effSws) : hasExplicitDutySource ? "0" : "");
+      setBoeCaidcInr(effCaidc > 0 ? String(effCaidc) : hasExplicitDutySource ? "0" : "");
       setBoeFineInr(d.fineInr && d.fineInr > 0 ? String(d.fineInr) : "");
-      setBoeExplicitIgstInr(d.totalIgstInr > 0 ? String(d.totalIgstInr) : "");
+      setBoeExplicitIgstInr(d.totalIgstInr > 0 ? String(d.totalIgstInr) : hasExplicitDutySource ? "0" : "");
       setBoeChallanNo(d.challanNo || "");
       setShowBoeCalculator(true);
       const avgBcd =
-        d.totalBasicInr > 0 && d.totalCustomDutyInr > 0
-          ? ((d.totalCustomDutyInr / 1.1 / d.totalBasicInr) * 100).toFixed(2)
-          : String(d.lines[0]?.customDutyPct ?? 10);
+        d.totalBasicInr > 0 && effBcd > 0
+          ? ((effBcd / d.totalBasicInr) * 100).toFixed(2)
+          : String(d.lines[0]?.customDutyPct ?? 0);
       setBoeBcdPct(avgBcd);
       setBoeIgstPct(String(d.lines[0]?.gstRate ?? 18));
     } else {
@@ -6509,14 +6541,22 @@ export function SalesInvoiceStudio({
         await persistConfirmedContainerAliases(supNorm);
 
         const isTallyImport = d.voucherType === "PURCHASE" && containerDutyMode === "TALLY_XML_SEPARATE";
-        const mainAmt = Number((d.voucherType === "PURCHASE" ? d.totalBasicInr : d.totalBasicInr).toFixed(2));
+        const mainAmt = Number(d.totalBasicInr.toFixed(2));
         const assessVal = Number((d.totalAssessableInr || mainAmt).toFixed(2));
+        const freightIns = Number(((d.freightInr || 0) + (d.insuranceInr || 0)).toFixed(2));
+        const lineBcdSum = Number(d.lines.reduce((s, l) => s + Number(l.bcdAmountInr || 0), 0).toFixed(2));
+        const lineSwsSum = Number(d.lines.reduce((s, l) => s + Number(l.swsAmountInr || 0), 0).toFixed(2));
+        const lineCaidcSum = Number(
+          d.lines.reduce((s, l) => s + Number(l.caidcAmountInr || 0) + Number(l.otherCustomDutyInr || 0), 0).toFixed(2)
+        );
         const igstAmt = Number(d.totalIgstInr.toFixed(2));
-        const bcdAmt = Number((d.bcdInr || 0).toFixed(2));
-        const swsAmt = Number((d.swsInr || 0).toFixed(2));
-        const caidcAmt = Number((d.caidcOrOtherDutyInr || 0).toFixed(2));
+        const bcdAmt = Number(((d.bcdInr && d.bcdInr > 0 ? d.bcdInr : lineBcdSum) || 0).toFixed(2));
+        const swsAmt = Number(((d.swsInr && d.swsInr > 0 ? d.swsInr : lineSwsSum) || 0).toFixed(2));
+        const caidcAmt = Number(((d.caidcOrOtherDutyInr && d.caidcOrOtherDutyInr > 0 ? d.caidcOrOtherDutyInr : lineCaidcSum) || 0).toFixed(2));
         const fineAmt = Number((d.fineInr || 0).toFixed(2));
         const boeLabel = d.boeOrShippingBillNo ? ` (BOE ${d.boeOrShippingBillNo}${d.challanNo ? ` | Challan ${d.challanNo}` : ""})` : "";
+        const as2LandedTotal = Number((mainAmt + freightIns + bcdAmt + swsAmt + caidcAmt).toFixed(2));
+        const as2CustomsPayable = Number((freightIns + bcdAmt + swsAmt + caidcAmt + fineAmt + igstAmt).toFixed(2));
 
         const igstSlabs =
           d.igstBreakdownByRate && d.igstBreakdownByRate.length > 0
@@ -6524,6 +6564,7 @@ export function SalesInvoiceStudio({
             : igstAmt > 0
               ? [{ gstRate: d.lines[0]?.gstRate || 18, igstAmount: igstAmt }]
               : [];
+        const tallyLed = resolveTallyImportLedgers(accounts, resolvedMainLedgerId, resolvedGstLedgerId, resolvedCustomDutyLedgerId);
         const { purchaseAccId, dutyLines } = buildTallyXmlCustomsDutyLegs({
           accounts,
           fallbackMainId: resolvedMainLedgerId,
@@ -6566,42 +6607,89 @@ export function SalesInvoiceStudio({
               },
               ...dutyLines,
             ]
-          : [
-              {
-                accountId: d.voucherType === "PURCHASE" ? purchaseAccId : resolvedMainLedgerId,
-                debit: d.voucherType === "PURCHASE" ? assessVal : 0,
-                credit: d.voucherType === "SALES" ? mainAmt : 0,
-                itemDescription: mappedLines.map((x) => `${x.chosenName}\nBOE/GST Desc: ${x.rawBoeDesc}`).join("; ").slice(0, 500),
-                description: `${d.entryMode} ${d.invoiceNo}`,
-              },
-              ...(igstAmt > 0
-                ? [
-                    {
-                      accountId:
-                        pickBestTaxLedgerId({
-                          accounts,
-                          isSales: d.voucherType === "SALES",
-                          isImport: d.voucherType === "PURCHASE",
-                          isInterState: true,
-                          head: "IGST",
-                          rate: d.lines[0]?.gstRate || 18,
-                        }) ||
-                        resolvedIgstLedgerId ||
-                        resolvedMainLedgerId,
-                      debit: d.voucherType === "PURCHASE" ? igstAmt : 0,
-                      credit: d.voucherType === "SALES" ? igstAmt : 0,
-                      description: d.voucherType === "PURCHASE" ? "IGST ITC on Import BOE (4A(1))" : "IGST on Export (WPAY)",
-                    },
-                  ]
-                : []),
-              {
-                accountId: partyCreditGl,
-                debit: d.voucherType === "SALES" ? Number((mainAmt + igstAmt).toFixed(2)) : 0,
-                credit: d.voucherType === "PURCHASE" ? Number((assessVal + igstAmt).toFixed(2)) : 0,
-                isPartyLedger: true,
-                description: supNorm,
-              },
-            ];
+          : d.voucherType === "PURCHASE"
+            ? [
+                {
+                  accountId: purchaseAccId,
+                  debit: as2LandedTotal,
+                  credit: 0,
+                  itemDescription: `AS-2 Landed Import Purchase${boeLabel}`,
+                  description: `AS-2 Landed Cost: FOB ₹${mainAmt} + Frt/Ins ₹${freightIns} + BCD ₹${bcdAmt} + SWS ₹${swsAmt}${caidcAmt > 0 ? ` + CAIDC ₹${caidcAmt}` : ""}`,
+                },
+                {
+                  accountId: partyCreditGl,
+                  debit: 0,
+                  credit: mainAmt,
+                  isPartyLedger: true,
+                  itemDescription: supNorm,
+                  description: `${supNorm} [${d.currencyCode} ${d.totalForex.toFixed(2)} @ ₹${fx}]`,
+                },
+                ...(fineAmt > 0
+                  ? [
+                      {
+                        accountId: tallyLed.fineAccId,
+                        debit: fineAmt,
+                        credit: 0,
+                        description: `Customs Fine / Interest / Penalty${boeLabel}`,
+                      },
+                    ]
+                  : []),
+                ...igstSlabs
+                  .filter((s) => s.igstAmount > 0)
+                  .map((s) => ({
+                    accountId: tallyLed.findInputIgstId(s.gstRate),
+                    debit: Number(s.igstAmount.toFixed(2)),
+                    credit: 0,
+                    gstRate: s.gstRate,
+                    description: `Import BOE Input IGST @ ${s.gstRate}% (GSTR-2B 4A(1))${boeLabel}`,
+                  })),
+                ...(as2CustomsPayable > 0
+                  ? [
+                      {
+                        accountId: tallyLed.dutyPayableAccId,
+                        debit: 0,
+                        credit: as2CustomsPayable,
+                        description: `Customs Duty Payable (ICEGATE Challan + Frt/Ins)${boeLabel}`,
+                      },
+                    ]
+                  : []),
+              ]
+            : [
+                {
+                  accountId: resolvedMainLedgerId,
+                  debit: 0,
+                  credit: mainAmt,
+                  itemDescription: mappedLines.map((x) => x.chosenName).join("; ").slice(0, 500),
+                  description: `${d.entryMode} ${d.invoiceNo}`,
+                },
+                ...(igstAmt > 0
+                  ? [
+                      {
+                        accountId:
+                          pickBestTaxLedgerId({
+                            accounts,
+                            isSales: true,
+                            isImport: false,
+                            isInterState: true,
+                            head: "IGST",
+                            rate: d.lines[0]?.gstRate || 18,
+                          }) ||
+                          resolvedIgstLedgerId ||
+                          resolvedMainLedgerId,
+                        debit: 0,
+                        credit: igstAmt,
+                        description: "IGST on Export (WPAY)",
+                      },
+                    ]
+                  : []),
+                {
+                  accountId: partyCreditGl,
+                  debit: Number((mainAmt + igstAmt).toFixed(2)),
+                  credit: 0,
+                  isPartyLedger: true,
+                  description: supNorm,
+                },
+              ];
 
         const drSum = voucherLines.reduce((s, l) => s + l.debit, 0);
         const crSum = voucherLines.reduce((s, l) => s + l.credit, 0);
@@ -6628,11 +6716,11 @@ export function SalesInvoiceStudio({
             postingDate: d.postingDate,
             effectiveDate: d.postingDate,
             supplierInvoiceNo: d.voucherType === "PURCHASE" ? d.invoiceNo : "",
-            supplierInvoiceDate: d.voucherType === "PURCHASE" ? d.boeOrShippingBillDate || d.postingDate : "",
+            supplierInvoiceDate: d.voucherType === "PURCHASE" ? (d.invoiceDate || d.boeOrShippingBillDate || d.postingDate) : "",
             partyName: supNorm,
             partyGstin: "",
             // Keep Transaction Value (paid to supplier) separate from Statutory GST Taxable Base (AV + BCD + SWS + CAIDC)
-            taxableAmount: isTallyImport ? mainAmt : assessVal,
+            taxableAmount: d.voucherType === "PURCHASE" && !isTallyImport ? as2LandedTotal : mainAmt,
             gstAmount: igstAmt,
             igstAmount: igstAmt,
             isImport: d.voucherType === "PURCHASE",

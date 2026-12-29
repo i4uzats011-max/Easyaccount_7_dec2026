@@ -1,5 +1,5 @@
 import { verifyGstinChecksum } from "./gstin-utils";
-import { normalizeNicUqc, sanitizeNicDocNo, sanitizeNicVehicleNo } from "./nic-eway-einvoice";
+import { isValidNicTransporterId, isValidNicVehicleNo, normalizeNicUqc, sanitizeNicDocNo, sanitizeNicVehicleNo } from "./nic-eway-einvoice";
 import { estimateLocalPinDistanceKm, extractPincodeFromText, indianPincodeToState, normalizePincode } from "./pincode-utils";
 import type { ContainerBundleDraft } from "./container-bundle-parser";
 
@@ -7,7 +7,7 @@ export interface NicEwayBillItem {
   itemNo: number;
   productName: string;
   productDesc: string;
-  hsnCode: string;
+  hsnCode: number;
   quantity: number;
   qtyUnit: string;
   taxableAmount: number;
@@ -389,26 +389,34 @@ export function buildNicBoeEwayBillJson(params: {
     params.fromAddr1Override !== undefined ? params.fromAddr1Override : draft.portHeaderAddress || "";
   const sanitizedHdrAddr =
     rawHdrAddr && !/BILL\s+OF|HOME\s+CONSUMPTION|^PORT\s*:\s*Nos\b/i.test(rawHdrAddr) ? rawHdrAddr : "";
-  const fromAddr1 = (sanitizedHdrAddr || (isCustomNaPort ? "Custom Dispatch Address" : portMeta.addr1)).slice(0, 120);
-  const fromAddr2 = (params.fromAddr2Override ?? "0").trim() || "0";
-  const fromPlace = (
+  const fromAddr1 = cleanNicField(sanitizedHdrAddr || (isCustomNaPort ? "Custom Dispatch Address" : portMeta.addr1), 120);
+  const fromAddr2Raw = cleanNicField(params.fromAddr2Override ?? "", 120);
+  const fromAddr2 = fromAddr2Raw === "0" ? "" : fromAddr2Raw;
+  const fromPlace = cleanNicField(
     (params.fromPlaceOverride !== undefined ? params.fromPlaceOverride : draft.portPlace) ||
-    (isCustomNaPort ? "" : portMeta.place) ||
-    ""
-  ).slice(0, 50);
+      (isCustomNaPort ? "" : portMeta.place) ||
+      "",
+    50
+  );
 
   const lineTaxableBases = computeDefaultBoeLineTaxableAmounts(draft);
 
-  const cleanNicName = (v: string) =>
-    v.replace(/[\u0000-\u001F\u007F]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
+  function cleanNicField(v: string, maxLen = 100): string {
+    return String(v ?? "")
+      .replace(/[\u0000-\u001F\u007F]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, maxLen);
+  }
 
   const itemList: NicEwayBillItem[] = draft.lines.map((l, idx) => {
     const custom = itemNamesAndDescs?.[idx];
     const defaultTaxable = lineTaxableBases[idx] ?? 0;
 
-    const prodName = cleanNicName(custom?.productName || l.itemName || "IMPORTED GOODS") || "IMPORTED GOODS";
-    const prodDesc = cleanNicName(custom?.productDesc || draft.rawBoeDescriptions?.[idx] || l.itemName || prodName) || prodName;
-    const hsn = (custom?.hsnCode || l.hsnCode || "").replace(/\D/g, "").slice(0, 8);
+    const prodName = cleanNicField(custom?.productName || l.itemName || "IMPORTED GOODS", 100) || "IMPORTED GOODS";
+    const prodDesc = cleanNicField(custom?.productDesc || draft.rawBoeDescriptions?.[idx] || l.itemName || prodName, 100) || prodName;
+    const hsnDigits = String(custom?.hsnCode || l.hsnCode || "").replace(/\D/g, "").slice(0, 8);
+    const hsnCode = hsnDigits ? Number(hsnDigits) || 0 : 0;
     const rawQty = Number(custom?.quantity ?? l.qty) || 1;
     const qty = Number(rawQty.toFixed(4));
     const qtyUnit = normalizeNicUqc(custom?.qtyUnit || l.unit || "PCS");
@@ -419,7 +427,7 @@ export function buildNicBoeEwayBillJson(params: {
       itemNo: idx + 1,
       productName: prodName,
       productDesc: prodDesc,
-      hsnCode: hsn,
+      hsnCode,
       quantity: qty,
       qtyUnit,
       taxableAmount,
@@ -450,7 +458,7 @@ export function buildNicBoeEwayBillJson(params: {
   const othValue = Number((draft.fineInr || 0).toFixed(2));
   const totInvValue = Number((totalValue + igstValue + othValue).toFixed(2));
 
-  const realHsnItems = itemList.filter((it) => it.hsnCode.length >= 2);
+  const realHsnItems = itemList.filter((it) => it.hsnCode >= 1000);
   const topPool = realHsnItems.length > 0 ? realHsnItems : itemList;
   const topItem = topPool.reduce(
     (best, cur) => (cur.taxableAmount > (best?.taxableAmount ?? -1) ? cur : best),
@@ -459,7 +467,15 @@ export function buildNicBoeEwayBillJson(params: {
   const mainHsnCode = Number(topItem?.hsnCode || 0) || 0;
 
   const docDateDmy = toDmyDate(draft.boeOrShippingBillDate || draft.postingDate);
-  const transDocDateDmy = toDmyDate(draft.postingDate || draft.boeOrShippingBillDate);
+  const cleanTransDocNoRaw = cleanNicField(params.transDocNo ?? "", 15);
+  const cleanTransDocNo = cleanTransDocNoRaw === "0" ? "" : cleanTransDocNoRaw;
+  const transDocDateDmy = cleanTransDocNo
+    ? params.transDocDate
+      ? toDmyDate(params.transDocDate)
+      : docDateDmy
+    : "";
+  const cleanToAddr2Raw = cleanNicField(params.entityAddr2Override || splitAddr.addr2 || "", 120);
+  const cleanToAddr2 = cleanToAddr2Raw === "0" ? "" : cleanToAddr2Raw;
 
   return {
     version: "1.0.0621",
@@ -479,7 +495,7 @@ export function buildNicBoeEwayBillJson(params: {
               ? 2
               : 1,
         fromGstin: (params.fromGstinOverride || "URP").trim().toUpperCase(),
-        fromTrdName: (params.fromTrdNameOverride || draft.partyName || "OVERSEAS SUPPLIER").trim().slice(0, 100),
+        fromTrdName: cleanNicField(params.fromTrdNameOverride || draft.partyName || "OVERSEAS SUPPLIER", 100).replace(/,\s*$/, ""),
         fromAddr1: fromAddr1,
         fromAddr2: fromAddr2,
         fromPlace,
@@ -488,10 +504,10 @@ export function buildNicBoeEwayBillJson(params: {
         ...(params.fromStateCodeOverride ? { fromStateCode: params.fromStateCodeOverride } : {}),
         actualFromStateCode: actualFromState,
         toGstin,
-        toTrdName: toTrdName || "IMPORTER COMPANY",
-        toAddr1: (params.entityAddr1Override || splitAddr.addr1 || "Registered Office").trim(),
-        toAddr2: (params.entityAddr2Override || splitAddr.addr2 || "0").trim() || "0",
-        toPlace: (params.entityPlaceOverride || splitAddr.place || "").trim(),
+        toTrdName: cleanNicField(toTrdName || "IMPORTER COMPANY", 100).replace(/,\s*$/, ""),
+        toAddr1: cleanNicField(params.entityAddr1Override || splitAddr.addr1 || "Registered Office", 120),
+        toAddr2: cleanToAddr2,
+        toPlace: cleanNicField(params.entityPlaceOverride || splitAddr.place || "", 50),
         toPincode: toPinInt,
         toStateCode: toState,
         actualToStateCode: actualToState,
@@ -510,10 +526,10 @@ export function buildNicBoeEwayBillJson(params: {
             : Number(draft.distanceKm) > 0
               ? Math.round(Number(draft.distanceKm))
               : defaultRouteDist,
-        transporterName: (params.transporterName ?? "").trim(),
-        transporterId: (params.transporterId ?? "").trim().toUpperCase(),
-        transDocNo: (params.transDocNo ?? "").trim() || "0",
-        transDocDate: params.transDocDate ? toDmyDate(params.transDocDate) : transDocDateDmy,
+        transporterName: cleanNicField(params.transporterName ?? "", 100),
+        transporterId: cleanNicField(params.transporterId ?? "", 15).toUpperCase(),
+        transDocNo: cleanTransDocNo,
+        transDocDate: transDocDateDmy,
         vehicleNo: sanitizeNicVehicleNo(params.vehicleNo ?? ""),
         vehicleType: params.vehicleType || "R",
         mainHsnCode,
@@ -560,16 +576,52 @@ export function validateNicBoeEwayJson(
           ).toFixed(2)
         )
       : 0;
+  const hasControlChars = [
+    b.fromTrdName,
+    b.fromAddr1,
+    b.fromAddr2,
+    b.fromPlace,
+    b.toTrdName,
+    b.toAddr1,
+    b.toAddr2,
+    b.toPlace,
+    b.transporterName,
+  ].some((s) => /[\u0000-\u001F\u007F]/.test(String(s || "")));
+  const hasPortNoise = /\bNos\s+\d/i.test(b.fromAddr1 || "");
+  const vehOk = !b.vehicleNo || isValidNicVehicleNo(b.vehicleNo);
+  const tidOk = !b.transporterId || isValidNicTransporterId(b.transporterId);
+  const hasPartBOrTrans =
+    b.transMode === 1
+      ? Boolean((b.vehicleNo && vehOk) || (b.transporterId && tidOk))
+      : Boolean((b.transDocNo && b.transDocNo !== "0") || (b.transporterId && tidOk));
   const checks = [
     {
       label: "Importer GSTIN (15-char checksum)",
-      ok: verifyGstinChecksum(b.userGstin),
-      detail: b.userGstin || "Missing GSTIN",
+      ok: verifyGstinChecksum(b.userGstin) && b.fromGstin === "URP",
+      detail: `to=${b.userGstin || "Missing"}, from=${b.fromGstin || "Missing"}`,
     },
     {
-      label: "BOE Document No. & Date",
-      ok: Boolean(b.docNo) && /^\d{2}\/\d{2}\/20\d{2}$/.test(b.docDate),
+      label: "BOE Document No. & Date (Rule 46)",
+      ok:
+        Boolean(b.docNo) &&
+        b.docNo.length <= 16 &&
+        /^[A-Z0-9/\-]+$/.test(b.docNo) &&
+        /^\d{2}\/\d{2}\/20\d{2}$/.test(b.docDate),
       detail: `${b.docType} ${b.docNo || "Missing"} dt ${b.docDate}`,
+    },
+    {
+      label: "Clean Supplier & Address Text (No Newlines / Noise)",
+      ok:
+        !hasControlChars &&
+        !hasPortNoise &&
+        b.fromTrdName.trim().length >= 2 &&
+        b.fromPlace.trim().length >= 3 &&
+        b.toPlace.trim().length >= 3,
+      detail: hasControlChars
+        ? "Contains control/newline chars"
+        : hasPortNoise
+          ? "fromAddr1 has ICEGATE table noise"
+          : `${b.fromPlace} → ${b.toPlace}`,
     },
     {
       label: "Dispatch PIN -> Actual From State & Distance",
@@ -578,6 +630,7 @@ export function validateNicBoeEwayJson(
         b.actualFromStateCode >= 1 &&
         (!fromPinState || fromPinState.stateCode === b.actualFromStateCode) &&
         b.transDistance > 0 &&
+        b.transDistance <= 4000 &&
         (isDefaultPortDispatch || [3, 4].includes(b.transType)),
       detail: `fromState=${b.fromStateCode}, actualFrom=${b.actualFromStateCode} (${fromPinState?.stateName || "Port"}), PIN=${b.fromPincode}, ${b.transDistance} km`,
     },
@@ -593,9 +646,30 @@ export function validateNicBoeEwayJson(
       detail: `PIN=${b.toPincode}, BillState=${b.toStateCode}, ShipState=${b.actualToStateCode} (${toPinState?.stateName || ""}), transType=${b.transType}`,
     },
     {
-      label: "All Items Have 4-8 Digit HSN + Name + BOE Desc",
-      ok: b.itemList.length > 0 && b.itemList.every((it) => /^\d{4,8}$/.test(it.hsnCode) && it.productName.trim() && it.productDesc.trim()),
-      detail: `${b.itemList.length} items ready`,
+      label: "Part-B Vehicle / Transporter Ready (NIC Required)",
+      ok: vehOk && tidOk && hasPartBOrTrans,
+      detail: !vehOk
+        ? `Invalid Vehicle "${b.vehicleNo}"`
+        : !tidOk
+          ? `Invalid Transporter ID "${b.transporterId}"`
+          : hasPartBOrTrans
+            ? [b.vehicleNo, b.transporterId, b.transDocNo].filter(Boolean).join(" • ")
+            : "Add Vehicle No. or 15-char Transporter ID before portal upload",
+    },
+    {
+      label: "All Items Have Numeric 4-8 Digit HSN + UQC + Name/Desc",
+      ok:
+        b.itemList.length > 0 &&
+        b.itemList.every(
+          (it) =>
+            typeof it.hsnCode === "number" &&
+            Number.isInteger(it.hsnCode) &&
+            /^\d{4,8}$/.test(String(it.hsnCode)) &&
+            it.qtyUnit.length === 3 &&
+            it.productName.trim().length > 0 &&
+            it.productDesc.trim().length > 0
+        ),
+      detail: `${b.itemList.length} items ready (mainHSN=${b.mainHsnCode})`,
     },
     {
       label: "Line Taxable Sum = Header totalValue (AV+BCD+SWS+CAIDC)",

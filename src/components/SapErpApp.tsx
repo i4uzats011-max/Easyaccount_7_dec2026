@@ -913,9 +913,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       tenantId: tId,
       historyKind: ledgerViewer.kind,
       historyName: ledgerViewer.name,
+      limit: "5000",
     });
     if (ledgerViewer.accountId) qs.set("historyAccountId", ledgerViewer.accountId);
     if (selectedEntityId && selectedEntityId !== "ALL") qs.set("entityId", selectedEntityId);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(ledgerFilterFrom)) qs.set("fromDate", ledgerFilterFrom);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(ledgerFilterTo)) qs.set("toDate", ledgerFilterTo);
     fetch(`/api/accounting/vouchers?${qs.toString()}`, { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((json) => {
@@ -931,7 +934,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [ledgerViewer, data.activeTenant?.id, selectedEntityId, ledgerViewerTick]);
+  }, [ledgerViewer, data.activeTenant?.id, selectedEntityId, ledgerViewerTick, ledgerFilterFrom, ledgerFilterTo]);
 
   useEffect(() => {
     if (activeTab === lastTrackedTabRef.current) return;

@@ -472,12 +472,17 @@ export async function GET(request: Request) {
     }
 
     if (historyKind === "PARTY" && hName) {
+      const hFrom = (url.searchParams.get("fromDate") || "").trim();
+      const hTo = (url.searchParams.get("toDate") || "").trim();
+      const hLimit = Math.min(5000, Math.max(100, Number(url.searchParams.get("limit") || "5000") || 5000));
       const partyCond = [
         eq(vouchers.tenant_id, tenantId),
         eq(vouchers.status, "POSTED"),
         sql`lower(trim(${vouchers.party_name})) = ${hName.toLowerCase()}`,
       ];
       if (scopedEntityId) partyCond.push(eq(vouchers.entity_id, scopedEntityId));
+      if (/^\d{4}-\d{2}-\d{2}$/.test(hFrom)) partyCond.push(sql`${vouchers.posting_date} >= ${hFrom}`);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(hTo)) partyCond.push(sql`${vouchers.posting_date} <= ${hTo}`);
       const pRows = await db
         .select({
           id: vouchers.id,
@@ -503,7 +508,7 @@ export async function GET(request: Request) {
         .from(vouchers)
         .where(and(...partyCond))
         .orderBy(desc(vouchers.posting_date), desc(vouchers.created_at))
-        .limit(1000);
+        .limit(hLimit);
 
       // Attach exact Dr/Cr from the party's matched GL journal lines so JOURNAL/mixed vouchers never misclassify polarity
       const voucherIds = pRows.map((r) => r.voucherId);
@@ -560,12 +565,17 @@ export async function GET(request: Request) {
       if (!UUID_RE.test(hAccountId)) {
         return NextResponse.json({ error: "Valid historyAccountId UUID required" }, { status: 400 });
       }
+      const hFrom = (url.searchParams.get("fromDate") || "").trim();
+      const hTo = (url.searchParams.get("toDate") || "").trim();
+      const hLimit = Math.min(5000, Math.max(100, Number(url.searchParams.get("limit") || "5000") || 5000));
       const jCond = [
         eq(journalLines.tenant_id, tenantId),
         eq(journalLines.account_id, hAccountId),
         eq(vouchers.status, "POSTED"),
       ];
       if (scopedEntityId) jCond.push(eq(journalLines.entity_id, scopedEntityId));
+      if (/^\d{4}-\d{2}-\d{2}$/.test(hFrom)) jCond.push(sql`${vouchers.posting_date} >= ${hFrom}`);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(hTo)) jCond.push(sql`${vouchers.posting_date} <= ${hTo}`);
       const lRows = await db
         .select({
           id: journalLines.id,
@@ -589,7 +599,7 @@ export async function GET(request: Request) {
         .innerJoin(vouchers, eq(journalLines.voucher_id, vouchers.id))
         .where(and(...jCond))
         .orderBy(desc(vouchers.posting_date), desc(vouchers.created_at))
-        .limit(1000);
+        .limit(hLimit);
 
       return NextResponse.json({
         historyKind: "LEDGER",
