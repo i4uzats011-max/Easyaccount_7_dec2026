@@ -237,6 +237,12 @@ export function VoucherAlterationModal({
   const [jLines, setJLines] = useState<EditableJournalLine[]>([]);
   const [invDirty, setInvDirty] = useState(false);
   const [jlDirty, setJlDirty] = useState(false);
+  // Collapsible optional sections — auto-opened ONLY when populated or relevant voucher type
+  const [expandForexBoe, setExpandForexBoe] = useState(false);
+  const [expandGstMeta, setExpandGstMeta] = useState(false);
+  const [expandEwayIrn, setExpandEwayIrn] = useState(false);
+  const [expandStockItems, setExpandStockItems] = useState(false);
+  const [showAllOptional, setShowAllOptional] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -367,6 +373,42 @@ export function VoucherAlterationModal({
           );
           setInvDirty(false);
           setJlDirty(false);
+          const vt = (v.voucher_type || "").toUpperCase();
+          const isTrade = ["SALES", "PURCHASE", "CREDIT_NOTE", "DEBIT_NOTE"].includes(vt);
+          setExpandForexBoe(
+            Boolean(
+              v.is_import ||
+                (v.currency_code && v.currency_code.toUpperCase() !== "INR") ||
+                v.bill_of_entry_no ||
+                v.port_code ||
+                Number(v.assessable_value || 0) > 0
+            )
+          );
+          setExpandGstMeta(
+            Boolean(
+              isTrade ||
+                v.gst_return_section ||
+                v.place_of_supply ||
+                v.is_rcm ||
+                Number(v.gst_amount || 0) > 0
+            )
+          );
+          setExpandEwayIrn(
+            Boolean(
+              v.eway_bill_no ||
+                v.vehicle_no ||
+                v.transporter_id ||
+                v.transporter_name ||
+                v.irn_no ||
+                v.irn_ack_no ||
+                v.irn_signed_qr ||
+                v.eway_qr_payload
+            )
+          );
+          setExpandStockItems(
+            Boolean((payload.inventoryLines ?? []).length > 0 || isTrade || vt === "STOCK_JOURNAL")
+          );
+          setShowAllOptional(false);
         })
         .catch((err) => {
           if (!cancelled) setError(err instanceof Error ? err.message : "Network error");
@@ -900,8 +942,73 @@ export function VoucherAlterationModal({
               </div>
             )}
 
-            {/* Import BOE & Dual-Currency Control Panel */}
-            {(isDualCurrency || !isReadOnly) && (
+            {/* Optional Section Toggles (Clean Tally-Style Progressive Disclosure — unfilled optional boxes stay hidden until opened) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-[10.5px]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-bold text-slate-500 mr-1">Optional Sections:</span>
+                <button
+                  type="button"
+                  onClick={() => setExpandForexBoe((s) => !s)}
+                  className={`rounded-full border px-2.5 py-0.5 font-semibold transition ${
+                    expandForexBoe || showAllOptional || isDualCurrency
+                      ? "bg-amber-100 border-amber-400 text-amber-950"
+                      : "bg-white border-slate-300 text-slate-700 hover:bg-amber-50"
+                  }`}
+                >
+                  {expandForexBoe || showAllOptional ? "−" : "+"} Import / BOE &amp; Forex
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExpandGstMeta((s) => !s)}
+                  className={`rounded-full border px-2.5 py-0.5 font-semibold transition ${
+                    expandGstMeta || showAllOptional
+                      ? "bg-indigo-100 border-indigo-400 text-indigo-950"
+                      : "bg-white border-slate-300 text-slate-700 hover:bg-indigo-50"
+                  }`}
+                >
+                  {expandGstMeta || showAllOptional ? "−" : "+"} GST / Bill Ref / RCM
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExpandEwayIrn((s) => !s)}
+                  className={`rounded-full border px-2.5 py-0.5 font-semibold transition ${
+                    expandEwayIrn || showAllOptional
+                      ? "bg-sky-100 border-sky-400 text-sky-950"
+                      : "bg-white border-slate-300 text-slate-700 hover:bg-sky-50"
+                  }`}
+                >
+                  {expandEwayIrn || showAllOptional ? "−" : "+"} E-Way / Vehicle / IRN
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExpandStockItems((s) => !s)}
+                  className={`rounded-full border px-2.5 py-0.5 font-semibold transition ${
+                    expandStockItems || showAllOptional
+                      ? "bg-emerald-100 border-emerald-400 text-emerald-950"
+                      : "bg-white border-slate-300 text-slate-700 hover:bg-emerald-50"
+                  }`}
+                >
+                  {expandStockItems || showAllOptional ? "−" : "+"} Stock Items ({invLines.length})
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !showAllOptional;
+                  setShowAllOptional(next);
+                  setExpandForexBoe(next || isDualCurrency);
+                  setExpandGstMeta(next || Boolean(gstReturnSection || placeOfSupply || isRcm));
+                  setExpandEwayIrn(next || Boolean(ewayBillNo || vehicleNo || irnNo));
+                  setExpandStockItems(next || invLines.length > 0);
+                }}
+                className="font-bold text-[#4c3cce] hover:underline whitespace-nowrap"
+              >
+                {showAllOptional ? "Hide Empty Fields" : "Show All Fields"}
+              </button>
+            </div>
+
+            {/* Import BOE & Dual-Currency Control Panel (Hidden unless populated or toggled on) */}
+            {(isDualCurrency || expandForexBoe || showAllOptional) && (
               <fieldset
                 disabled={isReadOnly}
                 className={`rounded-xl border p-3 space-y-2 ${
@@ -1052,11 +1159,11 @@ export function VoucherAlterationModal({
                 <input type="date" value={postingDate} onChange={(e) => setPostingDate(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
               </label>
               <label className="space-y-0.5">
-                <span className="text-[10px] font-semibold text-slate-700">Supplier Inv No</span>
-                <input value={supplierInvoiceNo} onChange={(e) => setSupplierInvoiceNo(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                <span className="text-[10px] font-semibold text-slate-700">Invoice / Bill Ref No</span>
+                <input value={supplierInvoiceNo} onChange={(e) => setSupplierInvoiceNo(e.target.value)} placeholder="Optional ref no." className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
               </label>
               <label className="space-y-0.5">
-                <span className="text-[10px] font-semibold text-slate-700">Supplier Inv Date</span>
+                <span className="text-[10px] font-semibold text-slate-700">Ref / Inv Date</span>
                 <input type="date" value={supplierInvoiceDate} onChange={(e) => setSupplierInvoiceDate(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
               </label>
               <label className="space-y-0.5">
@@ -1072,84 +1179,92 @@ export function VoucherAlterationModal({
                   <option value="CANCELLED">CANCELLED</option>
                 </select>
               </label>
-              <label className="space-y-0.5">
-                <span className="text-[10px] font-semibold text-indigo-800">GST Return Section</span>
-                <select value={gstReturnSection} onChange={(e) => setGstReturnSection(e.target.value)} className="w-full rounded border border-indigo-300 bg-white px-2 py-1 font-mono">
-                  <option value="">Auto-Derive</option>
-                  <option value="B2B">B2B</option>
-                  <option value="B2B_RCM">B2B_RCM</option>
-                  <option value="B2CL">B2CL</option>
-                  <option value="B2CS">B2CS</option>
-                  <option value="IMPG">IMPG (Import)</option>
-                  <option value="EXPWP">EXPWP (Export w/ Tax)</option>
-                  <option value="EXPWOP">EXPWOP (Export LUT)</option>
-                  <option value="SEZWP">SEZWP</option>
-                  <option value="SEZWOP">SEZWOP</option>
-                  <option value="CDNR">CDNR</option>
-                  <option value="CDNUR">CDNUR</option>
-                  <option value="CDNR_RCM">CDNR_RCM</option>
-                  <option value="NIL">NIL / Exempt</option>
-                  <option value="EXCLUDED">EXCLUDED</option>
-                </select>
-              </label>
-              <label className="space-y-0.5">
-                <span className="text-[10px] font-semibold text-indigo-800">Place of Supply</span>
-                <input value={placeOfSupply} onChange={(e) => setPlaceOfSupply(e.target.value)} placeholder="e.g. 07-Delhi" className="w-full rounded border border-indigo-300 bg-white px-2 py-1" />
-              </label>
-              <div className="sm:col-span-2 flex items-center gap-4 pt-3 text-[11px] font-semibold text-slate-800">
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input type="checkbox" checked={isRcm} onChange={(e) => setIsRcm(e.target.checked)} className="accent-[#4c3cce]" />
-                  Reverse Charge (RCM)
-                </label>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input type="checkbox" checked={isEligibleForItc} onChange={(e) => setIsEligibleForItc(e.target.checked)} className="accent-[#4c3cce]" />
-                  ITC Eligible
-                </label>
-              </div>
-              <label className="space-y-0.5">
-                <span className="text-[10px] font-semibold text-slate-700">e-Way Bill No</span>
-                <input value={ewayBillNo} onChange={(e) => setEwayBillNo(e.target.value)} placeholder="12-digit EWB" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
-              </label>
-              <label className="space-y-0.5">
-                <span className="text-[10px] font-semibold text-slate-700">Vehicle No (Part B)</span>
-                <input value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value)} placeholder="DL01AB1234" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
-              </label>
-              <label className="space-y-0.5">
-                <span className="text-[10px] font-semibold text-slate-700">Transporter ID</span>
-                <input value={transporterId} onChange={(e) => setTransporterId(e.target.value)} placeholder="GSTIN of transporter" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
-              </label>
-              <label className="space-y-0.5">
-                <span className="text-[10px] font-semibold text-slate-700">Transporter Name</span>
-                <input value={transporterName} onChange={(e) => setTransporterName(e.target.value)} placeholder="Transporter name" className="w-full rounded border border-slate-300 bg-white px-2 py-1" />
-              </label>
-              <label className="space-y-0.5">
-                <span className="text-[10px] font-semibold text-slate-700">EWB Date</span>
-                <input value={ewayDate} onChange={(e) => setEwayDate(e.target.value)} placeholder="DD/MM/YYYY HH:MM" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
-              </label>
-              <label className="space-y-0.5">
-                <span className="text-[10px] font-semibold text-slate-700">EWB Valid Until</span>
-                <input value={ewayValidUntil} onChange={(e) => setEwayValidUntil(e.target.value)} placeholder="DD/MM/YYYY" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
-              </label>
-              <label className="sm:col-span-2 space-y-0.5">
-                <span className="text-[10px] font-semibold text-slate-700">e-Invoice IRN (64-char)</span>
-                <input value={irnNo} onChange={(e) => setIrnNo(e.target.value)} placeholder="Paste IRP IRN hash" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[10px]" />
-              </label>
-              <label className="space-y-0.5">
-                <span className="text-[10px] font-semibold text-slate-700">IRN Ack No</span>
-                <input value={irnAckNo} onChange={(e) => setIrnAckNo(e.target.value)} placeholder="Ack No" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
-              </label>
-              <label className="space-y-0.5">
-                <span className="text-[10px] font-semibold text-slate-700">IRN Ack Date</span>
-                <input value={irnAckDate} onChange={(e) => setIrnAckDate(e.target.value)} placeholder="DD-MM-YYYY" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
-              </label>
-              <label className="sm:col-span-2 space-y-0.5">
-                <span className="text-[10px] font-semibold text-slate-700">Signed e-Invoice QR Payload (or Image Data URL)</span>
-                <input value={irnSignedQr} onChange={(e) => setIrnSignedQr(e.target.value)} placeholder="Official IRP Signed QR JWT string" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[10px]" />
-              </label>
-              <label className="sm:col-span-2 space-y-0.5">
-                <span className="text-[10px] font-semibold text-slate-700">E-Way Bill QR Payload (Optional)</span>
-                <input value={ewayQrPayload} onChange={(e) => setEwayQrPayload(e.target.value)} placeholder="EWBNO/GSTIN/DATE" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[10px]" />
-              </label>
+              {(expandGstMeta || showAllOptional || gstReturnSection || placeOfSupply || isRcm) && (
+                <>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] font-semibold text-indigo-800">GST Return Section</span>
+                    <select value={gstReturnSection} onChange={(e) => setGstReturnSection(e.target.value)} className="w-full rounded border border-indigo-300 bg-white px-2 py-1 font-mono">
+                      <option value="">Auto-Derive</option>
+                      <option value="B2B">B2B</option>
+                      <option value="B2B_RCM">B2B_RCM</option>
+                      <option value="B2CL">B2CL</option>
+                      <option value="B2CS">B2CS</option>
+                      <option value="IMPG">IMPG (Import)</option>
+                      <option value="EXPWP">EXPWP (Export w/ Tax)</option>
+                      <option value="EXPWOP">EXPWOP (Export LUT)</option>
+                      <option value="SEZWP">SEZWP</option>
+                      <option value="SEZWOP">SEZWOP</option>
+                      <option value="CDNR">CDNR</option>
+                      <option value="CDNUR">CDNUR</option>
+                      <option value="CDNR_RCM">CDNR_RCM</option>
+                      <option value="NIL">NIL / Exempt</option>
+                      <option value="EXCLUDED">EXCLUDED</option>
+                    </select>
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] font-semibold text-indigo-800">Place of Supply</span>
+                    <input value={placeOfSupply} onChange={(e) => setPlaceOfSupply(e.target.value)} placeholder="e.g. 07-Delhi" className="w-full rounded border border-indigo-300 bg-white px-2 py-1" />
+                  </label>
+                  <div className="sm:col-span-2 flex items-center gap-4 pt-3 text-[11px] font-semibold text-slate-800">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={isRcm} onChange={(e) => setIsRcm(e.target.checked)} className="accent-[#4c3cce]" />
+                      Reverse Charge (RCM)
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input type="checkbox" checked={isEligibleForItc} onChange={(e) => setIsEligibleForItc(e.target.checked)} className="accent-[#4c3cce]" />
+                      ITC Eligible
+                    </label>
+                  </div>
+                </>
+              )}
+              {(expandEwayIrn || showAllOptional || ewayBillNo || vehicleNo || transporterId || irnNo) && (
+                <>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-700">e-Way Bill No</span>
+                    <input value={ewayBillNo} onChange={(e) => setEwayBillNo(e.target.value)} placeholder="12-digit EWB" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-700">Vehicle No (Part B)</span>
+                    <input value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value)} placeholder="DL01AB1234" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-700">Transporter ID</span>
+                    <input value={transporterId} onChange={(e) => setTransporterId(e.target.value)} placeholder="GSTIN of transporter" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-700">Transporter Name</span>
+                    <input value={transporterName} onChange={(e) => setTransporterName(e.target.value)} placeholder="Transporter name" className="w-full rounded border border-slate-300 bg-white px-2 py-1" />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-700">EWB Date</span>
+                    <input value={ewayDate} onChange={(e) => setEwayDate(e.target.value)} placeholder="DD/MM/YYYY HH:MM" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-700">EWB Valid Until</span>
+                    <input value={ewayValidUntil} onChange={(e) => setEwayValidUntil(e.target.value)} placeholder="DD/MM/YYYY" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                  </label>
+                  <label className="sm:col-span-2 space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-700">e-Invoice IRN (64-char)</span>
+                    <input value={irnNo} onChange={(e) => setIrnNo(e.target.value)} placeholder="Paste IRP IRN hash" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[10px]" />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-700">IRN Ack No</span>
+                    <input value={irnAckNo} onChange={(e) => setIrnAckNo(e.target.value)} placeholder="Ack No" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-700">IRN Ack Date</span>
+                    <input value={irnAckDate} onChange={(e) => setIrnAckDate(e.target.value)} placeholder="DD-MM-YYYY" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                  </label>
+                  <label className="sm:col-span-2 space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-700">Signed e-Invoice QR Payload (or Image Data URL)</span>
+                    <input value={irnSignedQr} onChange={(e) => setIrnSignedQr(e.target.value)} placeholder="Official IRP Signed QR JWT string" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[10px]" />
+                  </label>
+                  <label className="sm:col-span-2 space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-700">E-Way Bill QR Payload (Optional)</span>
+                    <input value={ewayQrPayload} onChange={(e) => setEwayQrPayload(e.target.value)} placeholder="EWBNO/GSTIN/DATE" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[10px]" />
+                  </label>
+                </>
+              )}
               {publicShareId && (
                 <div className="sm:col-span-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[10.5px]">
                   <span className="font-mono text-emerald-900">
@@ -1186,8 +1301,8 @@ export function VoucherAlterationModal({
               </label>
             </fieldset>
 
-            {/* Dual-Currency Inventory Items Table (Editable in Alter Mode!) */}
-            {(invLines.length > 0 || !isReadOnly) && (
+            {/* Dual-Currency Inventory Items Table (Hidden when empty on non-inventory vouchers until toggled!) */}
+            {(invLines.length > 0 || expandStockItems || showAllOptional) && (
               <div className="rounded-xl border border-slate-200 overflow-hidden">
                 <div className="px-3 py-2 bg-slate-100 font-bold text-slate-700 flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5">

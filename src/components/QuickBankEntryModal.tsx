@@ -74,6 +74,7 @@ export function QuickBankEntryModal({
   const [fxLoading, setFxLoading] = useState(false);
   const [paymentMode, setPaymentMode] = useState<string>("NEFT");
   const [refNo, setRefNo] = useState<string>("");
+  const [billRefNo, setBillRefNo] = useState<string>("");
   const [narration, setNarration] = useState<string>("");
   // Inline GST (e.g. Bank Charges SAC 997159 / GST Expense Payment)
   const [includeGst, setIncludeGst] = useState<boolean>(false);
@@ -471,8 +472,23 @@ export function QuickBankEntryModal({
           ...(gstActive && /bank\s*charges?/i.test(selectedCp.name) ? { voucherSubType: "BANK_CHARGES_GST" } : {}),
           status: "POSTED",
           postingDate,
-          supplierInvoiceNo: gstActive ? (gstInvNoInput.trim() || refNo.trim()) : "",
-          supplierInvoiceDate: gstActive ? postingDate : "",
+          supplierInvoiceNo: billRefNo.trim() || (gstActive ? (gstInvNoInput.trim() || refNo.trim()) : ""),
+          supplierInvoiceDate: billRefNo.trim() || gstActive ? postingDate : "",
+          ...(billRefNo.trim() && entryMode !== "CONTRA"
+            ? {
+                billAllocations: [
+                  {
+                    accountId: selectedCp.id,
+                    partyName: selectedCp.name,
+                    billName: billRefNo.trim(),
+                    billType: "Agst Ref" as const,
+                    billDate: postingDate,
+                    amount: inrTotal,
+                    drCr: (entryMode === "RECEIPT" ? "CR" : "DR") as "DR" | "CR",
+                  },
+                ],
+              }
+            : {}),
           partyName: selectedCp.name,
           partyGstin: gstActive && isValidGstin ? cleanPartyGstin : "",
           placeOfSupply: posCode || "",
@@ -519,6 +535,7 @@ export function QuickBankEntryModal({
         setLastSavedMsg(savedText);
         setAmountInput("");
         setRefNo("");
+        setBillRefNo("");
         setGstInvNoInput("");
         setNarration("");
       } else {
@@ -864,8 +881,8 @@ export function QuickBankEntryModal({
             </div>
           )}
 
-          {/* 6. Mode, Ref/UTR, Narration */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* 6. Mode, Ref/UTR, Optional Bill Ref, Narration */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Payment Mode</label>
               <select
@@ -892,6 +909,17 @@ export function QuickBankEntryModal({
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono"
               />
             </div>
+            {entryMode !== "CONTRA" && (
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Bill / Invoice Ref (Optional)</label>
+                <input
+                  value={billRefNo}
+                  onChange={(e) => setBillRefNo(e.target.value)}
+                  placeholder="Agst Ref / Inv No."
+                  className="w-full rounded-lg border border-indigo-300 bg-white px-2.5 py-2 font-mono"
+                />
+              </div>
+            )}
           </div>
 
           <div>

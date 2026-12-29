@@ -70,6 +70,7 @@ import type {
 } from "@/db/schema";
 import { authClient } from "@/lib/auth/client";
 import { ChangePasswordControl } from "@/components/ChangePasswordModal";
+import { VoucherAlterationModal } from "@/components/VoucherAlterationModal";
 import {
   parseEntityFeatures,
   requiresMandatoryEditLog,
@@ -683,6 +684,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [payExchangeRate, setPayExchangeRate] = useState("1");
   const [payForexAmount, setPayForexAmount] = useState("");
   const [payFxLoading, setPayFxLoading] = useState(false);
+  const [payBillRefNo, setPayBillRefNo] = useState("");
+  const [recentInspectModal, setRecentInspectModal] = useState<{ voucherId: string; mode: "view" | "alter" } | null>(null);
   const [alteringVoucher, setAlteringVoucher] = useState<Voucher | null>(null);
   const [fetchedAlterInvLines, setFetchedAlterInvLines] = useState<VoucherInventoryLine[]>([]);
   const [fetchedAlterJournalLines, setFetchedAlterJournalLines] = useState<JournalLine[]>([]);
@@ -1891,6 +1894,23 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   gstRegistrationType: reg,
                   placeOfSupply: matchedPayParty?.state || "",
                   countryOfResidence: matchedPayParty?.country_of_residence || "India",
+                  ...(payBillRefNo.trim()
+                    ? {
+                        supplierInvoiceNo: payBillRefNo.trim(),
+                        supplierInvoiceDate: postingDate,
+                        billAllocations: [
+                          {
+                            accountId: effectiveVoucherType === "RECEIPT" ? creditAccountId : debitAccountId,
+                            partyName: partyName || effectiveVoucherType,
+                            billName: payBillRefNo.trim(),
+                            billType: "Agst Ref" as const,
+                            billDate: postingDate,
+                            amount: total,
+                            drCr: (effectiveVoucherType === "RECEIPT" ? "CR" : "DR") as "DR" | "CR",
+                          },
+                        ],
+                      }
+                    : {}),
                   taxableAmount: total,
                   gstAmount: 0,
                   lines: [
@@ -1925,6 +1945,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       setPayGstConfig(null);
       setPayGstMode("NON_GST");
       setPayForexAmount("");
+      setPayBillRefNo("");
       setStatusBanner(`Your entry has been saved successfully ✓ — ${gstMeta ? (gstMeta.isImport ? "Import GST " : "GST ") : ""}${json.voucher.voucher_number} (₹${fmt(total)}${fxTag})`);
       await reloadWorkspace();
     } catch (err) {
@@ -2866,11 +2887,19 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               <option value="ALL" className="text-slate-900 font-bold">
                 Master Consolidated ({entities.length} Linked Companies)
               </option>
-              {entities.map((ent) => (
-                <option key={ent.id} value={ent.id} className="text-slate-900">
-                  {ent.name} ({ent.is_gst_registered ? "GST" : "Non-GST"})
-                </option>
-              ))}
+              {[...entities]
+                .sort((a, b) => a.name.localeCompare(b.name))
+                .map((ent) => {
+                  const tag = ent.is_gst_registered ? "GST" : "Non-GST";
+                  const cleanLabel = new RegExp(`\\(${tag}\\)\\s*$`, "i").test(ent.name) || /\(HQ\s*-\s*Non-GST\)/i.test(ent.name)
+                    ? ent.name
+                    : `${ent.name} (${tag})`;
+                  return (
+                    <option key={ent.id} value={ent.id} className="text-slate-900">
+                      {cleanLabel}
+                    </option>
+                  );
+                })}
             </select>
             {entities.length >= 2 && (
               <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-emerald-300 px-1 leading-tight">
@@ -3801,31 +3830,50 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     <tbody className="divide-y divide-slate-100">
                       {(data.workspace?.vouchers ?? []).slice(0, 12).map((v) => {
                         const ent = entityMap.get(v.entity_id);
+                        const entTag = ent?.is_gst_registered ? "GST" : "Non-GST";
+                        const entLabel = ent
+                          ? /\(HQ\s*-\s*Non-GST\)/i.test(ent.name) || new RegExp(`\\(${entTag}\\)\\s*$`, "i").test(ent.name)
+                            ? ent.name
+                            : `${ent.name} (${entTag})`
+                          : "Company";
+                        const cleanParty = (v.party_name || v.narration || "General")
+                          .replace(/^(\d{2}\/\d{2}\/\d{4}\s+)+/, "")
+                          .replace(/\s+\d+\.\d{2}\s+\d+\.\d{2}\s*$/, "")
+                          .trim();
                         return (
                           <tr key={v.id} className="hover:bg-slate-50">
-                            <td className="py-2.5 px-4 font-mono text-slate-600">{v.posting_date}</td>
-                            <td className="py-2.5 px-4 font-mono font-bold text-[#4c3cce]">{v.voucher_number}</td>
-                            <td className="py-2.5 px-4 font-semibold text-slate-900">
+                            <td className="py-2.5 px-3 font-mono text-slate-600 whitespace-nowrap">{v.posting_date}</td>
+                            <td className="py-2.5 px-3 font-mono font-bold text-[#4c3cce] whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => setRecentInspectModal({ voucherId: v.id, mode: "view" })}
+                                className="hover:underline"
+                                title="Open Voucher (Read-Only)"
+                              >
+                                {v.voucher_number}
+                              </button>
+                            </td>
+                            <td className="py-2.5 px-3 font-semibold text-slate-900 max-w-xs truncate" title={v.party_name || v.narration || ""}>
                               {v.party_name ? (
                                 <button
                                   type="button"
                                   onClick={() => setLedgerViewer({ kind: "PARTY", name: v.party_name || "" })}
-                                  className="text-left hover:text-[#4c3cce] hover:underline"
+                                  className="text-left hover:text-[#4c3cce] hover:underline truncate max-w-full"
                                   title="Open Complete Party Ledger Statement"
                                 >
-                                  {v.party_name}
+                                  {cleanParty || v.party_name}
                                 </button>
                               ) : (
-                                v.narration || "General"
+                                cleanParty
                               )}
                             </td>
-                            <td className="py-2.5 px-4">
-                              <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
-                                {ent?.name ?? "Company"} ({ent?.is_gst_registered ? "GST" : "Non-GST"})
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              <span className="rounded bg-slate-100 px-2 py-0.5 text-[10.5px] font-medium text-slate-700 whitespace-nowrap">
+                                {entLabel}
                               </span>
                             </td>
-                            <td className="py-2.5 px-4">{v.voucher_type}</td>
-                            <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
+                            <td className="py-2.5 px-3 whitespace-nowrap text-[11px] font-semibold text-slate-700">{v.voucher_type}</td>
+                            <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
                               {v.currency_code && v.currency_code !== "INR" && Number(v.forex_amount || 0) !== 0 && (
                                 <div className="text-[10px] font-bold text-[#4c3cce]">
                                   {v.currency_code} {fmt(Math.abs(Number(v.forex_amount || 0)))}
@@ -3833,18 +3881,25 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                               )}
                               ₹{fmt(Number(v.total_amount))}
                             </td>
-                            <td className="py-2.5 px-4 text-right">
-                              {(v.voucher_type === "SALES" ||
-                                v.voucher_type === "PURCHASE" ||
-                                v.voucher_type === "JOURNAL") && (
+                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
                                 <button
                                   type="button"
-                                  onClick={() => void openVoucherInStudio(v)}
-                                  className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                                  onClick={() => setRecentInspectModal({ voucherId: v.id, mode: "view" })}
+                                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-100"
+                                  title="Read-Only View (Esc to close)"
                                 >
-                                  Edit
+                                  View
                                 </button>
-                              )}
+                                <button
+                                  type="button"
+                                  onClick={() => setRecentInspectModal({ voucherId: v.id, mode: "alter" })}
+                                  className="rounded border border-amber-400 bg-amber-50 px-2 py-1 text-[10.5px] font-bold text-amber-950 hover:bg-amber-100"
+                                  title="Alter, Cancel, Duplicate, or Delete Voucher"
+                                >
+                                  Alter
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -5745,8 +5800,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       </div>
                     )}
                   </div>
-                  <div className="sm:col-span-2 relative flex items-center gap-1.5">
-                    <div className="relative flex-1 min-w-0">
+                  <div className="sm:col-span-2 flex flex-wrap items-center gap-1.5">
+                    <div className="relative flex-1 min-w-[200px]">
                       <input
                         value={partyName}
                         onFocus={() => setPayPartyDropdownOpen(true)}
@@ -5857,6 +5912,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         <span>Ledger</span>
                       </button>
                     )}
+                    <input
+                      value={payBillRefNo}
+                      onChange={(e) => setPayBillRefNo(e.target.value)}
+                      placeholder="Invoice / Bill Ref No. (Optional)"
+                      title="Optional Invoice / Bill Reference Number (Agst Ref) for Payment or Receipt"
+                      className="w-48 shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-mono text-xs"
+                    />
                   </div>
                   <button
                     type="submit"
@@ -8577,11 +8639,33 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         </div>
       )}
 
+      {recentInspectModal && data.activeTenant && (
+        <VoucherAlterationModal
+          tenantId={data.activeTenant.id}
+          voucherId={recentInspectModal.voucherId}
+          initialMode={recentInspectModal.mode}
+          onClose={() => setRecentInspectModal(null)}
+          onMutated={(msg) => {
+            setStatusBanner(msg);
+            void reloadWorkspace();
+          }}
+          onOpenInStudio={(vid) => {
+            setRecentInspectModal(null);
+            const hit = (data.workspace?.vouchers ?? []).find((x) => x.id === vid);
+            if (hit) void openVoucherInStudio(hit);
+          }}
+        />
+      )}
+
       {activeTab !== "ai" && (
         <SmartErpChatbot
           mode="floating"
           tenantId={data.activeTenant.id}
-          tenantName={data.activeTenant.name}
+          tenantName={
+            selectedEntityId === "ALL"
+              ? "Group"
+              : (entityMap.get(selectedEntityId)?.name ?? data.activeTenant.name)
+          }
           entityId={selectedEntityId}
           entityLabel={
             selectedEntityId === "ALL"
