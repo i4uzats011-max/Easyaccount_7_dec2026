@@ -22,6 +22,8 @@ import {
 } from "@/lib/nic-eway-einvoice";
 import { calculatePinToPinDistance } from "@/lib/pincode-distance";
 import { extractPincodeFromText, isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
+import { checkPeriodAgainstMinGst } from "@/lib/gst-reg-date";
+import { resolveEntityGstRegistrationDate } from "@/lib/gst-reg-date-server";
 
 function currentGstRetPeriod(): string {
   const now = new Date(Date.now() + 330 * 60_000);
@@ -136,6 +138,35 @@ export async function POST(request: Request) {
       ? body.ewayApiKey.trim()
       : savedEwayApiKey || undefined;
   const usedSavedCredentials = Boolean(savedEwayUser || savedEwayPass || savedEwayApiKey);
+
+  // Enforce GST Registration Date (and GST / GSTR-2B launch dates) before any period-based portal fetch
+  const guardReturnPeriod = async (returnKind: string, retPeriod: string): Promise<NextResponse | null> => {
+    const cleanP = String(retPeriod || "").trim();
+    if (!/^(0[1-9]|1[0-2])\d{4}$/.test(cleanP)) return null;
+    const { regDateIso } = await resolveEntityGstRegistrationDate({
+      entityId: loadedAuthorizedEntity ? loadedEntityId : null,
+      gstin: effectiveGstin,
+      existingFlags: loadedAuthorizedEntity ? loadedEntityFlags : null,
+      allowLookup: !testMode && loadedAuthorizedEntity && /^[0-9A-Z]{15}$/.test(effectiveGstin),
+    });
+    const chk = checkPeriodAgainstMinGst(cleanP, returnKind, regDateIso);
+    if (!chk.allowed) {
+      return NextResponse.json(
+        {
+          action: body.action,
+          retPeriod: cleanP,
+          gstin: effectiveGstin,
+          error: chk.reason,
+          skippedBeforeRegDate: true,
+          gstRegistrationDate: regDateIso || undefined,
+          minAllowedPeriod: chk.minMmYyyy,
+          regDateSource: chk.source,
+        },
+        { status: 400 }
+      );
+    }
+    return null;
+  };
 
   switch (body.action) {
     case "ewaybill_generate": {
@@ -886,6 +917,8 @@ export async function POST(request: Request) {
 
     case "gstr1_fetch_all": {
       const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
+      const blocked = await guardReturnPeriod("GSTR1", retPeriod);
+      if (blocked) return blocked;
       const tables = ["b2b", "cdnr", "b2cs", "exp"];
       const results = await Promise.all(
         tables.map((t) =>
@@ -920,6 +953,8 @@ export async function POST(request: Request) {
       const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
       const table = typeof body.table === "string" ? body.table.trim().toLowerCase() : "";
       if (body.action === "gstr1_fetch" && table) {
+        const blocked = await guardReturnPeriod("GSTR1", retPeriod);
+        if (blocked) return blocked;
         const res = await callGstinApi(
           "/v1/gstr1/fetch",
           "POST",
@@ -959,6 +994,8 @@ export async function POST(request: Request) {
 
     case "gstr2a_fetch": {
       const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
+      const blocked = await guardReturnPeriod("GSTR2A", retPeriod);
+      if (blocked) return blocked;
       const table = String(body.table ?? "b2b").toLowerCase();
       const res = await callGstinApi(
         "/v1/gstr2a/fetch",
@@ -974,6 +1011,8 @@ export async function POST(request: Request) {
 
     case "gstr2a_fetch_all": {
       const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
+      const blocked = await guardReturnPeriod("GSTR2A", retPeriod);
+      if (blocked) return blocked;
       const tables = ["b2b", "b2ba", "cdn", "isd", "impg", "impgsez"];
       const results = await Promise.all(
         tables.map((t) =>
@@ -1014,6 +1053,10 @@ export async function POST(request: Request) {
     case "gstr2b_generate":
     case "gstr2b_generate_status": {
       const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
+      if (body.action === "gstr2b_fetch" || body.action === "gstr2b_generate") {
+        const blocked = await guardReturnPeriod("GSTR2B", retPeriod);
+        if (blocked) return blocked;
+      }
       const ep =
         body.action === "gstr2b_generate"
           ? "/v1/gstr2b/generate"
@@ -1035,6 +1078,8 @@ export async function POST(request: Request) {
 
     case "gstr3b_fetch": {
       const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
+      const blocked = await guardReturnPeriod("GSTR3B", retPeriod);
+      if (blocked) return blocked;
       const allowed3b = new Set(["summary", "auto_liability", "system_interest", "opening_balance"]);
       const rawTable = String(body.table ?? "summary").toLowerCase();
       const table = allowed3b.has(rawTable) ? rawTable : "summary";
@@ -1466,6 +1511,10 @@ export async function POST(request: Request) {
     case "gstr1a_save":
     case "gstr1a_file": {
       const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
+      if (body.action === "gstr1a_fetch") {
+        const blocked = await guardReturnPeriod("GSTR1A", retPeriod);
+        if (blocked) return blocked;
+      }
       const ep =
         body.action === "gstr1a_fetch"
           ? "/v1/gstr1a/fetch"
@@ -1504,6 +1553,10 @@ export async function POST(request: Request) {
     case "ims_save":
     case "ims_reset": {
       const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
+      if (body.action === "ims_fetch") {
+        const blocked = await guardReturnPeriod(String(body.rtnTyp ?? "GSTR2B"), retPeriod);
+        if (blocked) return blocked;
+      }
       const ep =
         body.action === "ims_fetch" ? "/v1/ims/fetch" : body.action === "ims_save" ? "/v1/ims/save" : "/v1/ims/reset";
       const reqBody: Record<string, unknown> =

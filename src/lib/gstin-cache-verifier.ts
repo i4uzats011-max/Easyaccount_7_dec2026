@@ -16,6 +16,7 @@ export interface VerifiedGstinResult {
   pincode: string;
   status: string;
   taxpayerType: string;
+  regDate?: string;
   source:
     | "PARTY_PROFILE_DB"
     | "ENTITY_DB"
@@ -224,6 +225,7 @@ export async function verifyGstinCacheFirst(params: {
                 pincode: apiRes.pincode || "",
                 status: apiRes.status || "Active",
                 taxpayerType: apiRes.taxpayerType || "",
+                regDate: apiRes.regDate || "",
                 cachedAt: new Date().toISOString(),
               },
             };
@@ -243,6 +245,7 @@ export async function verifyGstinCacheFirst(params: {
           pincode: apiRes.pincode || "",
           status: apiRes.status || "Active",
           taxpayerType: apiRes.taxpayerType || "",
+          regDate: apiRes.regDate || "",
           source: "GSTIN_API_KEY_CACHED",
           usedPaidApi: true,
         };

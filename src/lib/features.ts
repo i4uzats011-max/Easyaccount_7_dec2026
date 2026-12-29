@@ -257,6 +257,8 @@ export interface EntityFeatureFlags {
   gstTaxpayerProfile?: GstTaxpayerProfileType;
   gstFilingHistory?: GstFilingHistoryEntry[];
   gstStatusHistory?: GstStatusHistoryEntry[];
+  /** Official GST registration effective date (ISO YYYY-MM-DD) used to block pre-registration API calls. */
+  gstRegistrationDate?: string;
   businessNature?: BusinessNatureType;
   mixedGoodsPct?: number;
   mixedServicePct?: number;

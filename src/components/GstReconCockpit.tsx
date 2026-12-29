@@ -67,6 +67,13 @@ import {
   type MismatchCategory,
   type ReconBucket,
 } from "@/lib/gst-recon";
+import {
+  idxToMmYyyy,
+  isoToGstDmy,
+  minGstPeriodIdxFor,
+  mmYyyyToIdx,
+  parseGstDateToIso,
+} from "@/lib/gst-reg-date";
 
 interface GstReconCockpitProps {
   tenantId: string;
@@ -83,6 +90,7 @@ interface GstReconCockpitProps {
   onOpenOtp?: () => void;
   onOpenApiSetup?: () => void;
   savedGstPortalUsername?: string;
+  gstRegistrationDate?: string;
   testMode?: boolean;
   initialReturnType?: GstReturnKind;
 }
@@ -245,9 +253,19 @@ export function GstReconCockpit({
   onOpenOtp,
   onOpenApiSetup,
   savedGstPortalUsername = "",
+  gstRegistrationDate = "",
   testMode = true,
   initialReturnType = "GSTR2B",
 }: GstReconCockpitProps) {
+  const [entityRegDate, setEntityRegDate] = useState<string>(() => parseGstDateToIso(gstRegistrationDate) || "");
+  const [editingRegDate, setEditingRegDate] = useState(false);
+  const [regDateDraft, setRegDateDraft] = useState("");
+  const [regDateBusy, setRegDateBusy] = useState(false);
+  const [regClampNotice, setRegClampNotice] = useState<string | null>(null);
+  useEffect(() => {
+    const clean = parseGstDateToIso(gstRegistrationDate) || "";
+    setEntityRegDate(clean);
+  }, [gstRegistrationDate, entityId]);
   const [returnType, setReturnType] = useState<GstReturnKind | "GSTR9_9C">(initialReturnType);
   const [report, setReport] = useState<GstReconSummaryReport | null>(null);
   const [gstr9And9c, setGstr9And9c] = useState<Gstr9And9cSummary | null>(null);
@@ -321,20 +339,49 @@ export function GstReconCockpit({
   const [rowBusyId, setRowBusyId] = useState<string | null>(null);
   const [syncingVchStatuses, setSyncingVchStatuses] = useState(false);
 
+  const effectiveMinMeta = useMemo(
+    () => minGstPeriodIdxFor(exchangeCycle, entityRegDate),
+    [exchangeCycle, entityRegDate]
+  );
+
+  // Keep exchangeFromIso clamped >= effective GST Registration Date (and GST / GSTR-2B launch date)
+  useEffect(() => {
+    const minIso = effectiveMinMeta.minIsoDate;
+    if (exchangeFromIso && exchangeFromIso < minIso) {
+      setExchangeFromIso(minIso);
+      setExchangeFromText(isoToDmy(minIso));
+      if (exchangeToIso && exchangeToIso < minIso) {
+        const endIso = monthEndIso(Number(minIso.slice(0, 4)), Number(minIso.slice(5, 7)));
+        setExchangeToIso(endIso);
+        setExchangeToText(isoToDmy(endIso));
+      }
+      if (effectiveMinMeta.source === "REG_DATE") {
+        setRegClampNotice(`Start date locked to GST Registration Date (${isoToGstDmy(minIso)})`);
+      }
+    }
+  }, [effectiveMinMeta.minIsoDate, effectiveMinMeta.source, exchangeFromIso, exchangeToIso]);
+
   const plannedRangeMeta = useMemo(() => {
     const raw = expandMmYyyyRange(exchangeFromPeriod, exchangeToPeriod, 120);
     const nowIst = new Date(Date.now() + 5.5 * 3600 * 1000);
     const maxIdx = nowIst.getUTCFullYear() * 12 + nowIst.getUTCMonth(); // current IST month inclusive
-    const minIdx = exchangeCycle === "GSTR2B" ? 2020 * 12 + 7 : 2017 * 12 + 6; // Aug 2020 for GSTR-2B, Jul 2017 for GST
+    const launchIdx = exchangeCycle === "GSTR2B" ? 2020 * 12 + 7 : 2017 * 12 + 6;
+    const regIsoClean = parseGstDateToIso(entityRegDate);
+    const regIdx = regIsoClean ? Number(regIsoClean.slice(0, 4)) * 12 + (Number(regIsoClean.slice(5, 7)) - 1) : -1;
     const valid: string[] = [];
     let skippedPreLaunch = 0;
+    let skippedBeforeRegDate = 0;
     let skippedFuture = 0;
     for (const p of raw) {
       const mm = Number(p.slice(0, 2));
       const yy = Number(p.slice(2, 6));
       const idx = yy * 12 + (mm - 1);
-      if (idx < minIdx) {
+      if (idx < launchIdx) {
         skippedPreLaunch += 1;
+        continue;
+      }
+      if (regIdx >= launchIdx && idx < regIdx) {
+        skippedBeforeRegDate += 1;
         continue;
       }
       if (idx > maxIdx) {
@@ -343,9 +390,62 @@ export function GstReconCockpit({
       }
       valid.push(p);
     }
-    return { valid, skippedPreLaunch, skippedFuture };
-  }, [exchangeFromPeriod, exchangeToPeriod, exchangeCycle]);
+    return { valid, skippedPreLaunch, skippedBeforeRegDate, skippedFuture };
+  }, [exchangeFromPeriod, exchangeToPeriod, exchangeCycle, entityRegDate]);
   const plannedPeriods = plannedRangeMeta.valid;
+
+  async function handleRefreshRegDate() {
+    setRegDateBusy(true);
+    onError(null);
+    try {
+      const res = await fetch("/api/gst/reconciliation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "refresh_gst_reg_date", tenantId, entityId }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || "Could not fetch GST Registration Date");
+      const clean = parseGstDateToIso(j.gstRegistrationDate);
+      if (clean) {
+        setEntityRegDate(clean);
+        setRegClampNotice(null);
+        onStatus(`GST Registration Date fetched & locked: ${isoToGstDmy(clean)} ✓`);
+        await onRefreshWorkspace();
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed to fetch GST Registration Date");
+    } finally {
+      setRegDateBusy(false);
+    }
+  }
+
+  async function handleSaveRegDate() {
+    const parsed = parseGstDateToIso(regDateDraft);
+    if (!parsed) {
+      onError("Enter a valid GST Registration Date on or after 01-07-2017 (DD-MM-YYYY or YYYY-MM-DD).");
+      return;
+    }
+    setRegDateBusy(true);
+    onError(null);
+    try {
+      const res = await fetch("/api/gst/reconciliation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "set_gst_reg_date", tenantId, entityId, gstRegistrationDate: parsed }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || "Could not save GST Registration Date");
+      setEntityRegDate(parsed);
+      setEditingRegDate(false);
+      setRegClampNotice(null);
+      onStatus(`GST Registration Date saved & locked: ${isoToGstDmy(parsed)} ✓`);
+      await onRefreshWorkspace();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed to save GST Registration Date");
+    } finally {
+      setRegDateBusy(false);
+    }
+  }
 
   async function runGspSyncForPeriods(
     periodsToSync: string[],
@@ -407,11 +507,11 @@ export function GstReconCockpit({
             haltedReason = "Stopped by user.";
             break;
           }
-          if (item.act === "gstr2b_fetch") {
-            const pMm = Number(p.slice(0, 2));
-            const pYy = Number(p.slice(2, 6));
-            if (pYy * 12 + (pMm - 1) < 2020 * 12 + 7) {
-              continue; // Skip pre-August 2020 cleanly (GSTR-2B did not exist before 082020)
+          if (item.cacheType) {
+            const pIdx = mmYyyyToIdx(p);
+            const itemMin = minGstPeriodIdxFor(item.cacheType, entityRegDate);
+            if (pIdx !== null && pIdx < itemMin.minIdx) {
+              continue; // Skip before GST Registration Date or return launch date
             }
           }
           step += 1;
@@ -644,6 +744,9 @@ export function GstReconCockpit({
       setReport(json.report);
       setGstr9And9c(json.gstr9And9c ?? null);
       if (Array.isArray(json.availablePeriods)) setAvailablePeriods(json.availablePeriods);
+      if (typeof json.gstRegistrationDate === "string" && json.gstRegistrationDate) {
+        setEntityRegDate(parseGstDateToIso(json.gstRegistrationDate) || "");
+      }
     } catch (err) {
       onError(err instanceof Error ? err.message : "GST reconciliation load error");
     } finally {
@@ -679,6 +782,9 @@ export function GstReconCockpit({
           setReport(json.report);
           setGstr9And9c(json.gstr9And9c ?? null);
           if (Array.isArray(json.availablePeriods)) setAvailablePeriods(json.availablePeriods);
+          if (typeof json.gstRegistrationDate === "string" && json.gstRegistrationDate) {
+            setEntityRegDate(parseGstDateToIso(json.gstRegistrationDate) || "");
+          }
         } else {
           onError(typeof json.error === "string" ? json.error : `GST reconciliation failed (HTTP ${status})`);
         }
@@ -1297,6 +1403,26 @@ export function GstReconCockpit({
                   Saved ID: {savedGstPortalUsername}
                 </span>
               ) : null}
+              <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono font-bold ${entityRegDate ? "border-amber-300 bg-amber-50 text-amber-950" : "border-slate-300 bg-slate-50 text-slate-600"}`} title="GST API start date cannot precede this company's GST Registration Date">
+                {entityRegDate ? `Reg. Date: ${isoToGstDmy(entityRegDate)} (Locked)` : "Reg. Date: Not Set"}
+                <button
+                  type="button"
+                  disabled={regDateBusy}
+                  onClick={() => void handleRefreshRegDate()}
+                  className="ml-0.5 text-[#4c3cce] hover:underline disabled:opacity-40"
+                  title="Fetch official GST Registration Date from GSTN API"
+                >
+                  {regDateBusy ? "..." : "↻"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setRegDateDraft(entityRegDate ? isoToGstDmy(entityRegDate) : ""); setEditingRegDate((v) => !v); }}
+                  className="ml-0.5 text-slate-700 hover:underline"
+                  title="Set or correct GST Registration Date manually"
+                >
+                  Edit
+                </button>
+              </span>
               {onOpenOtp && (
                 <button
                   type="button"
@@ -1337,6 +1463,34 @@ export function GstReconCockpit({
             </div>
           )}
 
+          {editingRegDate && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 flex flex-wrap items-center gap-2 text-[11px]">
+              <span className="font-bold text-amber-950">Lock GST API Start Date to Registration Date:</span>
+              <input
+                type="text"
+                value={regDateDraft}
+                onChange={(e) => setRegDateDraft(e.target.value)}
+                placeholder="DD-MM-YYYY or YYYY-MM-DD"
+                className="rounded border border-amber-300 bg-white px-2 py-1 font-mono text-xs w-40"
+              />
+              <button
+                type="button"
+                disabled={regDateBusy}
+                onClick={() => void handleSaveRegDate()}
+                className="rounded bg-amber-600 hover:bg-amber-700 px-2.5 py-1 font-bold text-white disabled:opacity-40"
+              >
+                {regDateBusy ? "Saving..." : "Save & Lock"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingRegDate(false)}
+                className="rounded border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-600"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+
           {/* Quick Range Presets */}
           <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
             <span className="font-bold uppercase text-slate-500 mr-1">Range Presets:</span>
@@ -1345,18 +1499,21 @@ export function GstReconCockpit({
               { label: "Last 3M", f: istPeriodDefaults.last3StartIso, t: istPeriodDefaults.currentMonthEndIso },
               { label: `FY ${istPeriodDefaults.fyStartY}-${String((istPeriodDefaults.fyStartY + 1) % 100).padStart(2, "0")}`, f: istPeriodDefaults.currentFyStartIso, t: istPeriodDefaults.currentFyEndIso },
               { label: `FY ${istPeriodDefaults.fyStartY - 1}-${String(istPeriodDefaults.fyStartY % 100).padStart(2, "0")}`, f: istPeriodDefaults.prevFyStartIso, t: istPeriodDefaults.prevFyEndIso },
-              { label: "All GSTR-2B (08/2020 → Now)", f: "2020-08-01", t: istPeriodDefaults.currentMonthEndIso },
-              { label: "All GST (07/2017 → Now)", f: "2017-07-01", t: istPeriodDefaults.currentMonthEndIso },
-            ].map((pr) => (
+              { label: "All GSTR-2B", f: entityRegDate && entityRegDate > "2020-08-01" ? entityRegDate : "2020-08-01", t: istPeriodDefaults.currentMonthEndIso },
+              { label: "All Since Reg.", f: entityRegDate || "2017-07-01", t: istPeriodDefaults.currentMonthEndIso },
+            ].map((pr) => {
+              const clampedF = pr.f < effectiveMinMeta.minIsoDate ? effectiveMinMeta.minIsoDate : pr.f;
+              return (
               <button
                 key={pr.label}
                 type="button"
-                onClick={() => setExchangeDatePair(pr.f, pr.t)}
+                onClick={() => { setRegClampNotice(null); setExchangeDatePair(clampedF, pr.t < clampedF ? monthEndIso(Number(clampedF.slice(0, 4)), Number(clampedF.slice(5, 7))) : pr.t); }}
                 className="rounded border border-slate-300 bg-white hover:bg-indigo-50 hover:border-indigo-300 px-2 py-0.5 font-semibold text-slate-700"
               >
-                {pr.label} ({isoToDmy(pr.f)} → {isoToDmy(pr.t)})
+                {pr.label} ({isoToDmy(clampedF)} → {isoToDmy(pr.t < clampedF ? clampedF : pr.t)})
               </button>
-            ))}
+              );
+            })}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-start">
@@ -1384,12 +1541,27 @@ export function GstReconCockpit({
                   onChange={(e) => {
                     const txt = e.target.value;
                     setExchangeFromText(txt);
+                    setRegClampNotice(null);
                     const iso = parseFlexibleDateToIso(txt, "start");
-                    if (iso) setExchangeFromIso(iso);
+                    if (iso && iso >= effectiveMinMeta.minIsoDate) setExchangeFromIso(iso);
                   }}
                   onBlur={() => {
                     const iso = parseFlexibleDateToIso(exchangeFromText, "start");
-                    if (iso) { setExchangeFromIso(iso); setExchangeFromText(isoToDmy(iso)); }
+                    if (iso) {
+                      if (iso < effectiveMinMeta.minIsoDate) {
+                        const clamped = effectiveMinMeta.minIsoDate;
+                        setExchangeFromIso(clamped);
+                        setExchangeFromText(isoToDmy(clamped));
+                        setRegClampNotice(
+                          effectiveMinMeta.source === "REG_DATE"
+                            ? `Clamped to GST Reg. Date (${isoToGstDmy(clamped)})`
+                            : `Clamped to return launch (${idxToMmYyyy(effectiveMinMeta.minIdx)})`
+                        );
+                      } else {
+                        setExchangeFromIso(iso);
+                        setExchangeFromText(isoToDmy(iso));
+                      }
+                    }
                   }}
                   placeholder="DD-MM-YYYY (e.g. 01-04-2026)"
                   className="w-full min-w-0 px-2.5 py-1.5 font-mono text-xs outline-none bg-transparent"
@@ -1398,11 +1570,19 @@ export function GstReconCockpit({
                   <Calendar className="h-3.5 w-3.5" />
                   <input
                     type="date"
+                    min={effectiveMinMeta.minIsoDate}
                     value={exchangeFromIso}
                     onChange={(e) => {
                       if (e.target.value) {
-                        setExchangeFromIso(e.target.value);
-                        setExchangeFromText(isoToDmy(e.target.value));
+                        const rawIso = e.target.value;
+                        const finalIso = rawIso < effectiveMinMeta.minIsoDate ? effectiveMinMeta.minIsoDate : rawIso;
+                        setExchangeFromIso(finalIso);
+                        setExchangeFromText(isoToDmy(finalIso));
+                        setRegClampNotice(
+                          rawIso < effectiveMinMeta.minIsoDate
+                            ? `Clamped to GST Reg. Date (${isoToGstDmy(finalIso)})`
+                            : null
+                        );
                       }
                     }}
                     className="absolute inset-0 opacity-0 cursor-pointer"
@@ -1410,8 +1590,8 @@ export function GstReconCockpit({
                   />
                 </label>
               </div>
-              <div className={`text-[10px] mt-0.5 font-mono ${fromTextValid ? "text-slate-500" : "text-rose-600 font-semibold"}`}>
-                {fromTextValid ? `Period: ${exchangeFromPeriod} (${mmYyyyToLabel(exchangeFromPeriod)})` : "Use DD-MM-YYYY, 1-4-26, Apr-26, or calendar"}
+              <div className={`text-[10px] mt-0.5 font-mono ${regClampNotice ? "text-amber-700 font-semibold" : fromTextValid ? "text-slate-500" : "text-rose-600 font-semibold"}`}>
+                {regClampNotice || (fromTextValid ? `Period: ${exchangeFromPeriod} (${mmYyyyToLabel(exchangeFromPeriod)})` : "Use DD-MM-YYYY, 1-4-26, Apr-26, or calendar")}
               </div>
             </div>
             <div>
@@ -1485,9 +1665,14 @@ export function GstReconCockpit({
             </div>
           </div>
 
-          {(plannedRangeMeta.skippedPreLaunch > 0 || plannedRangeMeta.skippedFuture > 0) && (
+          {(plannedRangeMeta.skippedPreLaunch > 0 || plannedRangeMeta.skippedBeforeRegDate > 0 || plannedRangeMeta.skippedFuture > 0) && (
             <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-1.5 text-[11px] text-amber-950">
               Auto-clamped valid range: <strong>{plannedPeriods.length} month(s)</strong> will be fetched
+              {plannedRangeMeta.skippedBeforeRegDate > 0 && entityRegDate && (
+                <span>
+                  {" "}• blocked <strong>{plannedRangeMeta.skippedBeforeRegDate}</strong> month(s) before <strong>GST Registration Date ({isoToGstDmy(entityRegDate)})</strong>
+                </span>
+              )}
               {plannedRangeMeta.skippedPreLaunch > 0 && (
                 <span>
                   {" "}• skipped <strong>{plannedRangeMeta.skippedPreLaunch}</strong> pre-launch month(s)
@@ -1899,15 +2084,32 @@ export function GstReconCockpit({
                         </td>
                         <td className="px-3 py-2 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                           <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              disabled={bulkSyncing}
-                              onClick={() => void fetchSinglePeriodData(pm.period)}
-                              className="inline-flex items-center gap-1 rounded bg-[#4c3cce] hover:bg-[#3f31b8] disabled:opacity-40 px-2 py-1 text-[10px] font-bold text-white"
-                              title={`Download ${periodSyncScope === "ALL" ? "All Returns (1, 2A, 2B, 3B)" : returnType} from GST Portal API for ${pm.label}`}
-                            >
-                              <CloudDownload className="h-3 w-3" /> Get Data
-                            </button>
+                            {(() => {
+                              const pIdx = mmYyyyToIdx(pm.period);
+                              const rowMin = minGstPeriodIdxFor(periodSyncScope === "ALL" ? "GSTR1" : returnType, entityRegDate);
+                              const isPreReg = pIdx !== null && pIdx < rowMin.minIdx;
+                              if (isPreReg) {
+                                return (
+                                  <span
+                                    className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-900"
+                                    title={rowMin.source === "REG_DATE" && entityRegDate ? `Before GST Registration Date (${isoToGstDmy(entityRegDate)})` : `Before return launch (${rowMin.minMmYyyy})`}
+                                  >
+                                    {rowMin.source === "REG_DATE" ? "Pre-Reg." : "Pre-Launch"}
+                                  </span>
+                                );
+                              }
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={bulkSyncing}
+                                  onClick={() => void fetchSinglePeriodData(pm.period)}
+                                  className="inline-flex items-center gap-1 rounded bg-[#4c3cce] hover:bg-[#3f31b8] disabled:opacity-40 px-2 py-1 text-[10px] font-bold text-white"
+                                  title={`Download ${periodSyncScope === "ALL" ? "All Returns (1, 2A, 2B, 3B)" : returnType} from GST Portal API for ${pm.label}`}
+                                >
+                                  <CloudDownload className="h-3 w-3" /> Get Data
+                                </button>
+                              );
+                            })()}
                             <button
                               type="button"
                               disabled={!hasData}

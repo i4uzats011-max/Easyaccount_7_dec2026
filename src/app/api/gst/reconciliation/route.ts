@@ -19,6 +19,11 @@ import {
   toMmYyyy,
   type GstReturnKind,
 } from "@/lib/gst-recon";
+import { parseGstDateToIso } from "@/lib/gst-reg-date";
+import {
+  resolveEntityGstRegistrationDate,
+  saveEntityGstRegistrationDate,
+} from "@/lib/gst-reg-date-server";
 import { isExplicitInputCreditGstLedger, isOutputGstLedger } from "@/lib/tax-ledger-selector";
 
 interface PortalInvoiceRow {
@@ -365,6 +370,26 @@ export async function GET(request: Request) {
   });
 
   const ownGstin = entityRows[0]?.gstin ?? null;
+  const primaryEnt = scopedEntityId ? entityRows[0] : null;
+  let entityFlagsObj: Record<string, unknown> | null = null;
+  if (primaryEnt?.feature_flags) {
+    try {
+      const p = JSON.parse(primaryEnt.feature_flags);
+      if (p && typeof p === "object") entityFlagsObj = p as Record<string, unknown>;
+    } catch {
+      entityFlagsObj = null;
+    }
+  }
+  const { regDateIso: gstRegistrationDate, source: gstRegistrationDateSource } =
+    primaryEnt && ownGstin && /^[0-9A-Z]{15}$/i.test(ownGstin.trim())
+      ? await resolveEntityGstRegistrationDate({
+          entityId: primaryEnt.id,
+          gstin: ownGstin,
+          existingFlags: entityFlagsObj,
+          allowLookup: Boolean(process.env.GSTIN_API_KEY),
+        })
+      : { regDateIso: "", source: "NONE" as const };
+
   const report = buildGstReconReport({
     returnType,
     periodLabel: allPeriods ? "All Periods" : periodLabel || (from && to ? `${from} to ${to}` : "All Periods"),
@@ -389,6 +414,8 @@ export async function GET(request: Request) {
     portalRecordsCount: portalRows.length,
     availablePeriods,
     appliedScope: allPeriods ? "ALL_PERIODS" : hasValidPeriod ? periodLabel : "DATE_RANGE",
+    gstRegistrationDate,
+    gstRegistrationDateSource,
   });
 }
 
@@ -912,6 +939,48 @@ export async function POST(request: Request) {
     }
 
     return NextResponse.json({ ok: true, portalRecord: updatedRec, createdVoucherId });
+  }
+
+  if (body?.action === "set_gst_reg_date" || body?.action === "refresh_gst_reg_date") {
+    if (!access.permissions.canPost && access.role !== "MASTER_ADMIN") {
+      return NextResponse.json({ error: "RBAC: posting authority required to update GST Registration Date." }, { status: 403 });
+    }
+    const [ent] = await db
+      .select({ id: entities.id, gstin: entities.gstin, feature_flags: entities.feature_flags })
+      .from(entities)
+      .where(and(eq(entities.id, entityId), eq(entities.tenant_id, tenantId)))
+      .limit(1);
+    if (!ent) return NextResponse.json({ error: "Entity not found" }, { status: 404 });
+
+    if (body.action === "set_gst_reg_date") {
+      const parsedIso = parseGstDateToIso(String(body.gstRegistrationDate || ""));
+      if (!parsedIso) {
+        return NextResponse.json(
+          { error: "Enter a valid GST Registration Date on or after 01-07-2017 (DD-MM-YYYY or YYYY-MM-DD)." },
+          { status: 400 }
+        );
+      }
+      await saveEntityGstRegistrationDate(ent.id, parsedIso);
+      return NextResponse.json({ ok: true, gstRegistrationDate: parsedIso, source: "MANUAL" });
+    }
+
+    const cleanGstin = (ent.gstin || "").trim().toUpperCase();
+    if (!/^[0-9A-Z]{15}$/.test(cleanGstin)) {
+      return NextResponse.json({ error: "Company does not have a valid 15-character GSTIN configured." }, { status: 400 });
+    }
+    const { regDateIso, source } = await resolveEntityGstRegistrationDate({
+      entityId: ent.id,
+      gstin: cleanGstin,
+      allowLookup: true,
+      forceRefresh: true,
+    });
+    if (!regDateIso) {
+      return NextResponse.json(
+        { error: "Could not retrieve GST Registration Date from GSTN API right now. You can enter it manually using Edit." },
+        { status: 502 }
+      );
+    }
+    return NextResponse.json({ ok: true, gstRegistrationDate: regDateIso, source });
   }
 
   return NextResponse.json({ error: "Unsupported action" }, { status: 400 });

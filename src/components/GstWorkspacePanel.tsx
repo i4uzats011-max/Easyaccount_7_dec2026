@@ -2290,6 +2290,7 @@ export function GstWorkspacePanel({
                 setShowNicModal(true);
               }}
               savedGstPortalUsername={entityFeatures.gstPortalUsername || ""}
+              gstRegistrationDate={entityFeatures.gstRegistrationDate || ""}
               testMode={testMode}
               initialReturnType={
                 reconTab === "gstr1_recon"
