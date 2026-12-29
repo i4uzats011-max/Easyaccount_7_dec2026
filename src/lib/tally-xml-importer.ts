@@ -1279,7 +1279,11 @@ export async function parseTallyXmlModel(
         })),
         companyGstin ? new Set([companyGstin.toUpperCase()]) : undefined
       );
+      const ledgerRenameLookup = new Map<string, string>();
       if (Object.keys(ledgerPlan.renameMap).length > 0) {
+        for (const [origLower, targetName] of Object.entries(ledgerPlan.renameMap)) {
+          ledgerRenameLookup.set(origLower.trim().toLowerCase(), targetName.trim().toLowerCase());
+        }
         for (const l of ledgersMap.values()) {
           const origLower = l.name.trim().toLowerCase();
           const targetName = ledgerPlan.renameMap[origLower];
@@ -1308,17 +1312,35 @@ export async function parseTallyXmlModel(
         .from(partyProfiles)
         .where(and(eq(partyProfiles.tenant_id, tId), eq(partyProfiles.entity_id, eId)));
       const existingPartySet = new Set(existingPartyRows.map((p) => p.name.trim().toLowerCase()));
-      const seenLedgerKeys = new Set<string>();
+      const pendingAccByKey = new Map<string, { payload: typeof chartOfAccounts.$inferInsert; signedOpening: number }>();
+      const pendingPartyByKey = new Map<string, typeof partyProfiles.$inferInsert>();
       const newAccountsToInsert: Array<typeof chartOfAccounts.$inferInsert> = [];
       const newPartiesToInsert: Array<typeof partyProfiles.$inferInsert> = [];
       for (const l of ledgersMap.values()) {
         const key = l.name.trim().toLowerCase();
-        if (!key || ledgerIdByName.has(key) || seenLedgerKeys.has(key)) continue;
-        seenLedgerKeys.add(key);
+        if (!key || ledgerIdByName.has(key)) continue;
+        const existingPending = pendingAccByKey.get(key);
+        if (existingPending) {
+          // Preserve exact Trial Balance opening balance when Same-GSTIN variants merge into one master
+          existingPending.signedOpening += l.openingBalance;
+          existingPending.payload.opening_balance = Math.abs(existingPending.signedOpening).toFixed(2);
+          existingPending.payload.opening_balance_type = existingPending.signedOpening < 0 ? "DR" : "CR";
+          const ep = pendingPartyByKey.get(key);
+          if (ep) {
+            if (!ep.gstin && l.gstin) ep.gstin = l.gstin;
+            if (!ep.pan && l.pan) ep.pan = l.pan;
+            if (!ep.phone && l.phone) ep.phone = l.phone;
+            if (!ep.email && l.email) ep.email = l.email;
+            if (!ep.address && l.address) ep.address = l.address;
+            if (!ep.state && l.state) ep.state = l.state;
+            if (!ep.pincode && l.pincode) ep.pincode = l.pincode;
+          }
+          continue;
+        }
         const ag = accountGroupsMap.get(l.parentGroup);
         const nature = ag?.nature ?? resolveGroupNature(l.parentGroup, l.parentGroup, false, true);
         const rawLedgerName = (l.rawName || l.name).trim();
-        newAccountsToInsert.push({
+        const accPayload: typeof chartOfAccounts.$inferInsert = {
           tenant_id: tId,
           entity_id: eId,
           gl_code: inferGlCodePrefix(nature, glIdx++),
@@ -1332,12 +1354,14 @@ export async function parseTallyXmlModel(
           is_billwise_on: l.isBillwiseOn,
           is_bank_account: /bank accounts|bank od|bank occ/i.test(l.parentGroup),
           tally_guid: l.guid,
-        });
+        };
+        pendingAccByKey.set(key, { payload: accPayload, signedOpening: l.openingBalance });
+        newAccountsToInsert.push(accPayload);
 
         const pLower = l.parentGroup.toLowerCase();
         if ((/debtor|creditor|customer|vendor|loan/.test(pLower) || l.gstin) && !existingPartySet.has(key)) {
           existingPartySet.add(key);
-          newPartiesToInsert.push({
+          const partyPayload: typeof partyProfiles.$inferInsert = {
             tenant_id: tId,
             entity_id: eId,
             party_type: pLower.includes("debtor") ? "CUSTOMER" : pLower.includes("creditor") ? "VENDOR" : "BOTH",
@@ -1354,7 +1378,9 @@ export async function parseTallyXmlModel(
             state: l.state,
             pincode: l.pincode,
             tally_guid: l.guid,
-          });
+          };
+          pendingPartyByKey.set(key, partyPayload);
+          newPartiesToInsert.push(partyPayload);
         }
       }
 
@@ -1367,6 +1393,14 @@ export async function parseTallyXmlModel(
         for (const row of inserted) {
           ledgerIdByName.set(row.name.trim().toLowerCase(), row.id);
           if (row.tally_original_name) ledgerIdByName.set(row.tally_original_name.trim().toLowerCase(), row.id);
+        }
+      }
+
+      // Bind every consolidated / state-tagged ledger alias directly to its canonical ID so Phase 2 never recreates duplicates
+      for (const [origLower, targetLower] of ledgerRenameLookup.entries()) {
+        const canonicalId = ledgerIdByName.get(targetLower);
+        if (canonicalId && !ledgerIdByName.has(origLower)) {
+          ledgerIdByName.set(origLower, canonicalId);
         }
       }
 
