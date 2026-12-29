@@ -1685,12 +1685,72 @@ export async function POST(request: Request) {
     }
 
     case "udyam_verify": {
-      const regNo = String(body.regNo ?? "").trim().toUpperCase();
-      if (!regNo) return NextResponse.json({ error: "Udyam regNo required" }, { status: 400 });
+      const regNo = String(body.regNo ?? "").trim().toUpperCase().replace(/\s+/g, "");
+      if (!regNo) return NextResponse.json({ error: "Udyam Registration No. required (e.g. UDYAM-DL-01-0012345)" }, { status: 400 });
+      const formatValid = /^UDYAM-[A-Z]{2}-\d{2}-\d{7}$/.test(regNo);
+      if (!formatValid) {
+        return NextResponse.json(
+          {
+            ok: false,
+            formatValid: false,
+            regNo,
+            error: "Invalid Udyam format. Expected: UDYAM-XX-00-0000000 (e.g. UDYAM-DL-01-0012345).",
+          },
+          { status: 400 }
+        );
+      }
       const res = await callGstinApi(`/v1/udyam/${encodeURIComponent(regNo)}`, "GET", undefined, effectiveApiKey);
+      const rawObj = (res.data && typeof res.data === "object" ? res.data : {}) as Record<string, unknown>;
+      const inner = (rawObj.data && typeof rawObj.data === "object" ? rawObj.data : rawObj) as Record<string, unknown>;
+      const pick = (...vals: unknown[]) =>
+        String(vals.find((v) => v !== undefined && v !== null && String(v).trim() !== "") ?? "").trim();
+      const rawType = pick(
+        inner.enterprise_type,
+        inner.enterpriseType,
+        inner.social_category,
+        inner.category,
+        inner.classification
+      );
+      const normType = /micro/i.test(rawType)
+        ? "Micro"
+        : /small/i.test(rawType)
+          ? "Small"
+          : /medium/i.test(rawType)
+            ? "Medium"
+            : "";
+      const rawAct = pick(inner.major_activity, inner.majorActivity, inner.activity_type, inner.activityType);
+      const normAct = /manufactur/i.test(rawAct)
+        ? "Manufacturing"
+        : /trad/i.test(rawAct)
+          ? "Traders"
+          : /servic/i.test(rawAct)
+            ? "Services"
+            : "";
+      const enterpriseName = pick(
+        inner.name_of_enterprise,
+        inner.enterprise_name,
+        inner.enterpriseName,
+        inner.name,
+        inner.legal_name
+      );
+      const stateName = pick(inner.state, inner.state_name, inner.stateName);
+      const statusText = pick(inner.status, res.ok ? "Verified" : "Pending");
       return NextResponse.json(
-        { action: body.action, regNo, gspResponse: res.data, status: res.status },
-        { status: res.ok || testMode ? 200 : res.status }
+        {
+          ok: res.ok || testMode,
+          formatValid: true,
+          action: body.action,
+          regNo,
+          enterpriseName,
+          enterpriseType: normType,
+          activityType: normAct,
+          state: stateName,
+          status: statusText,
+          verifiedAt: new Date().toISOString(),
+          gspResponse: res.data,
+          error: !res.ok && !testMode ? String(rawObj.error || rawObj.message || "Udyam portal verification unavailable; format is valid.") : undefined,
+        },
+        { status: res.ok || testMode ? 200 : res.status >= 400 ? res.status : 400 }
       );
     }
 

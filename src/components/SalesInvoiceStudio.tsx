@@ -2612,6 +2612,11 @@ export function SalesInvoiceStudio({
   const [newPartyCreditStatus, setNewPartyCreditStatus] = useState<"ACTIVE" | "HOLD" | "BLOCKED">("ACTIVE");
   const [newPartyTds, setNewPartyTds] = useState(false);
   const [newPartyTcs, setNewPartyTcs] = useState(false);
+  const [newPartyUdyamNo, setNewPartyUdyamNo] = useState("");
+  const [newPartyMsmeType, setNewPartyMsmeType] = useState<"Unknown" | "Micro" | "Small" | "Medium" | "Non-MSME">("Unknown");
+  const [newPartyMsmeActivity, setNewPartyMsmeActivity] = useState("");
+  const [msmeVerifyBusy, setMsmeVerifyBusy] = useState(false);
+  const [msmeVerifyHint, setMsmeVerifyHint] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [showNewStockItemModal, setShowNewStockItemModal] = useState(false);
   const [editingStockItemId, setEditingStockItemId] = useState<string | null>(null);
@@ -4375,6 +4380,14 @@ export function SalesInvoiceStudio({
     setNewPartyBankName(p.bank_name || "");
     setNewPartyBankAcc(p.bank_account_no || "");
     setNewPartyBankIfsc(p.bank_ifsc || "");
+    setNewPartyUdyamNo(p.udyam_reg_no || "");
+    setNewPartyMsmeType(
+      (["Unknown", "Micro", "Small", "Medium", "Non-MSME"].includes(p.msme_enterprise_type || "")
+        ? p.msme_enterprise_type
+        : "Unknown") as typeof newPartyMsmeType
+    );
+    setNewPartyMsmeActivity(p.msme_activity_type || "");
+    setMsmeVerifyHint(null);
     setShowNewPartyModal(true);
   }
 
@@ -4916,6 +4929,9 @@ export function SalesInvoiceStudio({
           paymentTermsDays: Number(newPartyTerms) || 30,
           tdsApplicable: newPartyTds,
           tcsApplicable: newPartyTcs,
+          udyamRegNo: newPartyUdyamNo.trim().toUpperCase(),
+          msmeEnterpriseType: newPartyMsmeType,
+          msmeActivityType: newPartyMsmeActivity.trim(),
           createGlAccount: !isEdit,
         }),
       });
@@ -12523,6 +12539,10 @@ export function SalesInvoiceStudio({
                       setNewPartyBankName("");
                       setNewPartyBankAcc("");
                       setNewPartyBankIfsc("");
+                      setNewPartyUdyamNo("");
+                      setNewPartyMsmeType("Unknown");
+                      setNewPartyMsmeActivity("");
+                      setMsmeVerifyHint(null);
                       setShowNewPartyModal(true);
                     }}
                     className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-indigo-200 bg-indigo-50/70 px-2 py-0.5 text-[11px] font-semibold text-[#4c3cce] hover:bg-indigo-100"
@@ -19198,6 +19218,104 @@ export function SalesInvoiceStudio({
                     placeholder="ABCDE1234F"
                     className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono uppercase font-semibold"
                   />
+                </div>
+                <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="font-semibold text-slate-700 text-[11px]">
+                      MSME / Udyam Reg. No. (Sec 43B(h) 45-Day Check)
+                    </label>
+                    {newPartyUdyamNo.trim() && (
+                      <span className={`text-[9.5px] font-bold ${/^UDYAM-[A-Z]{2}-\d{2}-\d{7}$/.test(newPartyUdyamNo.trim().toUpperCase()) ? "text-emerald-700" : "text-amber-700"}`}>
+                        {/^UDYAM-[A-Z]{2}-\d{2}-\d{7}$/.test(newPartyUdyamNo.trim().toUpperCase()) ? "Valid Format" : "Format: UDYAM-XX-00-0000000"}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      value={newPartyUdyamNo}
+                      onChange={(e) => {
+                        setNewPartyUdyamNo(e.target.value.toUpperCase().replace(/\s+/g, ""));
+                        setMsmeVerifyHint(null);
+                      }}
+                      placeholder="UDYAM-DL-01-0012345"
+                      maxLength={25}
+                      className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px] uppercase"
+                    />
+                    <button
+                      type="button"
+                      disabled={msmeVerifyBusy || !newPartyUdyamNo.trim() || !currentEntity?.id}
+                      onClick={async () => {
+                        const cleanReg = newPartyUdyamNo.trim().toUpperCase();
+                        setMsmeVerifyBusy(true);
+                        setMsmeVerifyHint(null);
+                        try {
+                          const r = await fetch("/api/gst/gsp", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              action: "udyam_verify",
+                              entityId: currentEntity?.id,
+                              regNo: cleanReg,
+                            }),
+                          });
+                          const j = await r.json().catch(() => ({}));
+                          if (r.ok && j.ok) {
+                            if (j.enterpriseType) setNewPartyMsmeType(j.enterpriseType);
+                            if (j.activityType) setNewPartyMsmeActivity(j.activityType);
+                            if (j.enterpriseName && !newPartyName.trim()) {
+                              setNewPartyName(String(j.enterpriseName));
+                            }
+                            if (j.state && !newPartyState.trim()) setNewPartyState(String(j.state));
+                            setMsmeVerifyHint({
+                              ok: true,
+                              text: `Verified: ${j.enterpriseName || cleanReg}${j.enterpriseType ? ` • ${j.enterpriseType}` : ""}${j.activityType ? ` (${j.activityType})` : ""}`,
+                            });
+                          } else {
+                            setMsmeVerifyHint({
+                              ok: false,
+                              text: String(j.error || "Could not verify Udyam No. right now — check format or API key."),
+                            });
+                          }
+                        } catch {
+                          setMsmeVerifyHint({ ok: false, text: "Network error verifying Udyam Registration." });
+                        } finally {
+                          setMsmeVerifyBusy(false);
+                        }
+                      }}
+                      className="shrink-0 rounded-lg border border-emerald-300 bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1.5 text-[10.5px] font-bold text-white disabled:opacity-40"
+                    >
+                      {msmeVerifyBusy ? "Checking..." : "Verify MSME"}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={newPartyMsmeType}
+                      onChange={(e) => setNewPartyMsmeType(e.target.value as typeof newPartyMsmeType)}
+                      className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                    >
+                      <option value="Unknown">Type: Unknown</option>
+                      <option value="Micro">Micro Enterprise</option>
+                      <option value="Small">Small Enterprise</option>
+                      <option value="Medium">Medium Enterprise</option>
+                      <option value="Non-MSME">Non-MSME</option>
+                    </select>
+                    <select
+                      value={newPartyMsmeActivity}
+                      onChange={(e) => setNewPartyMsmeActivity(e.target.value)}
+                      className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                    >
+                      <option value="">Activity: —</option>
+                      <option value="Manufacturing">Manufacturing (43B(h))</option>
+                      <option value="Services">Services (43B(h))</option>
+                      <option value="Traders">Traders (Exempt 43B(h))</option>
+                    </select>
+                  </div>
+                  {msmeVerifyHint && (
+                    <div className={`text-[10px] font-semibold ${msmeVerifyHint.ok ? "text-emerald-700" : "text-amber-800"}`}>
+                      {msmeVerifyHint.ok ? "✓ " : "⚠ "}
+                      {msmeVerifyHint.text}
+                    </div>
+                  )}
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   <div>

@@ -88,6 +88,57 @@ export function StatutoryReportsRenderer({
     }
   }
 
+  async function verifyMsmeRow(row: Record<string, unknown>) {
+    const id = String(row.partyId);
+    const d = msmeDraft[id] ?? {
+      enterpriseType: String(row.enterpriseType || "Unknown"),
+      udyamRegNo: String(row.udyamRegNo || ""),
+      activityType: String(row.activityType || ""),
+      defaultCreditPeriod: Number(row.defaultCreditPeriod || 30),
+      maintainBillByBill: Boolean(row.maintainBillByBill ?? true),
+    };
+    const regNo = d.udyamRegNo.trim().toUpperCase().replace(/\s+/g, "");
+    if (!/^UDYAM-[A-Z]{2}-\d{2}-\d{7}$/.test(regNo)) {
+      onStatus("Invalid Udyam format. Expected UDYAM-XX-00-0000000.");
+      return;
+    }
+    const rowEntityId = String(row.entityId || "");
+    if (!rowEntityId) {
+      onStatus(`Format valid (${regNo}). Verify live inside Party Master (+ Party / Edit Party) with active company selected.`);
+      return;
+    }
+    try {
+      const res = await fetch("/api/gst/gsp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "udyam_verify", entityId: rowEntityId, regNo }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        enterpriseType?: string;
+        activityType?: string;
+        enterpriseName?: string;
+        error?: string;
+      };
+      if (res.ok && json.ok) {
+        setMsmeDraft({
+          ...msmeDraft,
+          [id]: {
+            ...d,
+            udyamRegNo: regNo,
+            enterpriseType: json.enterpriseType || d.enterpriseType,
+            activityType: json.activityType || d.activityType,
+          },
+        });
+        onStatus(`Verified ${regNo}: ${json.enterpriseName || String(row.name)} (${json.enterpriseType || d.enterpriseType}) — click Save to persist.`);
+      } else {
+        onStatus(String(json.error || `Udyam check failed for ${regNo}`));
+      }
+    } catch {
+      onStatus("Network error verifying Udyam Registration.");
+    }
+  }
+
   async function saveChallanRow(row: Record<string, unknown>) {
     const id = String(row.bankAllocId);
     const d = challanDraft[id] ?? {
@@ -230,7 +281,8 @@ export function StatutoryReportsRenderer({
                   <td className="py-1.5 px-2 text-right">
                     <input type="number" value={d.defaultCreditPeriod} onChange={(e) => setMsmeDraft({ ...msmeDraft, [id]: { ...d, defaultCreditPeriod: Number(e.target.value) } })} className="rounded border px-1.5 py-1 w-16 text-right font-mono" />
                   </td>
-                  <td className="py-1.5 px-2 text-right">
+                  <td className="py-1.5 px-2 text-right whitespace-nowrap space-x-1">
+                    <button type="button" onClick={() => void verifyMsmeRow(p)} className="rounded border border-emerald-300 bg-emerald-50 text-emerald-800 px-2 py-1 font-semibold hover:bg-emerald-100">Verify</button>
                     <button type="button" onClick={() => void saveMsmeRow(p)} className="rounded bg-[#4c3cce] text-white px-2.5 py-1 font-semibold">Save</button>
                   </td>
                 </tr>

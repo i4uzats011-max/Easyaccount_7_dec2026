@@ -45,6 +45,9 @@ const createPartySchema = z.object({
   creditStatus: z.enum(["ACTIVE", "HOLD", "BLOCKED"]).default("ACTIVE"),
   tdsApplicable: z.boolean().default(false),
   tcsApplicable: z.boolean().default(false),
+  msmeEnterpriseType: z.enum(["Unknown", "Micro", "Small", "Medium", "Non-MSME"]).optional().default("Unknown"),
+  udyamRegNo: z.string().max(40).optional().default(""),
+  msmeActivityType: z.string().max(40).optional().default(""),
   interestRatePct: z.number().min(0).max(60).optional().default(0),
   chargeInterest: z.boolean().optional().default(false),
   loanPrincipal: z.number().min(0).optional().default(0),
@@ -388,6 +391,9 @@ export async function POST(request: Request) {
       credit_status: d.creditStatus,
       tds_applicable: d.tdsApplicable,
       tcs_applicable: d.tcsApplicable,
+      msme_enterprise_type: d.msmeEnterpriseType,
+      udyam_reg_no: d.udyamRegNo.trim().toUpperCase(),
+      msme_activity_type: d.msmeActivityType.trim(),
       interest_rate_pct: d.interestRatePct.toFixed(2),
       charge_interest: d.chargeInterest,
       loan_principal: d.loanPrincipal.toFixed(2),
@@ -580,6 +586,9 @@ export async function PATCH(request: Request) {
   if (d.creditStatus !== undefined) updates.credit_status = d.creditStatus;
   if (d.tdsApplicable !== undefined) updates.tds_applicable = d.tdsApplicable;
   if (d.tcsApplicable !== undefined) updates.tcs_applicable = d.tcsApplicable;
+  if (d.msmeEnterpriseType !== undefined) updates.msme_enterprise_type = d.msmeEnterpriseType;
+  if (d.udyamRegNo !== undefined) updates.udyam_reg_no = d.udyamRegNo.trim().toUpperCase();
+  if (d.msmeActivityType !== undefined) updates.msme_activity_type = d.msmeActivityType.trim();
   if (d.interestRatePct !== undefined) updates.interest_rate_pct = d.interestRatePct.toFixed(2);
   if (d.chargeInterest !== undefined) updates.charge_interest = d.chargeInterest;
   if (d.loanPrincipal !== undefined) updates.loan_principal = d.loanPrincipal.toFixed(2);
