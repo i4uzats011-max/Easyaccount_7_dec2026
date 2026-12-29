@@ -1610,6 +1610,38 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
       }
     }
 
+    // Pattern 2g: Modern SaaS / EasyAccount PDF row ("1  PORTABLE AIR COOLER  2 PCS  Rs.3,830.08  Rs.7,660.16  18%  Rs.9,038.99" + optional next line "HSN/SAC: 84796000")
+    const mModernSaas = line.match(
+      /^\d{1,3}\s*[.)]?\s+([A-Za-z][A-Za-z0-9\s\-/&,.()]{2,70}?)\s+([\d,.]+)\s+(PCS|NOS?|KGS|KG|BOX|CTN|MTR|LTR|SET|PKT|BAG|UNT|UNIT|UNITS|DOZ|ROL|PAIR|SQF|SQFT|SQM|RUN|MT|TON|QTL|GMS)\.?\s+(?:Rs\.?|INR|₹)\s*([\d,.]+)\s+(?:Rs\.?|INR|₹)\s*([\d,.]+)\s+(\d{1,2}(?:\.\d{1,2})?)\s*%\s+(?:Rs\.?|INR|₹)\s*([\d,.]+)$/i
+    );
+    if (mModernSaas) {
+      const desc = cleanItemDesc(mModernSaas[1]);
+      if (!isHeaderOrTotalLine(desc)) {
+        let nextHsn = "";
+        if (i + 1 < lines.length) {
+          const hm = lines[i + 1].match(/\b(?:HSN\/SAC|HSN|SAC)\s*[:\-]?\s*(\d{3,8})\b/i);
+          if (hm) nextHsn = hm[1];
+        }
+        const qty = numFn(mModernSaas[2]) || 1;
+        const rate = numFn(mModernSaas[4]);
+        const taxable = numFn(mModernSaas[5]) || round2(qty * rate);
+        const gstRate = numFn(mModernSaas[6]);
+        const lineTotal = numFn(mModernSaas[7]) || round2(taxable * (1 + gstRate / 100));
+        items.push({
+          description: desc,
+          hsnCode: nextHsn,
+          qty,
+          unit: mModernSaas[3].toUpperCase().replace(/^KG$/, "KGS").replace(/^NO$/, "NOS"),
+          rate,
+          gstRate,
+          taxableAmount: round2(taxable),
+          taxAmount: round2(Math.max(0, lineTotal - taxable)),
+          lineTotal: round2(lineTotal),
+        });
+        continue;
+      }
+    }
+
     // Pattern 3: Zoho / SAP / SaaS / Service invoice row (no unit column, SAC/HSN + qty + rate + GST% + total):
     // "1  Cloud Hosting Service  998314  1.00  10,000.00  18%  1,800.00  11,800.00"
     const mSaas = line.match(
@@ -2362,6 +2394,21 @@ export function parseInvoiceTextSegment(opts: {
         resolvedFreight = round2(val);
         break;
       }
+    }
+  }
+  // Avoid double-counting an unlabeled pre-tax residual charge line (e.g. "Trest  20,529.00") as BOTH a line item AND freightAmount
+  if (resolvedFreight > 0 && items.length > 1 && taxableAmount > 0) {
+    const residualMatchIdx = items.findIndex(
+      (it) =>
+        !it.hsnCode &&
+        it.gstRate === 0 &&
+        Math.abs((it.taxableAmount ?? it.qty * it.rate) - resolvedFreight) <= 1.5
+    );
+    if (
+      residualMatchIdx >= 0 &&
+      Math.abs(itemsTaxableSum - resolvedFreight - taxableAmount) <= 2.5
+    ) {
+      items.splice(residualMatchIdx, 1);
     }
   }
   if (

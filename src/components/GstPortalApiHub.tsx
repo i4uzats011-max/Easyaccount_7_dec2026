@@ -514,6 +514,21 @@ export function GstPortalApiHub({
 
   const handleSaveRefund = async (e: React.FormEvent) => {
     e.preventDefault();
+    const totalClaimed =
+      Number(rfIgst || 0) + Number(rfCgst || 0) + Number(rfSgst || 0) + Number(rfCess || 0);
+    if (totalClaimed <= 0) {
+      onStatus("RFD-01 error: Enter at least one refund claim amount (> ₹0).");
+      return;
+    }
+    const cleanIfsc = rfIfsc.trim().toUpperCase();
+    if (!rfBank.trim() || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(cleanIfsc)) {
+      onStatus("RFD-01 error: Valid bank account number and 11-char Indian IFSC (e.g. HDFC0001234) are required.");
+      return;
+    }
+    if (!rfUndertaking) {
+      onStatus("RFD-01 error: Confirm the statutory declaration/undertaking before saving.");
+      return;
+    }
     const ok = await mutateHub(
       {
         action: "save_refund",
@@ -525,13 +540,13 @@ export function GstPortalApiHub({
           claimedCgst: Number(rfCgst || 0),
           claimedSgst: Number(rfSgst || 0),
           claimedCess: Number(rfCess || 0),
-          bankAccountNo: rfBank,
-          bankIfsc: rfIfsc,
+          bankAccountNo: rfBank.trim(),
+          bankIfsc: cleanIfsc,
           undertakingAccepted: rfUndertaking,
           status: "DRAFT",
         },
       },
-      "RFD-01 Refund Claim saved to PostgreSQL ✓"
+      "RFD-01 Refund Claim validated & saved to PostgreSQL ✓"
     );
     if (ok) {
       setRfIgst("");

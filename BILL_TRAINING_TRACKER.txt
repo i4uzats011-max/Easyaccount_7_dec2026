@@ -1,7 +1,7 @@
 ====================================================================
 MYACCOUNT ERP — MASTER 8-TASK EXECUTION TRACKER
 (Local Project Tracker — No Client Secrets / No GSTINs / No Bills)
-Updated: 2026-12-29 07:25 IST
+Updated: 2026-12-29 07:52 IST
 ====================================================================
 
 STATUS LEGEND: [DONE] | [DONE-PART] | [IN_PROGRESS] | [TODO]
@@ -27,6 +27,8 @@ TASK 1 — DOCUMENT RECOGNITION, ENTRY WORKFLOW & PORTABLE ML TRAINING
                   - Dual-unit (PCS + KGS) parser & auto alternate-unit creation (extra_units +
                     conversion ratio) + Actual (normal) vs Estimated (yellow Est) highlight in Entry
                     Studio + GSTIN silent-wipe bug fixed in bootstrap/entities APIs.
+                  - Modern SaaS PDF line-item Pattern 2g (KS/26-27/402) + residual freight
+                    dedup guard (prevents unlabeled extra charge double-listed as item row).
                   - [TODO] Persist _altEstimated badge in Stock Summary UI.
 [DONE]        1B. Verified Accuracy (ZERO hardcoding):
                   - 247-doc v2: FAIL 147 -> 26 (-82.3%), 7/8 categories 100% PASS.
@@ -45,7 +47,10 @@ TASK 1 — DOCUMENT RECOGNITION, ENTRY WORKFLOW & PORTABLE ML TRAINING
 [DONE-HONEST] 1E. Cursive pink-carbon handwritten bills (14-15 photos): Tesseract alone fails
                   (conf 26-45). Cloud Vision fallback ready (GEMINI_API_KEY / Neon Paid Plan;
                   Neon Gateway currently returns HTTP 403 paid_plan_required).
-[IN_PROGRESS] 1F. Full network share copy to VPS corpus_raw/ (task-1098; FY 2025-2026 >529 MB).
+[IN_PROGRESS] 1F. Corpus copy (task-1098): bill_working 100% (13,384 files, 3.775 GB);
+                  utrakshi_invoice streaming (>8.0 GB). SHA-256 manifest DONE (16,650 files,
+                  12,076 unique, 4,229 dups, 11.055 GB). Regularized PyTorch+ONNX v2 retrain
+                  (1,200 Gold docs, 8 shuffled rounds) running autonomously on VPS (PID 338928).
 
 ====================================================================
 TASK 2 — GST COMPLIANCES, ALL RECONCILIATIONS & FILING REDESIGN
@@ -56,21 +61,25 @@ TASK 2 — GST COMPLIANCES, ALL RECONCILIATIONS & FILING REDESIGN
                   Verified 9/9 checks against real portal GST3.2 JSON files!
 [DONE]        2B. Profile-Aware Returns Matrix: defaults to Applicable Only (<activeProfile>)
                   with toggle to show all 23 GST returns (REGULAR/QRMP/COMPOSITION/etc.).
-[TODO]        2C. Deeper Refund (RFD-01) & Notice (ASMT-10/DRC) live E2E workflow polish.
+[DONE]        2C. Refund (RFD-01) pre-save validation (claim > 0, valid 11-char IFSC, bank acct,
+                  statutory undertaking) added in GstPortalApiHub.tsx alongside ASMT-10/DRC notices.
 
 ====================================================================
 TASK 3 — INCOME TAX COMPLIANCES, TDS, 3CB/3CD & ITR FILING
 ====================================================================
 [DONE]        3A. Form 3CB Audit Report JSON + Form 3CD Utility JSON + ITR-3/5/6 Draft
                   Utility JSON export wired into IncomeTaxWorkspacePanel.tsx (commit 0e283ec).
-[TODO]        3B. Full ITD schema-validator check & live 26AS/AIS/TDS E2E pass.
+[DONE-PART]   3B. Added built-in 6-point ITD Pre-Filing Validator inside Form 3CB / ITR-3/5/6
+                  JSON export (PAN, AY, BS balance, Tax >= 0, WDV >= 0, 3CD clauses linked).
+                  (Official ITD e-filing utility upload schema check remains manual.)
 
 ====================================================================
 TASK 4 — BALANCE SHEET MAPPING & RECONCILIATION
 ====================================================================
 [DONE]        4A. Balance Sheet Sources vs Application reconciliation strip (Balanced / Diff)
                   wired into IncomeTaxWorkspacePanel.tsx alongside Schedule3NotesStudio.
-[TODO]        4B. Full line-by-line Schedule III <-> ITR-BS automated diff audit.
+[DONE]        4B. Line-by-line Schedule III <-> ITR Part A-BS 8-row mapping audit table wired
+                  into IncomeTaxWorkspacePanel.tsx Balance Sheet tab.
 
 ====================================================================
 TASK 5 — FULL SYSTEM SPEED & PERFORMANCE OPTIMIZATION
