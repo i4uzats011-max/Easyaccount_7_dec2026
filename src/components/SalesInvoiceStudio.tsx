@@ -8671,6 +8671,7 @@ export function SalesInvoiceStudio({
         body: JSON.stringify({
           action: "ewaybill_generate",
           entityId: currentEntity.id,
+          gstin: (currentEntity.gstin || consigneeGstin || "").trim().toUpperCase(),
           testMode: isTest,
           supplyType: isSales ? "O" : "I",
           subSupplyType: isImpBoe ? "2" : isSales && isImportExportContext ? "3" : "1",
@@ -21480,8 +21481,12 @@ export function SalesInvoiceStudio({
         isSales={isSales}
         invoiceNumber={savedInvoice?.voucher_number || alteringVoucher?.voucher_number || customVoucherNo}
         invoiceDate={postingDate}
-        grandTotal={computed.grandTotal}
-        taxableTotal={computed.itemsSubtotal + computed.additionalChargesNet}
+        grandTotal={
+          !isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))
+            ? Number((computed.goodsTaxableTotalInr + (computed.boeIgstItcAmt || 0) + (computed.fineAmt || 0)).toFixed(2))
+            : Number((computed.grandTotal * computed.fxRate).toFixed(2))
+        }
+        taxableTotal={Number((computed.goodsTaxableTotalInr + computed.additionalTaxableNetInr).toFixed(2))}
         hasSavedVoucher={Boolean(savedInvoice?.id || alteringVoucher?.id)}
         busy={busy}
         distanceBusy={distanceBusy}

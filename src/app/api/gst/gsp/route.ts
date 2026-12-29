@@ -119,7 +119,15 @@ export async function POST(request: Request) {
     );
   }
 
-  const effectiveGstin = String(body.gstin ?? body.fromGstin ?? (savedGstin || (testMode ? "00AAAAA0000A1ZT" : "")));
+  const rawBodyGstin = String(
+    body.gstin ?? (body.supplyType === "I" ? body.toGstin : body.fromGstin) ?? ""
+  ).trim().toUpperCase();
+  const cleanSavedGstin = savedGstin.trim().toUpperCase();
+  const effectiveGstin = /^[0-9A-Z]{15}$/.test(rawBodyGstin)
+    ? rawBodyGstin
+    : /^[0-9A-Z]{15}$/.test(cleanSavedGstin)
+      ? cleanSavedGstin
+      : rawBodyGstin || cleanSavedGstin || (testMode ? "00AAAAA0000A1ZT" : "");
   const effectiveUser = String(body.gstinUsername ?? (savedEwayUser || (testMode ? "nic_api_user" : "")));
   const effectivePass = String(body.password ?? (savedEwayPass || (testMode ? "nic_api_pass" : "")));
   const effectiveApiKey =
