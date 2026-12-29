@@ -64,6 +64,8 @@ export async function POST(request: Request) {
   const testMode = body.testMode !== false; // true = sandbox test mode; pass false explicitly for live GSTN portal
 
   let loadedAuthorizedEntity = false;
+  let loadedEntityId = "";
+  let loadedEntityFlags: Record<string, unknown> = {};
   if (typeof body.entityId === "string" && body.entityId) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.entityId)) {
       return NextResponse.json({ error: "Valid entityId UUID required" }, { status: 400 });
@@ -90,16 +92,19 @@ export async function POST(request: Request) {
       );
     }
     loadedAuthorizedEntity = true;
+    loadedEntityId = ent.id;
     savedGstin = ent.gstin ?? "";
     savedEwayUser = ent.eway_username ?? "";
     savedEwayPass = decryptSecret(ent.eway_password_enc);
     savedEwayApiKey = decryptSecret(ent.eway_api_key_enc);
     try {
       const parsedFlags = JSON.parse(ent.feature_flags || "{}") as Record<string, unknown>;
+      loadedEntityFlags = parsedFlags && typeof parsedFlags === "object" ? parsedFlags : {};
       if (typeof parsedFlags.gstPortalUsername === "string") {
         savedGstPortalUsername = parsedFlags.gstPortalUsername.trim();
       }
     } catch {
+      loadedEntityFlags = {};
       savedGstPortalUsername = "";
     }
     savedEntityPincode = normalizePincode(ent.pincode || extractPincodeFromText(ent.address) || extractPincodeFromText(ent.branch_name));
@@ -712,6 +717,15 @@ export async function POST(request: Request) {
       const gstUsername = String(
         body.gstUsername ?? body.gstinUsername ?? (savedGstPortalUsername || savedEwayUser || "")
       ).trim();
+      // Permanently save GST Portal Username per entity so user never has to re-type it
+      if (loadedAuthorizedEntity && loadedEntityId && gstUsername && gstUsername !== savedGstPortalUsername) {
+        const mergedFlags = { ...loadedEntityFlags, gstPortalUsername: gstUsername };
+        await db
+          .update(entities)
+          .set({ feature_flags: JSON.stringify(mergedFlags) })
+          .where(eq(entities.id, loadedEntityId));
+        savedGstPortalUsername = gstUsername;
+      }
       let res = await callGstinApi(
         "/v1/gst/filing/connections",
         "POST",
@@ -727,7 +741,7 @@ export async function POST(request: Request) {
         );
       }
       return NextResponse.json(
-        { action: body.action, gstin: effectiveGstin, testMode, gspResponse: res.data, status: res.status },
+        { action: body.action, gstin: effectiveGstin, savedGstPortalUsername: gstUsername, testMode, gspResponse: res.data, status: res.status },
         { status: res.ok || testMode ? 200 : res.status }
       );
     }

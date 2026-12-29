@@ -313,6 +313,7 @@ export function GstWorkspacePanel({
   // gstinapi.in Official OTP Session & NIC Credential Modal
   const [showOtpModal, setShowOtpModal] = useState(false);
   const [gstPortalUsername, setGstPortalUsername] = useState(currentEntity?.eway_username ?? "");
+  const [savedUsernameNotice, setSavedUsernameNotice] = useState<string | null>(null);
   const [gstOtpInput, setGstOtpInput] = useState("");
   const [otpRequested, setOtpRequested] = useState(false);
   const [portalSessionActive, setPortalSessionActive] = useState(false);
@@ -963,7 +964,12 @@ export function GstWorkspacePanel({
 
       if (action === "gst_connect_request_otp") {
         setOtpRequested(true);
-        onStatus("OTP sent to GST registered mobile/email (valid 10 mins) ✓");
+        const savedName = typeof json.savedGstPortalUsername === "string" ? json.savedGstPortalUsername : gstPortalUsername.trim();
+        if (savedName) {
+          setSavedUsernameNotice(`Username "${savedName}" saved permanently for ${currentEntity.name}.`);
+          void onRefresh();
+        }
+        onStatus("OTP sent to GST registered mobile/email & username saved permanently ✓");
       } else if (action === "gst_connect_verify_otp") {
         setPortalSessionActive(true);
         setShowOtpModal(false);
@@ -1144,8 +1150,9 @@ export function GstWorkspacePanel({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(typeof json.error === "string" && json.error ? json.error : "Failed to save GST Portal Username");
+      setSavedUsernameNotice(`Username "${gstPortalUsername.trim()}" saved permanently for ${currentEntity.name}.`);
       await onRefresh();
-      onStatus(`Saved GST Portal Username (${gstPortalUsername.trim()}) for ${currentEntity.name} ✓`);
+      onStatus(`Saved GST Portal Username (${gstPortalUsername.trim()}) permanently for ${currentEntity.name} ✓`);
     } catch (err) {
       onError(err instanceof Error ? err.message : "Save failed");
     } finally {
@@ -1494,6 +1501,11 @@ export function GstWorkspacePanel({
                     Send OTP
                   </button>
                 </div>
+                {(savedUsernameNotice || entityFeatures.gstPortalUsername) && (
+                  <div className="mt-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[10.5px] font-semibold text-emerald-800">
+                    ✓ {savedUsernameNotice || `Saved permanently for ${currentEntity?.name || "this company"}: ${entityFeatures.gstPortalUsername}`}
+                  </div>
+                )}
               </div>
               {otpRequested && (
                 <div>
@@ -2258,6 +2270,17 @@ export function GstWorkspacePanel({
               onStatus={onStatus}
               onError={onError}
               onCallGsp={callGsp}
+              onOpenOtp={() => {
+                setSavedUsernameNotice(null);
+                setGstPortalUsername(entityFeatures.gstPortalUsername || currentEntity.eway_username || "");
+                setShowOtpModal(true);
+              }}
+              onOpenApiSetup={() => {
+                setNicUsername(currentEntity.eway_username ?? "");
+                setShowNicModal(true);
+              }}
+              savedGstPortalUsername={entityFeatures.gstPortalUsername || currentEntity.eway_username || ""}
+              testMode={testMode}
               initialReturnType={
                 reconTab === "gstr1_recon"
                   ? "GSTR1"
