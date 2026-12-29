@@ -7,6 +7,7 @@ import {
   Calendar,
   CheckCircle2,
   CloudDownload,
+  Download,
   FileCheck2,
   Filter,
   HelpCircle,
@@ -22,6 +23,34 @@ import {
 } from "lucide-react";
 import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 import { VoucherAlterationModal } from "./VoucherAlterationModal";
+import { csvSafeCell } from "@/lib/csv-safe";
+
+function suggestGstSyncFix(note: string, period: string): string {
+  const s = (note || "").toLowerCase();
+  if (s.includes("doesnt match with session") || s.includes("doesn't match with session")) {
+    return "Active OTP session belongs to a DIFFERENT GSTIN. Click 'Connect OTP' for this exact company GSTIN, verify OTP, then retry.";
+  }
+  if (s.includes("invalid return period")) {
+    const mm = Number(period.slice(0, 2));
+    const yy = Number(period.slice(2, 6));
+    const now = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const nowIdx = now.getUTCFullYear() * 12 + now.getUTCMonth();
+    const pIdx = yy * 12 + (mm - 1);
+    if (pIdx > nowIdx) return "Future month — GST return is not open for filing/download yet.";
+    if (nowIdx - pIdx > 35) return "Older than 3 years / outside live GSTN API window — upload Portal JSON manually if needed.";
+    return "Return not filed / not available on GSTN API for this period (or wrong GSTIN OTP session). Upload Portal JSON if filed.";
+  }
+  if (s.includes("table (must be one of")) {
+    return "Fixed in server update (defaults to 'summary'). Hard refresh (Ctrl+Shift+R) and retry.";
+  }
+  if (s.includes("no b2b/cdnr/impg invoice rows")) {
+    return "Zero invoice rows returned for this period (NIL return, not filed, or session GSTIN mismatch).";
+  }
+  if (s.includes("otp") || s.includes("session") || s.includes("unauthoriz")) {
+    return "Reconnect 6-hour GST Portal OTP via 'Connect OTP'.";
+  }
+  return "Review reason or upload official Portal JSON via 'Import JSON'.";
+}
 import type {
   GstReconItemRow,
   GstReconSummaryReport,
@@ -353,14 +382,18 @@ export function GstReconCockpit({
           const errStatus = res && typeof res.__gspStatus === "number" ? res.__gspStatus : 0;
           if (!res || errMsg) {
             const detail = errMsg || "No response";
+            const isGstinSessionMismatch = /doesn'?t match with session|gstin.*session/i.test(detail);
             const isFatalAuth =
+              isGstinSessionMismatch ||
               errStatus === 401 ||
               errStatus === 403 ||
               /otp|not connected|session expired|invalid api key|token expired|unauthoriz/i.test(detail);
             skipCount += 1;
-            setBulkResults((prev) => [...prev, { period: p, action: item.label, ok: false, note: detail.slice(0, 80) }]);
+            setBulkResults((prev) => [...prev, { period: p, action: item.label, ok: false, note: detail }]);
             if (isFatalAuth) {
-              haltedReason = `Auth/OTP needed at ${p} (${item.label}): ${detail}`;
+              haltedReason = isGstinSessionMismatch
+                ? `Stopped at ${p} (${item.label}): Active OTP session is for a different GSTIN — click 'Connect OTP' for ${gstin || entityName} first.`
+                : `Auth/OTP needed at ${p} (${item.label}): ${detail}`;
               break;
             }
             // Non-auth period error (e.g. old period >3y / not filed / no data) — skip cleanly and continue next month!
@@ -1031,8 +1064,61 @@ export function GstReconCockpit({
             </div>
           )}
 
-          {bulkResults.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 pt-0.5 max-h-24 overflow-y-auto">
+          {bulkResults.length > 0 && (() => {
+            const errRows = bulkResults.filter((r) => !r.ok);
+            const exportLogCsv = (errorsOnly: boolean) => {
+              const target = errorsOnly ? errRows : bulkResults;
+              const lines = [
+                ["Company", "GSTIN", "Period (MMYYYY)", "Month", "Return Type", "Status", "Exact Reason / Result", "Suggested Fix"].map(csvSafeCell).join(","),
+                ...target.map((r) =>
+                  [
+                    entityName,
+                    gstin || "",
+                    r.period,
+                    mmYyyyToLabel(r.period) || r.period,
+                    r.action,
+                    r.ok ? "OK" : "ERROR",
+                    r.note,
+                    r.ok ? "—" : suggestGstSyncFix(r.note, r.period),
+                  ].map(csvSafeCell).join(",")
+                ),
+              ];
+              const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = `gst_api_sync_${errorsOnly ? "errors" : "log"}_${(gstin || entityName).replace(/[^a-zA-Z0-9]+/g, "_")}.csv`;
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
+            };
+            return (
+              <div className="space-y-1.5 pt-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+                  <span className="font-semibold text-slate-700">
+                    Sync Log: <strong className="text-emerald-700">{bulkResults.length - errRows.length} OK</strong> · <strong className={errRows.length > 0 ? "text-rose-700" : "text-slate-500"}>{errRows.length} Error(s)</strong>
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {errRows.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => exportLogCsv(true)}
+                        className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-50 hover:bg-rose-100 px-2 py-0.5 font-bold text-rose-800"
+                      >
+                        <Download className="h-3 w-3" /> Errors CSV ({errRows.length})
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => exportLogCsv(false)}
+                      className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-2 py-0.5 font-bold text-emerald-800"
+                    >
+                      <Download className="h-3 w-3" /> Full Sync Log CSV
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
               {bulkResults.map((br, bi) => (
                 <span
                   key={`${br.period}-${br.action}-${bi}`}
@@ -1046,8 +1132,10 @@ export function GstReconCockpit({
                   {br.ok ? "✓" : "✗"} {br.period} {br.action} ({br.note})
                 </span>
               ))}
-            </div>
-          )}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 

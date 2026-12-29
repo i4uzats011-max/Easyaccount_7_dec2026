@@ -870,6 +870,14 @@ export async function POST(request: Request) {
           )
         )
       );
+      const anyOk = results.some((r) => r.ok);
+      if (!anyOk && !testMode) {
+        const firstErr = results.find((r) => !r.ok);
+        return NextResponse.json(
+          { action: body.action, retPeriod, gstin: effectiveGstin, testMode, gspResponse: firstErr?.data ?? {}, status: firstErr?.status ?? 502 },
+          { status: firstErr?.status && firstErr.status >= 400 ? firstErr.status : 502 }
+        );
+      }
       const merged: Record<string, unknown> = { gstin: effectiveGstin, fp: retPeriod };
       tables.forEach((t, i) => {
         const d = (results[i].data as Record<string, unknown>) ?? {};
@@ -883,7 +891,7 @@ export async function POST(request: Request) {
         gstin: effectiveGstin,
         testMode,
         gspResponse: merged,
-        status: results[0].ok ? 200 : results[0].status,
+        status: anyOk || testMode ? 200 : results[0].status,
       });
     }
 
@@ -912,7 +920,9 @@ export async function POST(request: Request) {
 
     case "gstr3b_fetch": {
       const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
-      const table = String(body.table ?? "details").toLowerCase();
+      const allowed3b = new Set(["summary", "auto_liability", "system_interest", "opening_balance"]);
+      const rawTable = String(body.table ?? "summary").toLowerCase();
+      const table = allowed3b.has(rawTable) ? rawTable : "summary";
       const res = await callGstinApi(
         "/v1/gstr3b/fetch",
         "POST",
