@@ -23,6 +23,47 @@ export type ReconBucket =
   | "MASTER_CONFLICT"
   | "EXCLUDED";
 
+export type MismatchCategory =
+  | "MATCHED"
+  | "INVOICE_NO_MISMATCH"
+  | "GSTIN_MISMATCH"
+  | "TAXABLE_MISMATCH"
+  | "INVOICE_VALUE_MISMATCH"
+  | "TAX_RATE_MISMATCH"
+  | "PERIOD_MISMATCH"
+  | "MISSING_BOE"
+  | "ONLY_BOOKS"
+  | "ONLY_PORTAL";
+
+export const MISMATCH_CATEGORY_ORDER: MismatchCategory[] = [
+  "INVOICE_NO_MISMATCH",
+  "GSTIN_MISMATCH",
+  "TAXABLE_MISMATCH",
+  "INVOICE_VALUE_MISMATCH",
+  "TAX_RATE_MISMATCH",
+  "PERIOD_MISMATCH",
+  "MISSING_BOE",
+  "ONLY_BOOKS",
+  "ONLY_PORTAL",
+  "MATCHED",
+];
+
+export const MISMATCH_CATEGORY_META: Record<
+  MismatchCategory,
+  { label: string; shortLabel: string; pillClass: string }
+> = {
+  MATCHED: { label: "Matched (OK)", shortLabel: "Matched", pillClass: "bg-emerald-50 text-emerald-800 border-emerald-300" },
+  INVOICE_NO_MISMATCH: { label: "Invoice No. Mismatch", shortLabel: "Inv No.", pillClass: "bg-indigo-50 text-indigo-900 border-indigo-300" },
+  GSTIN_MISMATCH: { label: "GSTIN Mismatch", shortLabel: "GSTIN", pillClass: "bg-fuchsia-50 text-fuchsia-900 border-fuchsia-300" },
+  TAXABLE_MISMATCH: { label: "Taxable Value Mismatch", shortLabel: "Taxable", pillClass: "bg-amber-50 text-amber-950 border-amber-300" },
+  INVOICE_VALUE_MISMATCH: { label: "Invoice Value Mismatch", shortLabel: "Inv Val", pillClass: "bg-orange-50 text-orange-950 border-orange-300" },
+  TAX_RATE_MISMATCH: { label: "Tax / Rate Not Match", shortLabel: "Tax/Rate", pillClass: "bg-rose-50 text-rose-900 border-rose-300" },
+  PERIOD_MISMATCH: { label: "Period Mismatch", shortLabel: "Period", pillClass: "bg-purple-50 text-purple-900 border-purple-300" },
+  MISSING_BOE: { label: "Missing BOE / Port", shortLabel: "No BOE", pillClass: "bg-cyan-50 text-cyan-950 border-cyan-300" },
+  ONLY_BOOKS: { label: "Only in Books (Not on Portal)", shortLabel: "Only Books", pillClass: "bg-yellow-50 text-yellow-950 border-yellow-300" },
+  ONLY_PORTAL: { label: "Only on Portal (Not in Books)", shortLabel: "Only Portal", pillClass: "bg-sky-50 text-sky-900 border-sky-300" },
+};
+
 export interface GstReconSectionRow {
   sectionCode: string;
   sectionTitle: string;
@@ -77,9 +118,18 @@ export interface GstReconItemRow {
   portalSgst: number;
   portalTotal: number;
   varianceTax: number;
+  mismatchCategory: MismatchCategory;
   reason: string;
   actionHint?: string;
   imsAction: string;
+}
+
+export interface GstReconCategorySummaryRow {
+  category: MismatchCategory;
+  label: string;
+  shortLabel: string;
+  count: number;
+  taxImpact: number;
 }
 
 export interface GstReconSummaryReport {
@@ -108,6 +158,8 @@ export interface GstReconSummaryReport {
     varianceTax: number;
   };
   sections: GstReconSectionRow[];
+  categorySummary: GstReconCategorySummaryRow[];
+  sectionCategoryCounts: Record<string, Partial<Record<MismatchCategory, number>>>;
   rows: GstReconItemRow[];
 }
 
@@ -165,11 +217,13 @@ function computeTaxSplit(v: Voucher, ownStateCode: string) {
 function classifyOutwardSection(v: Voucher, ownStateCode: string): string {
   const explicit = (v.gst_return_section || "").trim().toUpperCase();
   if (explicit === "EXPWP" || explicit === "EXPWOP" || explicit === "EXP") return "EXP";
-  if (explicit) return explicit;
   const g = (v.party_gstin || "").trim().toUpperCase();
   if (v.voucher_type === "CREDIT_NOTE" || v.voucher_type === "DEBIT_NOTE") {
+    if (v.is_rcm) return g ? "CDNR_RCM" : "CDNUR";
     return g ? "CDNR" : "CDNUR";
   }
+  if (v.is_rcm) return g ? "B2B_RCM" : "RCM";
+  if (explicit) return explicit;
   if (
     ((v.country_of_residence || "India").trim().toLowerCase() !== "india" &&
       (v.country_of_residence || "").trim().toLowerCase() !== "in" &&
@@ -188,37 +242,86 @@ function classifyOutwardSection(v: Voucher, ownStateCode: string): string {
 }
 
 function classifyInwardSection(v: Voucher): string {
-  if (v.gst_return_section) return v.gst_return_section;
-  if (v.is_import || Boolean(v.bill_of_entry_no)) return "IMPG";
-  if (v.is_eligible_for_itc === false) return "PARTB_REVERSAL";
-  if (v.voucher_type === "DEBIT_NOTE") {
-    return (v.party_gstin || "").trim() ? "CDNR" : "CDNUR";
+  const explicit = (v.gst_return_section || "").trim().toUpperCase();
+  if (v.is_import || Boolean(v.bill_of_entry_no)) {
+    return explicit === "IMPGSEZ" ? "IMPGSEZ" : "IMPG";
   }
-  if (v.is_rcm) return "RCM";
+  if (v.is_eligible_for_itc === false) return "PARTB_REVERSAL";
+  const hasGstin = Boolean((v.party_gstin || "").trim());
+  if (v.voucher_type === "DEBIT_NOTE" || v.voucher_type === "CREDIT_NOTE") {
+    if (v.is_rcm) return hasGstin ? "CDNR_RCM" : "RCM";
+    return hasGstin ? "CDNR" : "CDNUR";
+  }
+  if (v.is_rcm) return hasGstin ? "B2B_RCM" : "RCM";
+  if (explicit && explicit !== "B2B") return explicit;
   if ((v.gst_registration_type || "").toUpperCase().includes("ISD")) return "ISD";
+  if (num(v.gst_amount) === 0 && num(v.taxable_amount) > 0 && !v.is_import) return "NIL";
   return "B2B";
+}
+
+function classifyPortalSection(p: GstPortalRecord): string {
+  const rawSec = (p.section || "B2B").trim().toUpperCase();
+  let isRcm = false;
+  try {
+    const parsed = JSON.parse(p.raw_json || "{}") as Record<string, unknown>;
+    const rch = String(parsed.rchrg ?? parsed.rev ?? "").trim().toUpperCase();
+    isRcm = rch === "Y" || rch === "YES" || parsed.isRcm === true;
+  } catch {
+    // ignore malformed raw_json
+  }
+  if (isRcm) {
+    if (rawSec === "CDNR" || rawSec === "CDN") return "CDNR_RCM";
+    if (rawSec === "B2B") return "B2B_RCM";
+    return "RCM";
+  }
+  return rawSec === "CDN" ? "CDNR" : rawSec;
 }
 
 function sectionMeta(returnType: GstReturnKind, code: string): { title: string; part: "PART_A" | "PART_B" | "SUMMARY" } {
   if (returnType === "GSTR1" || returnType === "GSTR1A") {
     switch (code) {
-      case "B2B": return { title: "B2B Invoices — 4A, 4B, 6B, 6C", part: "PART_A" };
+      case "B2B": return { title: "B2B Invoices (Regular) — 4A", part: "PART_A" };
+      case "B2B_RCM": return { title: "B2B Invoices (RCM) — 4B", part: "PART_A" };
       case "B2CL": return { title: "B2C (Large) Invoices — 5A", part: "PART_A" };
       case "B2CS": return { title: "B2C (Small) Invoices — 7", part: "PART_A" };
       case "EXP": return { title: "Exports Invoices — 6A", part: "PART_A" };
       case "CDNR": return { title: "Credit / Debit Notes (Reg.) — 9B", part: "PART_A" };
+      case "CDNR_RCM": return { title: "Credit / Debit Notes (RCM) — 9B", part: "PART_A" };
       case "CDNUR": return { title: "Credit / Debit Notes (Unreg.) — 9B", part: "PART_A" };
       case "NIL": return { title: "Nil Rated / Exempt / Non-GST — 8", part: "PART_A" };
       default: return { title: code, part: "PART_A" };
     }
   }
+  if (returnType === "GSTR3B") {
+    switch (code) {
+      case "B2B": return { title: "3.1(a) / 4A(5) — B2B Supplies (Regular)", part: "SUMMARY" };
+      case "B2B_RCM": return { title: "3.1(d) / 4A(3) — B2B Reverse Charge (RCM)", part: "PART_A" };
+      case "B2CL": return { title: "3.2 — B2C (Large) Inter-State", part: "SUMMARY" };
+      case "B2CS": return { title: "3.1(a) — B2C (Small) Outward", part: "SUMMARY" };
+      case "EXP": return { title: "3.1(b) — Exports (Zero-Rated)", part: "SUMMARY" };
+      case "IMPG": return { title: "4A(1) — Import of Goods (BOE)", part: "PART_A" };
+      case "IMPGSEZ": return { title: "4A(2) — Import from SEZ (BOE)", part: "PART_A" };
+      case "RCM": return { title: "3.1(d) / 4A(3) — Other / Unreg. RCM", part: "PART_A" };
+      case "ISD": return { title: "4A(4) — Inward from ISD", part: "PART_A" };
+      case "CDNR": return { title: "Credit / Debit Notes (Reg.)", part: "PART_A" };
+      case "CDNR_RCM": return { title: "Credit / Debit Notes (RCM)", part: "PART_A" };
+      case "CDNUR": return { title: "Credit / Debit Notes (Unreg.)", part: "PART_A" };
+      case "NIL": return { title: "3.1(c)/(e) — Exempt / Nil / Non-GST", part: "SUMMARY" };
+      case "PARTB_REVERSAL": return { title: "4B — ITC Reversed / Ineligible", part: "PART_B" };
+      default: return { title: code, part: "SUMMARY" };
+    }
+  }
   switch (code) {
-    case "B2B": return { title: "Part A — All Other ITC (B2B Supplies)", part: "PART_A" };
+    case "B2B": return { title: "Part A — All Other ITC (B2B Regular)", part: "PART_A" };
+    case "B2B_RCM": return { title: "Part A — B2B Supplies (RCM)", part: "PART_A" };
     case "ISD": return { title: "Part A — Inward Supplies from ISD", part: "PART_A" };
-    case "RCM": return { title: "Part A — Inward Supplies Liable for RCM", part: "PART_A" };
+    case "RCM": return { title: "Part A — Other / Unreg. RCM Supplies", part: "PART_A" };
     case "IMPG": return { title: "Part A — Import of Goods (Bill of Entry)", part: "PART_A" };
     case "IMPGSEZ": return { title: "Part A — Import from SEZ Unit / Developer", part: "PART_A" };
-    case "CDNR": return { title: "Part A / B — Credit / Debit Notes (Suppliers)", part: "PART_A" };
+    case "CDNR": return { title: "Part A / B — Credit / Debit Notes (Reg. Regular)", part: "PART_A" };
+    case "CDNR_RCM": return { title: "Part A / B — Credit / Debit Notes (RCM)", part: "PART_A" };
+    case "CDNUR": return { title: "Part A / B — Credit / Debit Notes (Unreg.)", part: "PART_A" };
+    case "NIL": return { title: "Exempt / Nil Rated / Non-GST Inward", part: "PART_A" };
     case "PARTB_REVERSAL": return { title: "Part B — ITC Reversal / Ineligible ITC", part: "PART_B" };
     default: return { title: code, part: "PART_A" };
   }
@@ -261,10 +364,13 @@ export function buildGstReconReport(input: {
   const activeVouchers = scopedVouchers.filter((v) => v.status === "POSTED");
   const excludedCount = scopedVouchers.length - activeVouchers.length;
 
-  // Build section accumulator
-  const sectionOrder = isOutward
-    ? ["B2B", "B2CL", "B2CS", "EXP", "CDNR", "CDNUR", "NIL"]
-    : ["B2B", "IMPG", "IMPGSEZ", "RCM", "ISD", "CDNR", "PARTB_REVERSAL"];
+  // Build section accumulator (full schema groups including separate B2B_RCM & CDNR_RCM across R1/1A/2A/2B/3B)
+  const sectionOrder =
+    returnType === "GSTR3B"
+      ? ["B2B", "B2B_RCM", "B2CL", "B2CS", "CDNR", "CDNR_RCM", "CDNUR", "IMPG", "IMPGSEZ", "EXP", "RCM", "ISD", "NIL", "PARTB_REVERSAL"]
+      : isOutward
+        ? ["B2B", "B2B_RCM", "B2CL", "B2CS", "CDNR", "CDNR_RCM", "CDNUR", "EXP", "NIL"]
+        : ["B2B", "B2B_RCM", "CDNR", "CDNR_RCM", "CDNUR", "IMPG", "IMPGSEZ", "RCM", "ISD", "NIL", "PARTB_REVERSAL"];
   const sectionsMap = new Map<string, GstReconSectionRow>();
 
   const ensureSection = (code: string) => {
@@ -304,20 +410,34 @@ export function buildGstReconReport(input: {
     (p) => p.return_type === returnType || (returnType === "GSTR2B" && p.return_type === "IMS")
   );
   const portalByComposite = new Map<string, GstPortalRecord[]>();
+  const portalByGstin = new Map<string, GstPortalRecord[]>();
+  const portalByInvNorm = new Map<string, GstPortalRecord[]>();
   const matchedPortalIds = new Set<string>();
 
   for (const p of scopedPortal) {
     const ctin = (p.ctin || "").trim().toUpperCase();
-    const isImpP = p.section === "IMPG" || p.section === "IMPGSEZ";
+    const pSec = classifyPortalSection(p);
+    const isImpP = pSec === "IMPG" || pSec === "IMPGSEZ";
+    const normInum = normalizeInvKey(p.inum);
     const key =
       isImpP && (p.boe_no || p.inum)
         ? `BOE:${normalizeInvKey(p.boe_no || p.inum)}`
-        : p.section === "CDNR" || p.section === "CDNUR"
-          ? `CDN:${ctin}:${normalizeInvKey(p.inum)}`
-          : `${ctin}:${normalizeInvKey(p.inum)}`;
+        : pSec === "CDNR" || pSec === "CDNUR" || pSec === "CDNR_RCM"
+          ? `CDN:${ctin}:${normInum}`
+          : `${ctin}:${normInum}`;
     const bucket = portalByComposite.get(key) || [];
     bucket.push(p);
     portalByComposite.set(key, bucket);
+    if (!isImpP && ctin.length === 15) {
+      const gList = portalByGstin.get(ctin) || [];
+      gList.push(p);
+      portalByGstin.set(ctin, gList);
+    }
+    if (!isImpP && normInum.length >= 3) {
+      const iList = portalByInvNorm.get(normInum) || [];
+      iList.push(p);
+      portalByInvNorm.set(normInum, iList);
+    }
   }
 
   const rows: GstReconItemRow[] = [];
@@ -391,15 +511,63 @@ export function buildGstReconReport(input: {
     const lookupKey =
       isImportRow && v.bill_of_entry_no
         ? `BOE:${normalizeInvKey(v.bill_of_entry_no)}`
-        : secCode === "CDNR" || secCode === "CDNUR"
+        : secCode === "CDNR" || secCode === "CDNUR" || secCode === "CDNR_RCM"
           ? `CDN:${g}:${normalizeInvKey(invNo)}`
           : `${g}:${normalizeInvKey(invNo)}`;
     const portalCandidates = portalByComposite.get(lookupKey) || [];
-    const matchedPortal =
+    let matchedPortal =
       portalCandidates.find((p) => !matchedPortalIds.has(p.id) && (toMmYyyy(p.ret_period || "") || p.ret_period || "") === postingPeriod) ||
       portalCandidates.find((p) => !matchedPortalIds.has(p.id));
+    let matchMode: "EXACT" | "GSTIN_ONLY_INV_DIFF" | "INV_ONLY_GSTIN_DIFF" | "NONE" = matchedPortal ? "EXACT" : "NONE";
+
+    const vIsCdn = secCode === "CDNR" || secCode === "CDNUR" || secCode === "CDNR_RCM";
+    const vIsRcm = secCode === "B2B_RCM" || secCode === "CDNR_RCM" || secCode === "RCM";
+    const compatibleFamily = (p: GstPortalRecord): boolean => {
+      const pSec = classifyPortalSection(p);
+      const pIsCdn = pSec === "CDNR" || pSec === "CDNUR" || pSec === "CDNR_RCM";
+      const pIsRcm = pSec === "B2B_RCM" || pSec === "CDNR_RCM" || pSec === "RCM";
+      return vIsCdn === pIsCdn && vIsRcm === pIsRcm;
+    };
+
+    // Pass 2 (GSTIN = Primary Match): same 15-char GSTIN + taxable & tax match within ₹2 -> Invoice No. Mismatch!
+    if (!matchedPortal && !isImportRow && g.length === 15) {
+      const sameGstinList = (portalByGstin.get(g) || []).filter((p) => !matchedPortalIds.has(p.id) && compatibleFamily(p));
+      const invDiffHit =
+        sameGstinList.find((p) => {
+          const pTx = Math.abs(num(p.txval));
+          const pT = Math.abs(num(p.iamt) + num(p.camt) + num(p.samt) + num(p.csamt));
+          const pPer = toMmYyyy(p.ret_period || "") || p.ret_period || "";
+          return Math.abs(Math.abs(txval) - pTx) <= 2 && Math.abs(Math.abs(bTax) - pT) <= 2 && pPer === postingPeriod;
+        }) ||
+        sameGstinList.find((p) => {
+          const pTx = Math.abs(num(p.txval));
+          const pT = Math.abs(num(p.iamt) + num(p.camt) + num(p.samt) + num(p.csamt));
+          return Math.abs(Math.abs(txval) - pTx) <= 2 && Math.abs(Math.abs(bTax) - pT) <= 2;
+        });
+      if (invDiffHit) {
+        matchedPortal = invDiffHit;
+        matchMode = "GSTIN_ONLY_INV_DIFF";
+      }
+    }
+
+    // Pass 3: same normalized Invoice No + same amount, different GSTIN -> GSTIN Mismatch!
+    if (!matchedPortal && !isImportRow && normalizeInvKey(invNo).length >= 3) {
+      const sameInvList = (portalByInvNorm.get(normalizeInvKey(invNo)) || []).filter((p) => !matchedPortalIds.has(p.id) && compatibleFamily(p));
+      const gstDiffHit = sameInvList.find((p) => {
+        const pCtin = (p.ctin || "").trim().toUpperCase();
+        if (!pCtin || pCtin === g) return false;
+        const pTx = Math.abs(num(p.txval));
+        const pT = Math.abs(num(p.iamt) + num(p.camt) + num(p.samt) + num(p.csamt));
+        return Math.abs(Math.abs(txval) - pTx) <= 2 && Math.abs(Math.abs(bTax) - pT) <= 2;
+      });
+      if (gstDiffHit) {
+        matchedPortal = gstDiffHit;
+        matchMode = "INV_ONLY_GSTIN_DIFF";
+      }
+    }
 
     let bucket: ReconBucket = "BOOKS_ONLY";
+    let mismatchCategory: MismatchCategory = "ONLY_BOOKS";
     let pTaxable = 0, pTax = 0, pIgst = 0, pCgst = 0, pSgst = 0, pTot = 0;
     let portalPeriod = v.gst_portal_period || "";
     let reason = uncertainReason;
@@ -418,6 +586,7 @@ export function buildGstReconReport(input: {
 
       const diffTaxable = Math.abs(Math.abs(txval) - Math.abs(pTaxable));
       const diffTax = Math.abs(Math.abs(bTax) - Math.abs(pTax));
+      const diffInvVal = Math.abs(Math.abs(bTot) - Math.abs(pTot));
       const diffIgst = Math.abs(Math.abs(bIgst) - Math.abs(pIgst));
       const diffCgst = Math.abs(Math.abs(bCgst) - Math.abs(pCgst));
       const diffSgst = Math.abs(Math.abs(bSgst) - Math.abs(pSgst));
@@ -426,48 +595,84 @@ export function buildGstReconReport(input: {
         (Math.abs(bCgst + bSgst) > 1 && Math.abs(pIgst) > 1 && Math.abs(pCgst + pSgst) <= 1);
       const signedDispTaxDiff = (Math.abs(bTax) - Math.abs(pTax)).toFixed(2);
       const signedDispTaxableDiff = (Math.abs(txval) - Math.abs(pTaxable)).toFixed(2);
+      const signedDispInvDiff = (Math.abs(bTot) - Math.abs(pTot)).toFixed(2);
+
+      const bRate = Math.abs(txval) > 1 ? (Math.abs(bTax) / Math.abs(txval)) * 100 : 0;
+      const pRate = Math.abs(pTaxable) > 1 ? (Math.abs(pTax) / Math.abs(pTaxable)) * 100 : 0;
+      const sameRate = Math.abs(txval) > 1 && Math.abs(pTaxable) > 1 && Math.abs(bRate - pRate) <= 0.35;
 
       if (uncertainReason) {
         bucket = "UNCERTAIN";
+        mismatchCategory = /boe/i.test(uncertainReason) ? "MISSING_BOE" : "GSTIN_MISMATCH";
         actionHint = "Click Fix to update BOE No., GSTIN, or Place of Supply (or mark Excluded).";
+      } else if (matchMode === "INV_ONLY_GSTIN_DIFF") {
+        bucket = "MASTER_CONFLICT";
+        mismatchCategory = "GSTIN_MISMATCH";
+        reason = `GSTIN Mismatch: Books (${g || "BLANK"}) vs Portal (${matchedPortal.ctin}) — Invoice No. & amounts match`;
+        actionHint = "Verify & correct Party GSTIN on voucher or Party Master.";
       } else if (hasMasterConflict) {
         bucket = "MASTER_CONFLICT";
+        mismatchCategory = "GSTIN_MISMATCH";
         reason = `Voucher GSTIN (${g}) mismatches Party Master (${masterGstin})`;
         actionHint = "Update Party Master GSTIN or correct GSTIN on this voucher.";
+      } else if (matchMode === "GSTIN_ONLY_INV_DIFF") {
+        bucket = "MISMATCHED";
+        mismatchCategory = "INVOICE_NO_MISMATCH";
+        reason = `GSTIN Matched ✓ — Invoice No. differs (Books: "${invNo}" vs Portal: "${matchedPortal.inum}")`;
+        actionHint = "Update Supplier Invoice No. on voucher to match Portal (or verify FY prefix / slash / leading zeros).";
       } else if (portalPeriod && postingPeriod && portalPeriod !== postingPeriod) {
         bucket = "PERIOD_MISMATCH";
+        mismatchCategory = "PERIOD_MISMATCH";
         reason = `Books period ${postingPeriod} vs Portal period ${portalPeriod}`;
         actionHint = `Shift Effective Date to ${portalPeriod} (or reconcile/claim ITC in the portal return month).`;
-      } else if (diffTaxable <= 1 && diffTax <= 1 && !headSwap) {
+      } else if (diffTaxable <= 1 && diffTax <= 1 && !headSwap && diffInvVal <= 1) {
         bucket = "RECONCILED";
+        mismatchCategory = "MATCHED";
         reason = isImportRow
           ? "Exact Match (Import Taxable + GST = Invoice)"
           : glFallback
             ? "Exact Match (Recovered from GL Tax Lines)"
             : "Exact Match";
-      } else {
+      } else if (headSwap || (diffTax > 1 && !sameRate)) {
         bucket = "MISMATCHED";
+        mismatchCategory = "TAX_RATE_MISMATCH";
         const headParts: string[] = [];
         if (headSwap) headParts.push("IGST vs CGST+SGST head mismatch (check Place of Supply)");
         if (diffIgst > 1) headParts.push(`IGST diff ₹${(Math.abs(bIgst) - Math.abs(pIgst)).toFixed(2)}`);
         if (diffCgst > 1) headParts.push(`CGST diff ₹${(Math.abs(bCgst) - Math.abs(pCgst)).toFixed(2)}`);
         if (diffSgst > 1) headParts.push(`SGST diff ₹${(Math.abs(bSgst) - Math.abs(pSgst)).toFixed(2)}`);
-        reason = `Tax diff ₹${signedDispTaxDiff} | Taxable diff ₹${signedDispTaxableDiff}${headParts.length ? ` (${headParts.join(", ")})` : ""}`;
+        reason = `Tax / Rate Mismatch: Tax diff ₹${signedDispTaxDiff} | Taxable diff ₹${signedDispTaxableDiff}${headParts.length ? ` (${headParts.join(", ")})` : ""}`;
         actionHint = headSwap
           ? "Correct Place of Supply (intra vs inter-state) on voucher or ask supplier to amend."
-          : Math.abs(diffTax) <= 10 && Math.abs(diffTaxable) <= 10
-            ? "Minor rounding/discount variance — verify invoice or adjust rounding on voucher."
-            : "Check invoice value/credit note in books vs portal; ask supplier to amend in GSTR-1A or Reject in IMS.";
+          : "Verify GST rate % / credit note on voucher vs portal; ask supplier to amend in GSTR-1A or Reject in IMS.";
+      } else if (diffTaxable > 1) {
+        bucket = "MISMATCHED";
+        mismatchCategory = "TAXABLE_MISMATCH";
+        reason = `Taxable Value Mismatch: ₹${signedDispTaxableDiff} (Books ₹${Math.abs(txval).toFixed(2)} vs Portal ₹${Math.abs(pTaxable).toFixed(2)}${diffTax > 1 ? ` · Tax diff ₹${signedDispTaxDiff} at same rate ~${bRate.toFixed(1)}%` : ""})`;
+        actionHint = "Check trade discount, freight/packing addition, or taxable base split on bill vs portal.";
+      } else if (diffTax > 1) {
+        bucket = "MISMATCHED";
+        mismatchCategory = "TAX_RATE_MISMATCH";
+        reason = `Tax / Rate Mismatch: Tax diff ₹${signedDispTaxDiff} (Books ₹${Math.abs(bTax).toFixed(2)} vs Portal ₹${Math.abs(pTax).toFixed(2)})`;
+        actionHint = "Verify GST rate % / credit note on voucher vs portal; ask supplier to amend in GSTR-1A or Reject in IMS.";
+      } else {
+        bucket = "MISMATCHED";
+        mismatchCategory = "INVOICE_VALUE_MISMATCH";
+        reason = `Invoice Total Mismatch: ₹${signedDispInvDiff} (Books ₹${Math.abs(bTot).toFixed(2)} vs Portal ₹${Math.abs(pTot).toFixed(2)})`;
+        actionHint = "Check round-off, TCS, or non-GST line items added to invoice total.";
       }
     } else if (uncertainReason) {
       bucket = "UNCERTAIN";
+      mismatchCategory = /boe/i.test(uncertainReason) ? "MISSING_BOE" : "GSTIN_MISMATCH";
       actionHint = "Click Fix to enter missing BOE No., valid GSTIN, or Place of Supply (or mark Excluded).";
     } else if (hasMasterConflict) {
       bucket = "MASTER_CONFLICT";
+      mismatchCategory = "GSTIN_MISMATCH";
       reason = `Voucher GSTIN (${g}) mismatches Party Master (${masterGstin})`;
       actionHint = "Align GSTIN between Party Master and voucher so portal matching succeeds.";
     } else {
       bucket = "BOOKS_ONLY";
+      mismatchCategory = v.is_import && !v.bill_of_entry_no ? "MISSING_BOE" : !g && !v.is_import ? "GSTIN_MISMATCH" : "ONLY_BOOKS";
       if (scopedPortal.length === 0) {
         reason = "Awaiting Portal Sync (no portal data loaded for this period)";
         actionHint = "Run 'Import API' or 'Import JSON' for this period (for GSTR-2B, start from Aug 2020).";
@@ -520,6 +725,7 @@ export function buildGstReconReport(input: {
       portalSgst: pSgst,
       portalTotal: pTot,
       varianceTax: Number((bTax - pTax).toFixed(2)),
+      mismatchCategory,
       reason,
       actionHint,
       imsAction: matchedPortal?.ims_action || "PENDING",
@@ -528,7 +734,7 @@ export function buildGstReconReport(input: {
 
   // Add unmatched PORTAL_ONLY records and aggregate Portal columns per section
   for (const p of scopedPortal) {
-    const secCode = p.section || "B2B";
+    const secCode = classifyPortalSection(p);
     const sec = ensureSection(secCode);
     const pTaxable = num(p.txval);
     const pIgst = num(p.iamt);
@@ -582,6 +788,7 @@ export function buildGstReconReport(input: {
         portalSgst: pSgst,
         portalTotal: pTot,
         varianceTax: Number((-pTax).toFixed(2)),
+        mismatchCategory: "ONLY_PORTAL",
         reason: "Present on GST Portal, missing in Accounting Books",
         actionHint:
           secCode === "IMPG" || secCode === "IMPGSEZ"
@@ -623,6 +830,30 @@ export function buildGstReconReport(input: {
     }
   );
 
+  // Build overall category breakdown + per-schema-section category counts
+  const catAccum = new Map<MismatchCategory, { count: number; taxImpact: number }>();
+  const sectionCategoryCounts: Record<string, Partial<Record<MismatchCategory, number>>> = {};
+  for (const r of rows) {
+    const cur = catAccum.get(r.mismatchCategory) ?? { count: 0, taxImpact: 0 };
+    cur.count += 1;
+    cur.taxImpact += r.mismatchCategory === "MATCHED" ? 0 : Math.abs(r.varianceTax || r.booksTax || r.portalTax);
+    catAccum.set(r.mismatchCategory, cur);
+    const sc = sectionCategoryCounts[r.section] ?? {};
+    sc[r.mismatchCategory] = (sc[r.mismatchCategory] || 0) + 1;
+    sectionCategoryCounts[r.section] = sc;
+  }
+  const categorySummary: GstReconCategorySummaryRow[] = MISMATCH_CATEGORY_ORDER.map((cat) => {
+    const entry = catAccum.get(cat);
+    const meta = MISMATCH_CATEGORY_META[cat];
+    return {
+      category: cat,
+      label: meta.label,
+      shortLabel: meta.shortLabel,
+      count: entry?.count || 0,
+      taxImpact: Number((entry?.taxImpact || 0).toFixed(2)),
+    };
+  });
+
   return {
     returnType,
     periodLabel: input.periodLabel || "Full Scope",
@@ -631,6 +862,8 @@ export function buildGstReconReport(input: {
     triage,
     totals,
     sections,
+    categorySummary,
+    sectionCategoryCounts,
     rows,
   };
 }

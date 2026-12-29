@@ -57,12 +57,15 @@ function suggestGstSyncFix(note: string, period: string): string {
   }
   return "Review reason or upload official Portal JSON via 'Import JSON'.";
 }
-import type {
-  GstReconItemRow,
-  GstReconSummaryReport,
-  Gstr9And9cSummary,
-  GstReturnKind,
-  ReconBucket,
+import {
+  MISMATCH_CATEGORY_META,
+  MISMATCH_CATEGORY_ORDER,
+  type GstReconItemRow,
+  type GstReconSummaryReport,
+  type Gstr9And9cSummary,
+  type GstReturnKind,
+  type MismatchCategory,
+  type ReconBucket,
 } from "@/lib/gst-recon";
 
 interface GstReconCockpitProps {
@@ -250,6 +253,8 @@ export function GstReconCockpit({
   const [gstr9And9c, setGstr9And9c] = useState<Gstr9And9cSummary | null>(null);
   const [loading, setLoading] = useState(false);
   const [bucketFilter, setBucketFilter] = useState<ReconBucket | "ALL" | "NOT_MATCHED">("ALL");
+  const [categoryFilter, setCategoryFilter] = useState<MismatchCategory | "ALL">("ALL");
+  const [partySortMode, setPartySortMode] = useState<"MISMATCH" | "VARIANCE" | "TAX" | "NAME">("MISMATCH");
   const [sectionFilter, setSectionFilter] = useState<string>("ALL");
   const [reconStage, setReconStage] = useState<"periods" | "summary" | "party" | "voucher">("periods");
   const [periodFilter, setPeriodFilter] = useState<string>("ALL");
@@ -877,7 +882,7 @@ export function GstReconCockpit({
       : report.rows.filter((r) => r.postingPeriod === targetPeriod || r.portalPeriod === targetPeriod);
     const lines = [
       [
-        "Company", "GSTIN", "Return Type", "Filter Period", "Section", "Status",
+        "Company", "GSTIN", "Return Type", "Filter Period", "Section", "Status", "Error Category",
         "Invoice Date", "Books Period", "Portal Period", "Voucher No", "Invoice No",
         "Party Name", "Party GSTIN", "POS", "BOE No", "Port Code",
         "Books Taxable", "Books IGST", "Books CGST", "Books SGST", "Books Tax",
@@ -887,7 +892,8 @@ export function GstReconCockpit({
       ...rows.map((r) =>
         [
           entityName, gstin || "", activeApiReturnType, targetPeriod === "ALL" ? (periodFilter === "ALL" ? "ALL_PERIODS" : periodFilter) : targetPeriod,
-          r.section, r.bucket, r.invoiceDate, r.postingPeriod, r.portalPeriod,
+          r.section, r.bucket, MISMATCH_CATEGORY_META[r.mismatchCategory]?.label || r.mismatchCategory,
+          r.invoiceDate, r.postingPeriod, r.portalPeriod,
           r.voucherNumber, r.invoiceNumber, r.partyName, r.partyGstin, r.placeOfSupply,
           r.boeNo, r.portCode,
           r.booksTaxable.toFixed(2), r.booksIgst.toFixed(2), r.booksCgst.toFixed(2), r.booksSgst.toFixed(2), r.booksTax.toFixed(2),
@@ -908,23 +914,47 @@ export function GstReconCockpit({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  const sectionScopedRows = useMemo(() => {
+    if (sectionFilter === "ALL") return periodScopedRows;
+    return periodScopedRows.filter((r) => r.section === sectionFilter);
+  }, [periodScopedRows, sectionFilter]);
+
+  const activeCategoryBreakdown = useMemo(() => {
+    const accum = new Map<MismatchCategory, { count: number; taxImpact: number }>();
+    for (const r of sectionScopedRows) {
+      const cat = r.mismatchCategory || "ONLY_BOOKS";
+      const cur = accum.get(cat) ?? { count: 0, taxImpact: 0 };
+      cur.count += 1;
+      cur.taxImpact += cat === "MATCHED" ? 0 : Math.abs(r.varianceTax || r.booksTax || r.portalTax);
+      accum.set(cat, cur);
+    }
+    return MISMATCH_CATEGORY_ORDER.map((category) => ({
+      category,
+      ...MISMATCH_CATEGORY_META[category],
+      count: accum.get(category)?.count || 0,
+      taxImpact: Number((accum.get(category)?.taxImpact || 0).toFixed(2)),
+    }));
+  }, [sectionScopedRows]);
+
   const filteredRows = useMemo(() => {
-    return periodScopedRows.filter((r) => {
+    return sectionScopedRows.filter((r) => {
+      if (categoryFilter !== "ALL" && r.mismatchCategory !== categoryFilter) {
+        return false;
+      }
       if (bucketFilter === "NOT_MATCHED") {
         if (r.bucket !== "MISMATCHED" && r.bucket !== "PERIOD_MISMATCH" && r.bucket !== "MASTER_CONFLICT") return false;
       } else if (bucketFilter !== "ALL" && r.bucket !== bucketFilter) {
         return false;
       }
       if (bucketFilter === "UNCERTAIN" && uncertainSubFilter !== "ALL" && classifyUncertain(r) !== uncertainSubFilter) return false;
-      if (sectionFilter !== "ALL" && r.section !== sectionFilter) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
-        const hay = `${r.voucherNumber} ${r.invoiceNumber} ${r.partyName} ${r.partyGstin} ${r.boeNo} ${r.portCode}`.toLowerCase();
+        const hay = `${r.voucherNumber} ${r.invoiceNumber} ${r.partyName} ${r.partyGstin} ${r.boeNo} ${r.portCode} ${r.mismatchCategory} ${r.reason}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [periodScopedRows, bucketFilter, uncertainSubFilter, sectionFilter, searchQuery]);
+  }, [sectionScopedRows, categoryFilter, bucketFilter, uncertainSubFilter, searchQuery]);
 
   // Clean GSTR-1 / 1A / 2A / 2B / 3B section matrix (Matched / Not Matched / Only Books / Only Portal + IGST/CGST/SGST)
   const sectionMatrix = useMemo(() => {
@@ -933,12 +963,14 @@ export function GstReconCockpit({
       code: string; title: string; matched: number; notMatched: number; onlyBooks: number; onlyPortal: number; uncertain: number;
       booksCount: number; booksTaxable: number; booksIgst: number; booksCgst: number; booksSgst: number; booksTax: number;
       portalCount: number; portalTaxable: number; portalIgst: number; portalCgst: number; portalSgst: number; portalTax: number;
+      catCounts: Partial<Record<MismatchCategory, number>>;
     }>();
     for (const s of report.sections) {
       map.set(s.sectionCode, {
         code: s.sectionCode, title: s.sectionTitle, matched: 0, notMatched: 0, onlyBooks: 0, onlyPortal: 0, uncertain: 0,
         booksCount: 0, booksTaxable: 0, booksIgst: 0, booksCgst: 0, booksSgst: 0, booksTax: 0,
         portalCount: 0, portalTaxable: 0, portalIgst: 0, portalCgst: 0, portalSgst: 0, portalTax: 0,
+        catCounts: {},
       });
     }
     for (const r of periodScopedRows) {
@@ -948,9 +980,12 @@ export function GstReconCockpit({
           code: r.section, title: r.section, matched: 0, notMatched: 0, onlyBooks: 0, onlyPortal: 0, uncertain: 0,
           booksCount: 0, booksTaxable: 0, booksIgst: 0, booksCgst: 0, booksSgst: 0, booksTax: 0,
           portalCount: 0, portalTaxable: 0, portalIgst: 0, portalCgst: 0, portalSgst: 0, portalTax: 0,
+          catCounts: {},
         };
         map.set(r.section, hit);
       }
+      const rCat = r.mismatchCategory || "ONLY_BOOKS";
+      hit.catCounts[rCat] = (hit.catCounts[rCat] || 0) + 1;
       const includeBooks =
         (r.source === "BOOKS" || r.source === "BOTH") &&
         (periodFilter === "ALL" || r.postingPeriod === periodFilter);
@@ -994,7 +1029,7 @@ export function GstReconCockpit({
     }));
   }, [report, periodScopedRows, periodFilter]);
 
-  // TallyPrime-style Party-wise 2-row summary (Black = Books, Blue Italic = Portal)
+  // TallyPrime-style Party-wise 2-row summary (Black = Books, Blue Italic = Portal) + Mismatch Counts & Category Breakdown
   const partyRows = useMemo(() => {
     const map = new Map<string, {
       key: string;
@@ -1012,6 +1047,10 @@ export function GstReconCockpit({
       portalCgst: number;
       portalSgst: number;
       portalTax: number;
+      mismatchCount: number;
+      matchedCount: number;
+      varianceTax: number;
+      catCounts: Partial<Record<MismatchCategory, number>>;
     }>();
     for (const r of filteredRows) {
       const k = (r.partyGstin || r.partyName || "UNREGISTERED").toUpperCase();
@@ -1021,6 +1060,7 @@ export function GstReconCockpit({
         partyName: r.partyName || "Unregistered Party",
         booksCount: 0, booksTaxable: 0, booksIgst: 0, booksCgst: 0, booksSgst: 0, booksTax: 0,
         portalCount: 0, portalTaxable: 0, portalIgst: 0, portalCgst: 0, portalSgst: 0, portalTax: 0,
+        mismatchCount: 0, matchedCount: 0, varianceTax: 0, catCounts: {},
       };
       if ((r.source === "BOOKS" || r.source === "BOTH") && (periodFilter === "ALL" || r.postingPeriod === periodFilter)) {
         cur.booksCount += 1;
@@ -1038,10 +1078,23 @@ export function GstReconCockpit({
         cur.portalSgst += r.portalSgst;
         cur.portalTax += r.portalTax;
       }
+      const cat = r.mismatchCategory || "ONLY_BOOKS";
+      cur.catCounts[cat] = (cur.catCounts[cat] || 0) + 1;
+      if (cat === "MATCHED") cur.matchedCount += 1;
+      else cur.mismatchCount += 1;
+      cur.varianceTax = Number((cur.booksTax - cur.portalTax).toFixed(2));
       map.set(k, cur);
     }
-    return Array.from(map.values()).sort((a, b) => (b.booksTax + b.portalTax) - (a.booksTax + a.portalTax));
-  }, [filteredRows, periodFilter]);
+    return Array.from(map.values()).sort((a, b) => {
+      if (partySortMode === "MISMATCH") {
+        if (b.mismatchCount !== a.mismatchCount) return b.mismatchCount - a.mismatchCount;
+        return Math.abs(b.varianceTax) - Math.abs(a.varianceTax);
+      }
+      if (partySortMode === "VARIANCE") return Math.abs(b.varianceTax) - Math.abs(a.varianceTax);
+      if (partySortMode === "NAME") return a.partyName.localeCompare(b.partyName);
+      return (b.booksTax + b.portalTax) - (a.booksTax + a.portalTax);
+    });
+  }, [filteredRows, periodFilter, partySortMode]);
 
   const uncertainTree = useMemo(() => {
     const out = { GSTIN: 0, POS: 0, BOE: 0, TAX: 0, MASTER: 0 };
@@ -1175,6 +1228,7 @@ export function GstReconCockpit({
               onClick={() => {
                 setReturnType(id);
                 setSectionFilter("ALL");
+                setCategoryFilter("ALL");
                 setBucketFilter("ALL");
                 setReconStage("periods");
                 setSearchQuery("");
@@ -1618,17 +1672,17 @@ export function GstReconCockpit({
         <div className="bg-white border border-slate-300 rounded-xl shadow-sm overflow-hidden">
           <div className="bg-[#1c1f2e] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-              <button type="button" onClick={() => { setReconStage("periods"); setSectionFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); }} className={`font-bold hover:underline ${reconStage === "periods" ? "text-amber-300" : "text-indigo-200"}`}>
+              <button type="button" onClick={() => { setReconStage("periods"); setSectionFilter("ALL"); setCategoryFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); }} className={`font-bold hover:underline ${reconStage === "periods" ? "text-amber-300" : "text-indigo-200"}`}>
                 {returnType} — Period-Wise ({periodMatrix.length})
               </button>
               <span className="text-slate-400">›</span>
-              <button type="button" onClick={() => { setReconStage("summary"); setSectionFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); }} className={`font-bold hover:underline ${reconStage === "summary" ? "text-white" : "text-indigo-200"}`}>
+              <button type="button" onClick={() => { setReconStage("summary"); setSectionFilter("ALL"); setCategoryFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); }} className={`font-bold hover:underline ${reconStage === "summary" ? "text-white" : "text-indigo-200"}`}>
                 Summary ({periodFilter === "ALL" ? "All" : mmYyyyToLabel(periodFilter)})
               </button>
               {activeSectionObj && (
                 <>
                   <span className="text-slate-400">›</span>
-                  <button type="button" onClick={() => { setReconStage("party"); setBucketFilter("ALL"); setSearchQuery(""); setRegisterViewMode("party"); }} className={`font-semibold hover:underline ${reconStage === "party" ? "text-white" : "text-indigo-200"}`}>
+                  <button type="button" onClick={() => { setReconStage("party"); setCategoryFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); setRegisterViewMode("party"); }} className={`font-semibold hover:underline ${reconStage === "party" ? "text-white" : "text-indigo-200"}`}>
                     {activeSectionObj.title}
                   </button>
                 </>
@@ -1796,6 +1850,7 @@ export function GstReconCockpit({
                         onClick={() => {
                           setPeriodFilter(pm.period);
                           setSectionFilter("ALL");
+                          setCategoryFilter("ALL");
                           setBucketFilter("ALL");
                           setReconStage("summary");
                         }}
@@ -1909,6 +1964,88 @@ export function GstReconCockpit({
             </div>
           )}
 
+          {/* Schema-Wise Group Tabs (B2B / B2CL / B2CS / CDNR / CDNUR / IMPG / EXP / RCM / NIL) + Error Category Pills */}
+          {report && (
+            <div className="space-y-2 pb-2 border-b border-slate-200">
+              <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                <span className="font-bold uppercase text-slate-500 mr-1">Group ({returnType}):</span>
+                <button
+                  type="button"
+                  onClick={() => { setSectionFilter("ALL"); setCategoryFilter("ALL"); }}
+                  className={`rounded-full border px-2.5 py-0.5 font-bold transition ${
+                    sectionFilter === "ALL" ? "bg-[#1c1f2e] text-white border-[#1c1f2e]" : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                  }`}
+                >
+                  All Groups ({periodScopedRows.length})
+                </button>
+                {sectionMatrix.map((sec) => {
+                  const totalSecRows = sec.matched + sec.notMatched + sec.onlyBooks + sec.onlyPortal + sec.uncertain;
+                  const active = sectionFilter === sec.code;
+                  return (
+                    <button
+                      key={sec.code}
+                      type="button"
+                      onClick={() => {
+                        setSectionFilter(sec.code);
+                        setCategoryFilter("ALL");
+                        if (reconStage === "periods") setReconStage("summary");
+                      }}
+                      className={`rounded-full border px-2.5 py-0.5 font-bold transition ${
+                        active
+                          ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                          : totalSecRows > 0
+                            ? "bg-indigo-50/70 text-indigo-950 border-indigo-200 hover:bg-indigo-100"
+                            : "bg-slate-50 text-slate-400 border-slate-200 hover:text-slate-600"
+                      }`}
+                    >
+                      {sec.code === "NIL" ? "EXEMPT / NIL" : sec.code.replace(/_/g, " ")} ({totalSecRows})
+                      {sec.notMatched > 0 && <span className={`ml-1 rounded px-1 text-[9.5px] ${active ? "bg-rose-400/30 text-white" : "bg-rose-100 text-rose-800"}`}>{sec.notMatched}!</span>}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                <span className="font-bold uppercase text-slate-500 mr-1">Error Category:</span>
+                <button
+                  type="button"
+                  onClick={() => setCategoryFilter("ALL")}
+                  className={`rounded-full border px-2 py-0.5 font-bold transition ${
+                    categoryFilter === "ALL" ? "bg-slate-800 text-white border-slate-800" : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                  }`}
+                >
+                  All ({sectionScopedRows.length})
+                </button>
+                {activeCategoryBreakdown.map((cb) => {
+                  if (cb.count === 0 && categoryFilter !== cb.category) return null;
+                  const active = categoryFilter === cb.category;
+                  return (
+                    <button
+                      key={cb.category}
+                      type="button"
+                      onClick={() => {
+                        setCategoryFilter(cb.category);
+                        setBucketFilter("ALL");
+                        if (reconStage === "periods" || reconStage === "summary") {
+                          setReconStage("party");
+                          setRegisterViewMode("party");
+                        }
+                      }}
+                      className={`rounded-full border px-2 py-0.5 font-bold transition ${
+                        active ? "bg-[#4c3cce] text-white border-[#4c3cce]" : cb.pillClass
+                      }`}
+                      title={`${cb.label}${cb.taxImpact > 0 ? ` • Tax Impact: ₹${fmtInr(cb.taxImpact)}` : ""}`}
+                    >
+                      {cb.shortLabel}: {cb.count}
+                      {cb.category !== "MATCHED" && cb.taxImpact > 0 && (
+                        <span className="ml-1 opacity-80 font-mono">(₹{fmtInr(cb.taxImpact)})</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {reconStage === "summary" && (
             <div className="overflow-x-auto border border-slate-300 rounded-lg">
               <table className="w-full text-[11.5px] text-left">
@@ -1935,17 +2072,44 @@ export function GstReconCockpit({
                         <td className="px-3 py-2">
                           <div className="font-bold text-slate-900 flex items-center gap-1.5"><Layers className="h-3.5 w-3.5 text-[#4c3cce] shrink-0" /><span>{sec.title}</span></div>
                           <div className="text-[10px] text-sky-700 italic pl-5">{hasData ? "Books (black) / Portal (blue) · Click for Party-wise →" : "No bills in this section"}</div>
+                          {(() => {
+                            const secCats = sec.catCounts;
+                            const pills = MISMATCH_CATEGORY_ORDER.filter((c) => c !== "MATCHED" && (secCats[c] || 0) > 0);
+                            if (pills.length === 0) return null;
+                            return (
+                              <div className="mt-1 pl-5 flex flex-wrap gap-1">
+                                {pills.map((cat) => (
+                                  <button
+                                    key={cat}
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSectionFilter(sec.code);
+                                      setCategoryFilter(cat);
+                                      setBucketFilter("ALL");
+                                      setReconStage("party");
+                                      setRegisterViewMode("party");
+                                    }}
+                                    className={`rounded border px-1.5 py-0 text-[9.5px] font-bold hover:opacity-80 ${MISMATCH_CATEGORY_META[cat].pillClass}`}
+                                    title={`View ${MISMATCH_CATEGORY_META[cat].label} in ${sec.code}`}
+                                  >
+                                    {MISMATCH_CATEGORY_META[cat].shortLabel}: {secCats[cat]}
+                                  </button>
+                                ))}
+                              </div>
+                            );
+                          })()}
                         </td>
-                        <td className="px-2 py-2 text-center align-middle" onClick={(e) => { if (sec.matched > 0) { e.stopPropagation(); setSectionFilter(sec.code); setBucketFilter("RECONCILED"); setReconStage("voucher"); setRegisterViewMode("voucher"); } }}>
+                        <td className="px-2 py-2 text-center align-middle" onClick={(e) => { if (sec.matched > 0) { e.stopPropagation(); setSectionFilter(sec.code); setCategoryFilter("ALL"); setBucketFilter("RECONCILED"); setReconStage("voucher"); setRegisterViewMode("voucher"); } }}>
                           {sec.matched > 0 ? <span className="rounded-full bg-emerald-100 border border-emerald-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-emerald-800 hover:bg-emerald-200">{sec.matched}</span> : <span className="text-slate-300">0</span>}
                         </td>
-                        <td className="px-2 py-2 text-center align-middle" onClick={(e) => { if (sec.notMatched > 0) { e.stopPropagation(); setSectionFilter(sec.code); setBucketFilter("NOT_MATCHED"); setReconStage("voucher"); setRegisterViewMode("voucher"); } }}>
+                        <td className="px-2 py-2 text-center align-middle" onClick={(e) => { if (sec.notMatched > 0) { e.stopPropagation(); setSectionFilter(sec.code); setCategoryFilter("ALL"); setBucketFilter("NOT_MATCHED"); setReconStage("voucher"); setRegisterViewMode("voucher"); } }}>
                           {sec.notMatched > 0 ? <span className="rounded-full bg-rose-100 border border-rose-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-rose-800 hover:bg-rose-200">{sec.notMatched}</span> : <span className="text-slate-300">0</span>}
                         </td>
-                        <td className="px-2 py-2 text-center align-middle" onClick={(e) => { if (sec.onlyBooks > 0) { e.stopPropagation(); setSectionFilter(sec.code); setBucketFilter("BOOKS_ONLY"); setReconStage("voucher"); setRegisterViewMode("voucher"); } }}>
+                        <td className="px-2 py-2 text-center align-middle" onClick={(e) => { if (sec.onlyBooks > 0) { e.stopPropagation(); setSectionFilter(sec.code); setCategoryFilter("ALL"); setBucketFilter("BOOKS_ONLY"); setReconStage("voucher"); setRegisterViewMode("voucher"); } }}>
                           {sec.onlyBooks > 0 ? <span className="rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-amber-900 hover:bg-amber-200">{sec.onlyBooks}</span> : <span className="text-slate-300">0</span>}
                         </td>
-                        <td className="px-2 py-2 text-center align-middle" onClick={(e) => { if (sec.onlyPortal > 0) { e.stopPropagation(); setSectionFilter(sec.code); setBucketFilter("PORTAL_ONLY"); setReconStage("voucher"); setRegisterViewMode("voucher"); } }}>
+                        <td className="px-2 py-2 text-center align-middle" onClick={(e) => { if (sec.onlyPortal > 0) { e.stopPropagation(); setSectionFilter(sec.code); setCategoryFilter("ALL"); setBucketFilter("PORTAL_ONLY"); setReconStage("voucher"); setRegisterViewMode("voucher"); } }}>
                           {sec.onlyPortal > 0 ? <span className="rounded-full bg-sky-100 border border-sky-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-sky-900 hover:bg-sky-200">{sec.onlyPortal}</span> : <span className="text-slate-300">0</span>}
                         </td>
                         <td className="px-2 py-2 text-right font-mono whitespace-nowrap"><div className="font-semibold text-slate-900">{sec.booksCount}</div><div className="text-sky-700 italic text-[10.5px]">{sec.portalCount}</div></td>
@@ -2133,8 +2297,21 @@ export function GstReconCockpit({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search Invoice No, Voucher No, Party, GSTIN, BOE, Port..."
-                className="w-full sm:w-64 rounded-lg border border-slate-300 px-3 py-1 text-xs"
+                className="w-full sm:w-60 rounded-lg border border-slate-300 px-3 py-1 text-xs"
               />
+              {registerViewMode === "party" && (
+                <select
+                  aria-label="Sort parties by mismatch"
+                  value={partySortMode}
+                  onChange={(e) => setPartySortMode(e.target.value as typeof partySortMode)}
+                  className="rounded-lg border border-indigo-300 bg-indigo-50/60 px-2 py-1 text-[11px] font-bold text-indigo-950"
+                >
+                  <option value="MISMATCH">Sort: Most Mismatches ↓</option>
+                  <option value="VARIANCE">Sort: Highest Diff ₹ ↓</option>
+                  <option value="TAX">Sort: Highest Tax ₹ ↓</option>
+                  <option value="NAME">Sort: Party Name A–Z</option>
+                </select>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
               <button
@@ -2169,19 +2346,22 @@ export function GstReconCockpit({
                 <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] sticky top-0 border-b border-slate-200">
                   <tr>
                     <th className="px-3 py-2">GSTIN (Black = Books · <span className="text-sky-700 italic">Blue = Portal</span>)</th>
-                    <th className="px-3 py-2">Party Name</th>
+                    <th className="px-3 py-2">Party Name &amp; Mismatch Categories</th>
+                    <th className="px-2 py-2 text-center">Issues / Match</th>
                     <th className="px-2 py-2 text-right">Vch Cnt</th>
                     <th className="px-2.5 py-2 text-right">Taxable ₹</th>
                     <th className="px-2.5 py-2 text-right">IGST ₹</th>
                     <th className="px-2.5 py-2 text-right">CGST ₹</th>
                     <th className="px-2.5 py-2 text-right">SGST ₹</th>
-                    <th className="px-3 py-2 text-right">Total Tax ₹</th>
+                    <th className="px-3 py-2 text-right">Total Tax / Diff ₹</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {partyRows.length === 0 ? (
-                    <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-400">No parties match this filter.</td></tr>
-                  ) : partyRows.map((p) => (
+                    <tr><td colSpan={9} className="px-4 py-8 text-center text-slate-400">No parties match this filter.</td></tr>
+                  ) : partyRows.map((p) => {
+                    const pMismatchPills = MISMATCH_CATEGORY_ORDER.filter((c) => c !== "MATCHED" && (p.catCounts[c] || 0) > 0);
+                    return (
                     <tr
                       key={p.key}
                       onClick={() => { setSearchQuery(p.gstin !== "—" ? p.gstin : p.partyName); setRegisterViewMode("voucher"); setReconStage("voucher"); }}
@@ -2194,7 +2374,35 @@ export function GstReconCockpit({
                       </td>
                       <td className="px-3 py-1.5">
                         <div className="font-semibold text-slate-900">{p.partyName}</div>
-                        <div className="text-[10px] text-sky-700 italic">Click to inspect vouchers →</div>
+                        {pMismatchPills.length > 0 ? (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {pMismatchPills.map((cat) => (
+                              <button
+                                key={cat}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSearchQuery(p.gstin !== "—" ? p.gstin : p.partyName);
+                                  setCategoryFilter(cat);
+                                  setBucketFilter("ALL");
+                                  setRegisterViewMode("voucher");
+                                  setReconStage("voucher");
+                                }}
+                                className={`rounded border px-1.5 py-0 text-[9px] font-bold hover:opacity-80 ${MISMATCH_CATEGORY_META[cat].pillClass}`}
+                              >
+                                {MISMATCH_CATEGORY_META[cat].shortLabel}: {p.catCounts[cat]}
+                              </button>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="text-[10px] text-emerald-700 font-semibold">All entries matched · Click for vouchers →</div>
+                        )}
+                      </td>
+                      <td className="px-2 py-1.5 text-center font-mono whitespace-nowrap">
+                        <div className={`font-bold text-[11px] ${p.mismatchCount > 0 ? "text-rose-700" : "text-slate-300"}`}>
+                          {p.mismatchCount} Err
+                        </div>
+                        <div className="text-[10px] text-emerald-700 font-semibold">{p.matchedCount} OK</div>
                       </td>
                       <td className="px-2 py-1.5 text-right font-mono">
                         <div className="text-slate-900">{p.booksCount}</div>
@@ -2219,9 +2427,13 @@ export function GstReconCockpit({
                       <td className="px-3 py-1.5 text-right font-mono font-bold">
                         <div className="text-slate-900">₹{fmtInr(p.booksTax)}</div>
                         <div className="text-sky-700 italic">₹{fmtInr(p.portalTax)}</div>
+                        {Math.abs(p.varianceTax) > 1 && (
+                          <div className="text-[9.5px] text-rose-700">Diff ₹{fmtInr(p.varianceTax)}</div>
+                        )}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
                 <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-mono font-bold">
                   <tr>
@@ -2229,10 +2441,14 @@ export function GstReconCockpit({
                       <div className="text-slate-900">Total (Books)</div>
                       <div className="text-sky-700 italic">Total (Portal)</div>
                     </td>
-                    <td className="px-2 py-2 text-right"><div>{scopedSummary.booksCount}</div><div className="text-sky-700 italic">{scopedSummary.portalCount}</div></td>
-                    <td className="px-2.5 py-2 text-right"><div>₹{fmtInr(scopedSummary.booksTaxable)}</div><div className="text-sky-700 italic">₹{fmtInr(scopedSummary.portalTaxable)}</div></td>
+                    <td className="px-2 py-2 text-center">
+                      <div className="text-rose-700 text-[11px]">{partyRows.reduce((s, p) => s + p.mismatchCount, 0)} Err</div>
+                      <div className="text-emerald-700 text-[10px]">{partyRows.reduce((s, p) => s + p.matchedCount, 0)} OK</div>
+                    </td>
+                    <td className="px-2 py-2 text-right"><div>{partyRows.reduce((s, p) => s + p.booksCount, 0)}</div><div className="text-sky-700 italic">{partyRows.reduce((s, p) => s + p.portalCount, 0)}</div></td>
+                    <td className="px-2.5 py-2 text-right"><div>₹{fmtInr(partyRows.reduce((s, p) => s + p.booksTaxable, 0))}</div><div className="text-sky-700 italic">₹{fmtInr(partyRows.reduce((s, p) => s + p.portalTaxable, 0))}</div></td>
                     <td colSpan={3} />
-                    <td className="px-3 py-2 text-right"><div>₹{fmtInr(scopedSummary.booksTax)}</div><div className="text-sky-700 italic">₹{fmtInr(scopedSummary.portalTax)}</div></td>
+                    <td className="px-3 py-2 text-right"><div>₹{fmtInr(partyRows.reduce((s, p) => s + p.booksTax, 0))}</div><div className="text-sky-700 italic">₹{fmtInr(partyRows.reduce((s, p) => s + p.portalTax, 0))}</div></td>
                   </tr>
                 </tfoot>
               </table>
@@ -2293,7 +2509,12 @@ export function GstReconCockpit({
                               <div className="font-mono text-[10px] text-slate-500">{row.partyGstin || "—"}</div>
                               {row.reason && row.bucket !== "RECONCILED" && (
                                 <div className="mt-0.5 space-y-0.5">
-                                  <div className="text-[10px] font-semibold text-amber-900">{row.reason}</div>
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <span className={`rounded border px-1.5 py-0 text-[9px] font-bold ${MISMATCH_CATEGORY_META[row.mismatchCategory]?.pillClass || "bg-slate-100 text-slate-700 border-slate-300"}`}>
+                                      {MISMATCH_CATEGORY_META[row.mismatchCategory]?.label || row.mismatchCategory}
+                                    </span>
+                                    <span className="text-[10px] font-semibold text-amber-900">{row.reason}</span>
+                                  </div>
                                   {row.actionHint && (
                                     <div className="text-[9.5px] text-indigo-800 bg-indigo-50/80 border border-indigo-200 rounded px-1.5 py-0.5 inline-block leading-tight">
                                       Action: {row.actionHint}
