@@ -55,7 +55,7 @@ export interface EwayBillPdfData {
   transporterName?: string;
   transDocNo?: string;
   transDocDate?: string;
-  mode?: "Road" | "Rail" | "Air" | "Ship";
+  mode?: "Road" | "Rail" | "Air" | "Ship" | "Not Applicable";
   vehicleNo?: string;
   driverMobile?: string;
   enteredDate?: string;
@@ -174,7 +174,10 @@ export async function downloadEwayBillPdf(data: EwayBillPdfData): Promise<void> 
       ["Value of Goods", { content: fmtNum(data.totalValue), styles: { fontStyle: "bold" } }],
       [
         "HSN Code",
-        { content: `${data.mainHsnCode || "—"}${data.mainHsnDesc ? ` - ${data.mainHsnDesc}` : ""}`, styles: { fontStyle: "bold" } },
+        {
+          content: `${data.mainHsnCode || "—"}${data.mainHsnDesc ? ` - ${data.mainHsnDesc.replace(/[\r\n]+/g, " | ")}` : ""}`,
+          styles: { fontStyle: "bold" },
+        },
       ],
       ["Reason for Transportation", { content: data.supplyType || "Outward - Supply", styles: { fontStyle: "bold" } }],
       [
@@ -234,7 +237,7 @@ export async function downloadEwayBillPdf(data: EwayBillPdfData): Promise<void> 
         vehDoc || "—",
         data.dispatchPlace || data.supplierState || "—",
         data.enteredDate || data.ewayDate || data.docDate,
-        data.enteredBy || data.supplierGstin || "—",
+        data.enteredBy || data.recipientGstin || data.supplierGstin || "—",
         data.cewbNo || "-",
         data.multiVehInfo || "-",
         data.portal || "1",
@@ -379,8 +382,10 @@ export async function downloadEwayBillPdf(data: EwayBillPdfData): Promise<void> 
     y += 2;
     const cleanEwbText = (v: unknown) =>
       String(v ?? "")
-        .replace(/[\u0000-\u001F\u007F]+/g, "")
+        .replace(/[\r\n]+/g, " | ")
+        .replace(/[\u0000-\u001F\u007F]+/g, " ")
         .replace(/\bnot applicable\b/gi, "")
+        .replace(/\s+/g, " ")
         .trim();
     const effRate =
       data.taxableValue > 0
@@ -513,7 +518,7 @@ export async function downloadEwayBillPdf(data: EwayBillPdfData): Promise<void> 
         [data.vehicleNo, data.transDocNo].filter(Boolean).join(" / ") || "-",
         data.dispatchPlace || data.supplierState || "-",
         data.enteredDate || data.ewayDate || data.docDate,
-        data.enteredBy || data.supplierGstin || "-",
+        data.enteredBy || data.recipientGstin || data.supplierGstin || "-",
         data.cewbNo || "-",
         data.multiVehInfo || "-",
       ]],

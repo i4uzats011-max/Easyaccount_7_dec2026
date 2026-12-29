@@ -7798,37 +7798,192 @@ export function SalesInvoiceStudio({
   function handleDirectEwayPdfDownload(format?: "nic_portal" | "nic_detailed") {
     const p = buildPdfPayload();
     const isPurchaseDoc = !isSales;
-    const supplierGstin = isPurchaseDoc ? p.partyGstin || "URP" : p.sellerGstin || "URP";
-    const supplierName = isPurchaseDoc ? p.partyName : p.sellerName;
-    const dispatchAddr = isPurchaseDoc
-      ? p.dispatchFromAddress || p.partyAddress || ""
-      : p.dispatchFromAddress || p.sellerAddress || "";
-    const dispatchPlace = isPurchaseDoc
-      ? p.dispatchFromState || p.partyState || ""
-      : p.dispatchFromState || p.sellerState || "";
-    const dispatchPin = isPurchaseDoc
-      ? p.fromPincode || p.partyPincode || ""
-      : p.fromPincode || p.sellerPincode || "";
-    const recipientGstin = isPurchaseDoc ? p.sellerGstin || "URP" : p.partyGstin || "URP";
-    const recipientName = isPurchaseDoc ? p.sellerName : p.partyName;
+    const isImpBoe =
+      isPurchaseDoc &&
+      (isImportExportContext ||
+        activeSeries.id === "pur_import" ||
+        Boolean(boeNumber.trim() || alteringVoucher?.bill_of_entry_no || savedInvoice?.bill_of_entry_no));
+    const portCode = boePortCode.trim().toUpperCase();
+    const portMeta = isImpBoe ? ICD_PORT_DIRECTORY[portCode] : undefined;
+    const effBoeNo = (
+      boeNumber.trim() ||
+      alteringVoucher?.bill_of_entry_no ||
+      savedInvoice?.bill_of_entry_no ||
+      ""
+    ).trim();
+    const effBoeDateRaw = (
+      boeDate.trim() ||
+      alteringVoucher?.bill_of_entry_date ||
+      savedInvoice?.bill_of_entry_date ||
+      postingDate
+    ).trim();
+    const effDocNo = isImpBoe ? effBoeNo || p.invoiceNumber : p.invoiceNumber;
+    const effDocDate = toDmyDateIst(isImpBoe ? effBoeDateRaw : p.invoiceDate);
+
+    const ewbSubHint = `${alteringVoucher?.voucher_type || ""} ${savedInvoice?.voucher_sub_type || ""} ${alteringVoucher?.voucher_sub_type || ""} ${activeSeries?.name || ""} ${activeSeries?.docType || ""}`;
+    const effDocType = isImpBoe
+      ? "Bill of Entry (BOE)"
+      : computed.isBillOfSupply
+        ? "Bill of Supply"
+        : /credit[_\s]*note/i.test(ewbSubHint)
+          ? "Credit Note"
+          : /challan/i.test(ewbSubHint)
+            ? "Delivery Challan"
+            : "Tax Invoice";
+    const effSupplyType = isImpBoe
+      ? "Inward - Import"
+      : isSales
+        ? isImportExportContext
+          ? "Outward - Export"
+          : "Outward - Supply"
+        : "Inward - Supply";
+
+    const cleanTransIdPdf = ewbTransporterId.trim().toUpperCase();
+    const cleanTransNamePdf = ewbTransporterName.trim();
+    const cleanVehPdf = sanitizeNicVehicleNo(ewbVehicleNo);
+    const cleanLrPdf = lrNo.trim();
+    const cleanDriverMobPdf = ewbDriverMobile.replace(/\D/g, "").slice(0, 10);
+    const isPartAOnlyPdf = Boolean(
+      ewbTransMode === "" || (cleanTransIdPdf && !cleanVehPdf && (!cleanLrPdf || ewbTransMode === "1"))
+    );
+    const effMode: "Road" | "Rail" | "Air" | "Ship" | "Not Applicable" = isPartAOnlyPdf
+      ? "Not Applicable"
+      : ewbTransMode === "2"
+        ? "Rail"
+        : ewbTransMode === "3"
+          ? "Air"
+          : ewbTransMode === "4"
+            ? "Ship"
+            : "Road";
+
+    const supplierGstin = isImpBoe ? "URP" : isPurchaseDoc ? p.partyGstin || "URP" : p.sellerGstin || "URP";
+    const supplierName = isPurchaseDoc ? dispatchFromName || p.partyName : p.sellerName;
+    const rawDispAddr = (dispatchFromAddress || p.dispatchFromAddress || (isPurchaseDoc ? p.partyAddress : p.sellerAddress) || "").trim();
+    const isOverseasDispAddr = /HONG\s*KONG|CHINA|SHENZHEN|YIWU|GUANGZHOU|SINGAPORE|DUBAI|UAE|USA/i.test(rawDispAddr);
+    const dispatchAddr = isImpBoe
+      ? (portMeta?.addr1 && (!rawDispAddr || isOverseasDispAddr) ? `${portMeta.addr1} (${portCode})` : rawDispAddr || portMeta?.addr1 || "")
+      : rawDispAddr;
+    const dispatchPin = normalizePincode(
+      fromPincode || dispatchFromPincode || (isImpBoe && portMeta ? String(portMeta.pincode) : isPurchaseDoc ? p.partyPincode : p.sellerPincode) || ""
+    );
+    const dispatchPlace = isImpBoe
+      ? (pinDistanceMeta?.fromPlace || portMeta?.place || dispatchFromState || p.partyState || "").trim()
+      : (pinDistanceMeta?.fromPlace || dispatchFromState || (isPurchaseDoc ? p.partyState : p.sellerState) || "").trim();
+
+    const recipientGstin = isPurchaseDoc ? consigneeGstin || currentEntity?.gstin || p.sellerGstin || "URP" : consigneeGstin || p.partyGstin || "URP";
+    const recipientName = isPurchaseDoc ? consigneeName || currentEntity?.name || p.sellerName : consigneeName || p.partyName;
     const shipAddr = isPurchaseDoc
-      ? p.shipToAddress || p.sellerAddress || ""
-      : p.shipToAddress || p.partyAddress || "";
-    const deliveryPlace = isPurchaseDoc
-      ? p.shipToState || p.sellerState || p.placeOfSupply
-      : p.shipToState || p.partyState || p.placeOfSupply;
-    const deliveryPin = isPurchaseDoc
-      ? p.toPincode || p.sellerPincode || ""
-      : p.toPincode || p.partyPincode || "";
+      ? (consigneeAddress || currentEntity?.address || p.shipToAddress || p.sellerAddress || "").trim()
+      : (consigneeAddress || p.shipToAddress || p.partyAddress || "").trim();
+    const deliveryPin = normalizePincode(
+      toPincode || consigneePincode || (isPurchaseDoc ? currentEntity?.pincode || p.sellerPincode : p.partyPincode) || ""
+    );
+    const deliveryPlace = (
+      pinDistanceMeta?.toPlace ||
+      consigneeState ||
+      (isPurchaseDoc ? p.sellerState : p.partyState) ||
+      p.placeOfSupply ||
+      ""
+    ).trim();
+
+    const entityStateCode =
+      Number((recipientGstin || "").slice(0, 2)) ||
+      indianPincodeToState(deliveryPin)?.stateCode ||
+      0;
+    const portStateCode = indianPincodeToState(dispatchPin)?.stateCode || portMeta?.stateCode || 0;
+    const shipToStateCode =
+      Number((recipientGstin || "").slice(0, 2)) ||
+      indianPincodeToState(deliveryPin)?.stateCode ||
+      entityStateCode;
+    const effTxTypeNum = isImpBoe
+      ? portStateCode > 0
+        ? shipToStateCode && entityStateCode && shipToStateCode !== entityStateCode
+          ? 4
+          : 3
+        : 1
+      : showShipTo && consigneeAddress
+        ? 2
+        : 1;
+    const effTxTypeLabel =
+      effTxTypeNum === 4
+        ? "Combination of 2 and 3"
+        : effTxTypeNum === 3
+          ? "Bill From - Dispatch From"
+          : effTxTypeNum === 2
+            ? "Bill To - Ship To"
+            : "Regular";
+
+    // ALWAYS compute E-Way Bill PDF amounts in INR ₹ (never USD from invoice display payload!)
+    const ewbItems = computed.rowDetails
+      .filter((r) => Boolean(r.description?.trim()) && r.qtyNum > 0)
+      .map((r) => {
+        const erpItemName = r.description.trim();
+        const extraClean = stripBoeDescPrefix(r.extraDescription);
+        const displayName = extraClean && extraClean !== erpItemName
+          ? `${erpItemName} | BOE/GST Desc: ${extraClean}`
+          : r.showExtraDesc && r.extraDescription?.trim()
+            ? `${erpItemName} | ${r.extraDescription.trim()}`
+            : erpItemName;
+        const rowIgst = isImpBoe || isInterState ? Number(r.gstPct || 0) : 0;
+        const rowHalf = isImpBoe || isInterState ? 0 : Number(((r.gstPct || 0) / 2).toFixed(2));
+        return {
+          hsnCode: extractCleanHsCode(r.hsnCode),
+          name: displayName,
+          qty: r.qtyNum || 1,
+          unit: normalizeNicUqc(r.unit || "PCS"),
+          taxableAmount: Number((r.taxableValueInr || 0).toFixed(2)),
+          cgstRate: rowHalf,
+          sgstRate: rowHalf,
+          igstRate: rowIgst,
+          cessRate: isImpBoe ? 0 : Number(r.cessPct || 0),
+        };
+      });
+    const inrTaxable = isImpBoe
+      ? Number(ewbItems.reduce((s, it) => s + it.taxableAmount, 0).toFixed(2))
+      : Number((computed.goodsTaxableTotalInr + computed.additionalTaxableNetInr).toFixed(2));
+    const inrImpComputedIgst = Number(
+      ewbItems.reduce((s, it) => s + Number(((it.taxableAmount * it.igstRate) / 100).toFixed(2)), 0).toFixed(2)
+    );
+    const inrCgst = isImpBoe ? 0 : Number((computed.cgstTotal * computed.fxRate).toFixed(2));
+    const inrSgst = isImpBoe ? 0 : Number((computed.sgstTotal * computed.fxRate).toFixed(2));
+    const inrIgst = isImpBoe
+      ? Number((computed.boeIgstItcAmt > 0 ? computed.boeIgstItcAmt : inrImpComputedIgst).toFixed(2))
+      : Number((computed.igstTotal * computed.fxRate).toFixed(2));
+    const inrCess = isImpBoe ? 0 : Number((computed.cessTotal * computed.fxRate).toFixed(2));
+    const inrOther = isImpBoe
+      ? Number((computed.fineAmt || 0).toFixed(2))
+      : Number((computed.roundVal * computed.fxRate).toFixed(2));
+    const inrGrandTotal = Number((inrTaxable + inrCgst + inrSgst + inrIgst + inrCess + inrOther).toFixed(2));
+
+    const savedValidUntilRaw = String(
+      savedInvoice?.eway_valid_until || (alteringVoucher as { eway_valid_until?: string } | null)?.eway_valid_until || ""
+    ).trim();
+    const effValidUntil =
+      savedValidUntilRaw && savedValidUntilRaw.toLowerCase() !== "not set"
+        ? savedValidUntilRaw
+        : isPartAOnlyPdf
+          ? "Pending Part-B (Transporter updates vehicle)"
+          : `${computeEwayValidityDays(Number(ewbDistanceKm) || 0, ewbVehicleType === "O")} day(s) from generation`;
+
+    const effEwayDate =
+      savedInvoice?.eway_date ||
+      (alteringVoucher as { eway_date?: string } | null)?.eway_date ||
+      effDocDate;
+    const enteredByGstin = isPurchaseDoc ? recipientGstin : supplierGstin;
+
     void downloadEwayBillPdf({
       format: format ?? features.invoiceFormatConfig?.defaultEwayFormat ?? "nic_portal",
       ewayBillNo: p.ewayBillNo || "PENDING",
-      ewayDate: savedInvoice?.eway_date || (alteringVoucher as { eway_date?: string } | null)?.eway_date || p.invoiceDate,
-      generatedBy: `${p.sellerGstin || "URP"} - ${p.sellerName}`,
-      validUntil: savedInvoice?.eway_valid_until || (alteringVoucher as { eway_valid_until?: string } | null)?.eway_valid_until || p.dueDate,
-      distanceKm: p.distanceKm || 0,
-      docNo: p.invoiceNumber,
-      docDate: p.invoiceDate,
+      ewayDate: effEwayDate,
+      generatedBy: `${enteredByGstin} - ${isPurchaseDoc ? recipientName : supplierName}`,
+      validFrom: effEwayDate,
+      validUntil: effValidUntil,
+      distanceKm: Number(ewbDistanceKm) > 0 ? Math.round(Number(ewbDistanceKm)) : p.distanceKm || 0,
+      supplyType: effSupplyType,
+      transactionType: effTxTypeLabel,
+      docType: effDocType,
+      docNo: effDocNo,
+      docDate: effDocDate,
       supplierGstin,
       supplierName,
       dispatchFromAddress: dispatchAddr,
@@ -7839,32 +7994,28 @@ export function SalesInvoiceStudio({
       shipToAddress: shipAddr,
       deliveryPlace,
       deliveryPincode: deliveryPin,
-      taxableValue: p.subtotal,
-      cgstAmt: p.cgstTotal,
-      sgstAmt: p.sgstTotal,
-      igstAmt: p.igstTotal,
-      cessAmt: p.cessTotal || 0,
-      totalValue: p.grandTotal,
-      mainHsnCode: p.items[0]?.hsnCode || "",
-      mainHsnDesc: p.items[0]?.name || "",
-      items: p.items.map((it) => ({
-        hsnCode: it.hsnCode,
-        name: it.name,
-        qty: it.qty,
-        unit: it.unit,
-        taxableAmount: it.taxable,
-        cgstRate: p.isInterState ? 0 : it.gstPct / 2,
-        sgstRate: p.isInterState ? 0 : it.gstPct / 2,
-        igstRate: p.isInterState ? it.gstPct : 0,
-      })),
-      transporterId: p.transporterId,
-      transporterName: p.transporterName,
-      transDocNo: p.lrNo,
-      vehicleNo: p.vehicleNo,
-      driverMobile: p.driverMobile,
+      taxableValue: inrTaxable,
+      cgstAmt: inrCgst,
+      sgstAmt: inrSgst,
+      igstAmt: inrIgst,
+      cessAmt: inrCess,
+      otherAmt: inrOther,
+      totalValue: inrGrandTotal,
+      mainHsnCode: ewbItems[0]?.hsnCode || "",
+      mainHsnDesc: ewbItems[0]?.name || "",
+      items: ewbItems,
+      transporterId: cleanTransIdPdf || undefined,
+      transporterName: cleanTransNamePdf || undefined,
+      transDocNo: isPartAOnlyPdf ? undefined : cleanLrPdf || undefined,
+      transDocDate: !isPartAOnlyPdf && cleanLrPdf ? effDocDate : undefined,
+      mode: effMode,
+      vehicleNo: isPartAOnlyPdf ? "" : cleanVehPdf,
+      driverMobile: cleanDriverMobPdf || undefined,
+      enteredDate: effEwayDate,
+      enteredBy: enteredByGstin,
       ewayQrPayload: savedInvoice?.eway_qr_payload || (alteringVoucher as { eway_qr_payload?: string } | null)?.eway_qr_payload,
     });
-    onStatus(`Downloaded E-Way Bill PDF (${(format ?? "nic_portal") === "nic_portal" ? "NIC Part-A/B" : "Detailed 5-Section"})!`);
+    onStatus(`Downloaded E-Way Bill PDF (${(format ?? "nic_portal") === "nic_portal" ? "NIC Part-A/B" : "Detailed 5-Section"}) — INR ₹${inrGrandTotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })}!`);
   }
 
   function applySmartQrToStudio(parsed: ParsedUniversalQrInvoice) {

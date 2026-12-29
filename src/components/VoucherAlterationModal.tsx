@@ -1575,16 +1575,31 @@ export function VoucherAlterationModal({
                 onClick={() => {
                   const vHdr = data?.voucher;
                   if (!vHdr) return;
+                  const isImpBoeHdr = vHdr.voucher_type === "PURCHASE" && Boolean(vHdr.is_import || vHdr.bill_of_entry_no);
+                  const isPartAOnlyHdr = Boolean(transporterId.trim() && !vehicleNo.trim());
+                  const effDocDate = isImpBoeHdr ? vHdr.bill_of_entry_date || vHdr.posting_date : vHdr.posting_date;
                   void downloadEwayBillPdf({
                     format: "nic_portal",
                     ewayBillNo,
-                    ewayDate: ewayDate || vHdr.posting_date,
+                    ewayDate: ewayDate || effDocDate,
                     generatedBy: vHdr.party_gstin || "ERP",
-                    validUntil: ewayValidUntil || vHdr.posting_date,
+                    validUntil:
+                      ewayValidUntil && ewayValidUntil.toLowerCase() !== "not set"
+                        ? ewayValidUntil
+                        : isPartAOnlyHdr
+                          ? "Pending Part-B (Transporter updates vehicle)"
+                          : effDocDate,
                     distanceKm: vHdr.distance_km ?? 0,
-                    docNo: vHdr.voucher_number,
-                    docDate: vHdr.posting_date,
-                    supplierGstin: vHdr.voucher_type === "SALES" ? "" : vHdr.party_gstin || "URP",
+                    supplyType: isImpBoeHdr
+                      ? "Inward - Import"
+                      : vHdr.voucher_type === "SALES"
+                        ? "Outward - Supply"
+                        : "Inward - Supply",
+                    transactionType: isImpBoeHdr ? "Bill From - Dispatch From" : "Regular",
+                    docType: isImpBoeHdr ? "Bill of Entry (BOE)" : "Tax Invoice",
+                    docNo: isImpBoeHdr ? vHdr.bill_of_entry_no || vHdr.voucher_number : vHdr.voucher_number,
+                    docDate: effDocDate,
+                    supplierGstin: isImpBoeHdr ? "URP" : vHdr.voucher_type === "SALES" ? "" : vHdr.party_gstin || "URP",
                     supplierName: vHdr.voucher_type === "SALES" ? "" : vHdr.party_name || "",
                     dispatchFromAddress: "",
                     dispatchPlace: vHdr.place_of_supply || "",
@@ -1612,9 +1627,10 @@ export function VoucherAlterationModal({
                       sgstRate: Number(vHdr.igst_amount || 0) > 0 ? 0 : il.gst_rate / 2,
                       igstRate: Number(vHdr.igst_amount || 0) > 0 ? il.gst_rate : 0,
                     })),
+                    mode: isPartAOnlyHdr ? "Not Applicable" : "Road",
                     transporterId,
                     transporterName,
-                    vehicleNo,
+                    vehicleNo: isPartAOnlyHdr ? "" : vehicleNo,
                     ewayQrPayload,
                   });
                 }}
