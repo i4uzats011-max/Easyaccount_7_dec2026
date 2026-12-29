@@ -220,12 +220,17 @@ export function GstPortalApiHub({
   const [exceptionRemarksByFp, setExceptionRemarksByFp] = useState<Record<string, string>>({});
   const [exceptionBusyFp, setExceptionBusyFp] = useState<string | null>(null);
 
-  // All-Periods GST JSON (Multi-Period Books + Portal Snapshots)
-  const [allPeriodsType, setAllPeriodsType] = useState<"ALL" | "GSTR1" | "GSTR3B">("ALL");
+  // User-Defined Multi-Period GST Return & Electronic Ledger JSON Fetcher (Via Portal API / Live Books)
+  const [selReturns, setSelReturns] = useState<string[]>(["GSTR1", "GSTR2A", "GSTR2B", "GSTR3B"]);
+  const [selLedgers, setSelLedgers] = useState<string[]>(["CREDIT_LEDGER", "CASH_LEDGER", "LIABILITY_LEDGER", "PAYMENT_DETAILS"]);
+  const [fpFromYm, setFpFromYm] = useState<string>("");
+  const [fpToYm, setFpToYm] = useState<string>("");
   const [allPeriodsLoading, setAllPeriodsLoading] = useState(false);
   const [allPeriodsData, setAllPeriodsData] = useState<{
     periodCount: number;
     range: { firstFp: string; lastFp: string; firstYm: string; lastYm: string } | null;
+    portalApiBridge?: { liveGspConfigured: boolean; status: string; message: string };
+    electronicLedgersSummary?: { creditLedgerTotal: number; liabilityLedgerTotal: number; cashLedgerEstTotal: number; paymentDetailsCount: number };
     note: string;
     periods: Array<{
       ym: string;
@@ -242,32 +247,57 @@ export function GstPortalApiHub({
       inIgst: number;
       inCgst: number;
       inSgst: number;
+      netCashEst?: number;
       gstr1Json?: unknown;
+      gstr2Json?: unknown;
       gstr3bJson?: unknown;
+      ledgers?: unknown;
     }>;
   } | null>(null);
 
+  const toggleArr = (arr: string[], val: string, set: (next: string[]) => void) => {
+    set(arr.includes(val) ? arr.filter((x) => x !== val) : [...arr, val]);
+  };
+
+  const buildAllPeriodsUrl = useCallback(
+    (download: boolean) => {
+      const qs = new URLSearchParams({
+        tenantId,
+        entityId: entity?.id || "",
+        returns: selReturns.join(",") || "GSTR1,GSTR3B",
+        ledgers: selLedgers.join(","),
+        viaPortalApi: "1",
+      });
+      if (fpFromYm) qs.set("fromYm", fpFromYm);
+      if (fpToYm) qs.set("toYm", fpToYm);
+      if (download) qs.set("download", "1");
+      return `/api/gst/all-periods-json?${qs.toString()}`;
+    },
+    [tenantId, entity?.id, selReturns, selLedgers, fpFromYm, fpToYm]
+  );
+
   const fetchAllPeriodsGstJson = useCallback(async () => {
     if (!tenantId || !entity?.id) {
-      onStatus("Select a specific company first to fetch all-period GST JSON.");
+      onStatus("Select a specific company first to fetch return & ledger data.");
       return;
     }
     setAllPeriodsLoading(true);
     try {
-      const res = await fetch(
-        `/api/gst/all-periods-json?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(entity.id)}&returnType=${allPeriodsType}`,
-        { cache: "no-store" }
-      );
+      const res = await fetch(buildAllPeriodsUrl(false), { cache: "no-store" });
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(String(j.error || `HTTP ${res.status}`));
       setAllPeriodsData(j);
-      onStatus(`Fetched ${j.periodCount || 0} GST period(s) (${j.range ? `${j.range.firstFp} → ${j.range.lastFp}` : "No entries"}) ✓`);
+      // If Live GSP mode is active, also trigger real GSP ledger API probe cleanly
+      if (!testMode && selLedgers.length > 0) {
+        await onCallGsp("gstr3b_ledgers", { retPeriod }).catch(() => null);
+      }
+      onStatus(`Fetched ${j.periodCount || 0} period(s) for [${selReturns.join(", ")}] & [${selLedgers.length} ledger(s)] ✓`);
     } catch (err) {
-      onStatus(err instanceof Error ? err.message : "Failed to fetch all-period GST JSON");
+      onStatus(err instanceof Error ? err.message : "Failed to fetch GST return & ledger data");
     } finally {
       setAllPeriodsLoading(false);
     }
-  }, [tenantId, entity?.id, allPeriodsType, onStatus]);
+  }, [tenantId, entity?.id, buildAllPeriodsUrl, testMode, selLedgers, selReturns, onCallGsp, retPeriod, onStatus]);
 
   const loadSchemas = useCallback(async () => {
     setSchemasLoading(true);
@@ -816,55 +846,104 @@ export function GstPortalApiHub({
       {/* ==================== TAB 1: ALL 6 ELECTRONIC LEDGERS ==================== */}
       {hubTab === "ledgers" && (
         <div className="space-y-4">
-          {/* Multi-Period / All-Period GST JSON Fetcher & Downloader */}
+          {/* User-Defined Multi-Period GST Return & Electronic Ledger Fetcher (Via Portal API / Books) */}
           <div className="bg-indigo-50/60 border border-indigo-200 rounded-xl p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
-                <div className="text-xs font-extrabold text-indigo-950">Fetch All-Period GST JSON (Multiple Periods from Start → Latest)</div>
+                <div className="text-xs font-extrabold text-indigo-950">User-Defined GST Return &amp; Ledger Fetcher (Via API / Multi-Period)</div>
                 <div className="text-[10px] text-indigo-800">
-                  Pulls GSTR-1 (incl. Table 13 cancelled counts) &amp; GSTR-3B JSON across every active month from live PostgreSQL books + any synced Portal snapshots.
+                  Choose exact Return(s), Electronic Ledger(s) &amp; Period Range (`From` → `To`). Pulls via Portal API when live GSP keys are connected, plus live PostgreSQL books &amp; saved snapshots.
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                <select
-                  value={allPeriodsType}
-                  onChange={(e) => setAllPeriodsType(e.target.value as "ALL" | "GSTR1" | "GSTR3B")}
-                  className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-indigo-900"
-                >
-                  <option value="ALL">GSTR-1 + GSTR-3B</option>
-                  <option value="GSTR1">GSTR-1 Only</option>
-                  <option value="GSTR3B">GSTR-3B Only</option>
-                </select>
                 <button
                   type="button"
                   disabled={allPeriodsLoading || !entity?.id}
                   onClick={() => void fetchAllPeriodsGstJson()}
                   className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] disabled:opacity-50 px-3 py-1.5 text-[11px] font-bold text-white"
                 >
-                  {allPeriodsLoading ? "Fetching..." : "Fetch All Periods JSON"}
+                  {allPeriodsLoading ? "Fetching..." : "Fetch Selected (Via API)"}
                 </button>
                 {entity?.id && (
                   <button
                     type="button"
-                    onClick={() =>
-                      window.open(
-                        `/api/gst/all-periods-json?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(entity.id)}&returnType=${allPeriodsType}&download=1`,
-                        "_blank"
-                      )
-                    }
+                    onClick={() => window.open(buildAllPeriodsUrl(true), "_blank")}
                     className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white"
                   >
-                    <Download className="h-3.5 w-3.5" /> Download All (.json)
+                    <Download className="h-3.5 w-3.5" /> Download Bundle (.json)
                   </button>
                 )}
               </div>
             </div>
-            {allPeriodsData && (
-              <div className="space-y-1.5">
-                <div className="text-[10px] font-mono text-indigo-900">
-                  Loaded <strong>{allPeriodsData.periodCount}</strong> period(s)
-                  {allPeriodsData.range ? ` (${allPeriodsData.range.firstFp} → ${allPeriodsData.range.lastFp})` : ""} • {allPeriodsData.note}
+
+            {/* User-Defined Selectors: Returns, Ledgers, Period Range */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5 text-[10.5px]">
+              <div className="bg-white rounded-lg border border-indigo-200 p-2.5 space-y-1.5">
+                <div className="font-bold text-slate-700 uppercase text-[9.5px]">1. Select Return(s)</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {["GSTR1", "GSTR2A", "GSTR2B", "GSTR3B", "GSTR9", "GSTR9C", "CMP08"].map((rt) => (
+                    <label key={rt} className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 cursor-pointer font-semibold ${selReturns.includes(rt) ? "bg-indigo-600 text-white border-indigo-600" : "bg-slate-50 text-slate-700 border-slate-200"}`}>
+                      <input type="checkbox" className="hidden" checked={selReturns.includes(rt)} onChange={() => toggleArr(selReturns, rt, setSelReturns)} />
+                      {rt}
+                    </label>
+                  ))}
                 </div>
+              </div>
+
+              <div className="bg-white rounded-lg border border-indigo-200 p-2.5 space-y-1.5">
+                <div className="font-bold text-slate-700 uppercase text-[9.5px]">2. Select Portal Ledger(s)</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    ["CREDIT_LEDGER", "Credit (PMT-02)"],
+                    ["CASH_LEDGER", "Cash (PMT-05)"],
+                    ["LIABILITY_LEDGER", "Liability (PMT-01)"],
+                    ["PAYMENT_DETAILS", "Payments"],
+                  ].map(([id, lbl]) => (
+                    <label key={id} className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 cursor-pointer font-semibold ${selLedgers.includes(id) ? "bg-emerald-600 text-white border-emerald-600" : "bg-slate-50 text-slate-700 border-slate-200"}`}>
+                      <input type="checkbox" className="hidden" checked={selLedgers.includes(id)} onChange={() => toggleArr(selLedgers, id, setSelLedgers)} />
+                      {lbl}
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div className="bg-white rounded-lg border border-indigo-200 p-2.5 space-y-1.5">
+                <div className="font-bold text-slate-700 uppercase text-[9.5px]">3. Period Range (Month)</div>
+                <div className="flex items-center gap-1.5">
+                  <input type="month" value={fpFromYm} onChange={(e) => setFpFromYm(e.target.value)} className="flex-1 rounded border border-slate-300 px-1.5 py-0.5 font-mono text-[10px]" aria-label="From month" />
+                  <span>→</span>
+                  <input type="month" value={fpToYm} onChange={(e) => setFpToYm(e.target.value)} className="flex-1 rounded border border-slate-300 px-1.5 py-0.5 font-mono text-[10px]" aria-label="To month" />
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {[
+                    ["All Years", "", ""],
+                    ["FY 26-27", "2026-04", "2027-03"],
+                    ["FY 25-26", "2025-04", "2026-03"],
+                    ["FY 24-25", "2024-04", "2025-03"],
+                  ].map(([lbl, f, t]) => (
+                    <button key={lbl} type="button" onClick={() => { setFpFromYm(f); setFpToYm(t); }} className={`rounded border px-1.5 py-0.5 text-[9.5px] font-semibold ${fpFromYm === f && fpToYm === t ? "bg-indigo-100 text-[#4c3cce] border-indigo-300" : "bg-slate-50 text-slate-600 border-slate-200"}`}>
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {allPeriodsData && (
+              <div className="space-y-2">
+                {allPeriodsData.portalApiBridge && (
+                  <div className={`rounded-lg border px-3 py-1.5 text-[10px] font-semibold ${allPeriodsData.portalApiBridge.liveGspConfigured ? "border-emerald-300 bg-emerald-50 text-emerald-900" : "border-amber-300 bg-amber-50 text-amber-900"}`}>
+                    Portal API Status: <strong>{allPeriodsData.portalApiBridge.status}</strong> — {allPeriodsData.portalApiBridge.message}
+                  </div>
+                )}
+                {allPeriodsData.electronicLedgersSummary && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px] font-mono">
+                    <div className="rounded-lg bg-white border border-emerald-200 px-2.5 py-1.5"><span className="font-sans text-emerald-700 font-bold block">Credit Ledger (Range)</span>₹{fmt(allPeriodsData.electronicLedgersSummary.creditLedgerTotal)}</div>
+                    <div className="rounded-lg bg-white border border-rose-200 px-2.5 py-1.5"><span className="font-sans text-rose-700 font-bold block">Liability Ledger (Range)</span>₹{fmt(allPeriodsData.electronicLedgersSummary.liabilityLedgerTotal)}</div>
+                    <div className="rounded-lg bg-white border border-sky-200 px-2.5 py-1.5"><span className="font-sans text-sky-700 font-bold block">Est. Cash Ledger</span>₹{fmt(allPeriodsData.electronicLedgersSummary.cashLedgerEstTotal)}</div>
+                    <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5"><span className="font-sans text-slate-600 font-bold block">Periods Loaded</span>{allPeriodsData.periodCount} ({allPeriodsData.range ? `${allPeriodsData.range.firstFp}→${allPeriodsData.range.lastFp}` : "—"})</div>
+                  </div>
+                )}
                 {allPeriodsData.periods.length > 0 && (
                   <div className="max-h-56 overflow-y-auto rounded-lg border border-indigo-200 bg-white">
                     <table className="w-full text-[10px]">
