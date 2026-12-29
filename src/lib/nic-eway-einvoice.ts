@@ -227,7 +227,7 @@ export function hasRequiredEwayCreds(
   return Boolean(entity?.eway_username?.trim() && entity?.eway_password_enc);
 }
 
-/** Exact paisa-balanced GST split (`cgst + sgst === totalGst` always — prevents IRP Error 2184/2243). */
+/** Equal half-rate GST split (`cgst === sgst` always — prevents ₹0.01 CGST/SGST skew and IRP mismatch). */
 export function splitGstExact(
   taxableAmount: number,
   gstRatePct: number,
@@ -235,13 +235,12 @@ export function splitGstExact(
 ): { totalGst: number; igst: number; cgst: number; sgst: number } {
   const taxable = round2(taxableAmount);
   const rate = Number.isFinite(gstRatePct) && gstRatePct >= 0 ? gstRatePct : 0;
-  const totalGst = round2((taxable * rate) / 100);
   if (isInterState) {
-    return { totalGst, igst: totalGst, cgst: 0, sgst: 0 };
+    const igst = round2((taxable * rate) / 100);
+    return { totalGst: igst, igst, cgst: 0, sgst: 0 };
   }
-  const cgst = round2(totalGst / 2);
-  const sgst = round2(totalGst - cgst);
-  return { totalGst, igst: 0, cgst, sgst };
+  const half = round2((taxable * (rate / 2)) / 100);
+  return { totalGst: round2(half * 2), igst: 0, cgst: half, sgst: half };
 }
 
 /** Resolves 2-digit GST state code (01–38 or 96/99) from explicit code, GSTIN, or 6-digit PIN. */
@@ -636,6 +635,23 @@ export interface NicEinvoiceBuildInput {
   otherCharges?: number;
   roundOff?: number;
   totInvValueOverride?: number;
+  totInvValFc?: number;
+  expDtls?: {
+    shipBNo?: string;
+    shipBDt?: string;
+    port?: string;
+    refClm?: "Y" | "N";
+    forCur?: string;
+    cntCode?: string;
+    expDuty?: number;
+  };
+  refDtls?: {
+    invRm?: string;
+    precDocInvNo?: string;
+    precDocInvDt?: string;
+    poRefNo?: string;
+    poRefDt?: string;
+  };
   ewbDetails?: {
     transId?: string;
     transName?: string;
@@ -789,8 +805,56 @@ export function buildNicEinvoiceV11Payload(input: NicEinvoiceBuildInput) {
       OthChrg: othChrg,
       RndOffAmt: rndOffAmt,
       TotInvVal: totInvVal,
+      ...(input.totInvValFc && input.totInvValFc > 0 ? { TotInvValFc: round2(input.totInvValFc) } : {}),
     },
   };
+
+  if (
+    isExport &&
+    input.expDtls &&
+    (input.expDtls.shipBNo || input.expDtls.port || input.expDtls.forCur || input.expDtls.cntCode)
+  ) {
+    payload.ExpDtls = {
+      ...(input.expDtls.shipBNo ? { ShipBNo: sanitizeNicText(input.expDtls.shipBNo, 20) } : {}),
+      ...(input.expDtls.shipBDt ? { ShipBDt: toDmyDateIst(input.expDtls.shipBDt) } : {}),
+      ...(input.expDtls.port ? { Port: sanitizeNicText(input.expDtls.port, 10).toUpperCase() } : {}),
+      RefClm: input.expDtls.refClm || (supTyp === "EXPWP" ? "Y" : "N"),
+      ...(input.expDtls.forCur ? { ForCur: sanitizeNicText(input.expDtls.forCur, 3).toUpperCase() } : {}),
+      ...(input.expDtls.cntCode ? { CntCode: sanitizeNicText(input.expDtls.cntCode, 2).toUpperCase() } : {}),
+      ...(input.expDtls.expDuty && input.expDtls.expDuty > 0 ? { ExpDuty: round2(input.expDtls.expDuty) } : {}),
+    };
+  }
+
+  if (
+    input.refDtls &&
+    (input.refDtls.invRm || input.refDtls.precDocInvNo || input.refDtls.poRefNo)
+  ) {
+    const cleanPrecNo = input.refDtls.precDocInvNo ? sanitizeNicDocNo(input.refDtls.precDocInvNo) : "";
+    const cleanPoNo = input.refDtls.poRefNo ? sanitizeNicText(input.refDtls.poRefNo, 20) : "";
+    payload.RefDtls = {
+      ...(input.refDtls.invRm ? { InvRm: sanitizeNicText(input.refDtls.invRm, 100) } : {}),
+      ...(cleanPrecNo
+        ? {
+            PrecDocDtls: [
+              {
+                InvNo: cleanPrecNo,
+                InvDt: toDmyDateIst(input.refDtls.precDocInvDt || input.docDate),
+              },
+            ],
+          }
+        : {}),
+      ...(cleanPoNo
+        ? {
+            ContrDtls: [
+              {
+                PORefr: cleanPoNo,
+                ...(input.refDtls.poRefDt ? { PORefDt: toDmyDateIst(input.refDtls.poRefDt) } : {}),
+              },
+            ],
+          }
+        : {}),
+    };
+  }
 
   if (input.dispatchFrom && sanitizeNicText(input.dispatchFrom.addr1, 100).length >= 3) {
     const dPin = normalizePincode(input.dispatchFrom.pincode);

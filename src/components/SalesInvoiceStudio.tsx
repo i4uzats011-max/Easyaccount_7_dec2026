@@ -9335,19 +9335,23 @@ export function SalesInvoiceStudio({
           toPincode: isValidIndianPincode(cleanToPin) ? Number(cleanToPin) : undefined,
           toStateCode: isSales ? billToState : entityStateCode,
           actToStateCode: isSales ? shipToState : shipToState || entityStateCode,
-          totalValue: isImpBoe ? impTotalValue : Number(((computed.itemsSubtotal + computed.additionalChargesNet) * computed.fxRate).toFixed(2)),
+          totalValue: isImpBoe
+            ? impTotalValue
+            : Number((computed.itemsSubtotal * computed.fxRate).toFixed(2)),
           cgstValue: isImpBoe ? 0 : Number((computed.cgstTotal * computed.fxRate).toFixed(2)),
           sgstValue: isImpBoe ? 0 : Number((computed.sgstTotal * computed.fxRate).toFixed(2)),
           igstValue: isImpBoe ? impIgstValue : Number((computed.igstTotal * computed.fxRate).toFixed(2)),
           cessValue: isImpBoe ? 0 : Number((computed.cessTotal * computed.fxRate).toFixed(2)),
-          otherValue: isImpBoe ? impOtherValue : Number((computed.roundVal * computed.fxRate).toFixed(2)),
+          otherValue: isImpBoe
+            ? impOtherValue
+            : Number(((computed.additionalChargesNet + computed.roundVal) * computed.fxRate).toFixed(2)),
           totInvValue: isImpBoe ? impTotInvValue : Number((computed.grandTotal * computed.fxRate).toFixed(2)),
           transMode: isPartAOnlySubmit ? "" : ewbTransMode,
           transDistance: effectiveDist,
           transporterId: cleanTransIdSubmit,
           transporterName: ewbTransporterName.trim(),
           transDocNo: isPartAOnlySubmit ? "" : lrNo.trim(),
-          ...(!isPartAOnlySubmit && lrNo.trim() ? { transDocDate: docDate } : {}),
+          ...(!isPartAOnlySubmit && lrNo.trim() ? { transDocDate: toDmyDateIst(lrDate || docDate) } : {}),
           vehicleNo: cleanVehSubmit,
           ...(cleanVehSubmit ? { vehicleType: ewbVehicleType } : {}),
           salesHeadName,
@@ -9541,6 +9545,19 @@ export function SalesInvoiceStudio({
             : "EXPWOP"
           : "B2B";
 
+      const isRcmInvoice = computed.rowDetails.some((r) => r.isRcm);
+      const effEinvDocDate = toDmyDateIst(
+        !isSales && (supplierInvoiceDate || boeDate) ? supplierInvoiceDate || boeDate : postingDate || todayDmyIst()
+      );
+      const einvBuyerPos = isExport
+        ? 96
+        : Number(
+            (placeOfSupplyLabel || "").match(/^(\d{2})/)?.[1] ||
+              partyGstin.slice(0, 2) ||
+              indianPincodeToState(cleanToPin)?.stateCode ||
+              0
+          );
+      const cntCode2 = ((destinationCountry || buyerCountry || "").trim().slice(0, 2) || "").toUpperCase();
       const res = await fetch("/api/gst/gsp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -9549,9 +9566,10 @@ export function SalesInvoiceStudio({
           entityId: currentEntity.id,
           testMode: isTest,
           supTyp,
+          isRcm: isRcmInvoice,
           docType,
           docNo: invNo,
-          docDate,
+          docDate: effEinvDocDate,
           fromTrdName: currentEntity.name,
           fromAddr1: dispatchFromAddress || currentEntity.address || currentEntity.branch_name || "",
           fromPlace: pinDistanceMeta?.fromPlace || dispatchFromState || currentEntity.branch_name || "",
@@ -9563,9 +9581,57 @@ export function SalesInvoiceStudio({
           toPlace: pinDistanceMeta?.toPlace || buyerState || placeOfSupplyLabel || "",
           toPincode: isExport ? 999999 : isValidIndianPincode(cleanToPin) ? Number(cleanToPin) : undefined,
           toStateCode: isExport ? 96 : Number(partyGstin.slice(0, 2)) || indianPincodeToState(cleanToPin)?.stateCode || 0,
-          otherCharges: computed.additionalChargesNet,
-          roundOff: computed.roundVal,
-          totInvValue: computed.grandTotal,
+          buyerPos: einvBuyerPos || undefined,
+          ...(dispatchFromAddress.trim().length >= 3 && isValidIndianPincode(normalizePincode(dispatchFromPincode))
+            ? {
+                dispatchFrom: {
+                  name: dispatchFromName || currentEntity.name,
+                  addr1: dispatchFromAddress,
+                  place: pinDistanceMeta?.fromPlace || dispatchFromState || currentEntity.branch_name || "",
+                  pincode: normalizePincode(dispatchFromPincode),
+                },
+              }
+            : {}),
+          ...(showShipTo && consigneeAddress.trim().length >= 3
+            ? {
+                shipTo: {
+                  gstin: isExport ? "URP" : consigneeGstin || partyGstin || undefined,
+                  name: consigneeName || partyName || "Consignee",
+                  addr1: consigneeAddress,
+                  place: pinDistanceMeta?.toPlace || consigneeState || placeOfSupplyLabel || "",
+                  pincode: isExport ? "999999" : normalizePincode(consigneePincode || cleanToPin),
+                },
+              }
+            : {}),
+          ...(isExport
+            ? {
+                expDtls: {
+                  shipBNo: shippingBillNo.trim() || undefined,
+                  shipBDt: shippingBillDate.trim() || undefined,
+                  port: exportPortCode.trim().toUpperCase() || undefined,
+                  refClm: supTyp === "EXPWP" ? "Y" : "N",
+                  forCur: activeCurrency.isSecondary ? activeCurrency.code : undefined,
+                  cntCode: /^[A-Z]{2}$/.test(cntCode2) && cntCode2 !== "IN" ? cntCode2 : undefined,
+                },
+                ...(activeCurrency.isSecondary ? { totInvValFc: computed.grandTotal } : {}),
+              }
+            : {}),
+          ...(docType !== "INV" || supplierInvoiceNo.trim() || eoNo.trim() || poDate.trim()
+            ? {
+                refDtls: {
+                  ...(docType !== "INV" && supplierInvoiceNo.trim()
+                    ? {
+                        precDocInvNo: supplierInvoiceNo.trim(),
+                        precDocInvDt: supplierInvoiceDate || effEinvDocDate,
+                      }
+                    : {}),
+                  ...(eoNo.trim() ? { poRefNo: eoNo.trim(), poRefDt: eoDate || poDate || undefined } : {}),
+                },
+              }
+            : {}),
+          otherCharges: Number((computed.additionalChargesNet * computed.fxRate).toFixed(2)),
+          roundOff: Number((computed.roundVal * computed.fxRate).toFixed(2)),
+          totInvValue: Number((computed.grandTotal * computed.fxRate).toFixed(2)),
           partAOnly: Boolean(
             opts?.partAOnly ||
               ewbTransMode === "" ||
@@ -9592,7 +9658,7 @@ export function SalesInvoiceStudio({
               ewbTransMode === "" ||
               (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
             ) && lrNo.trim()
-              ? docDate
+              ? toDmyDateIst(lrDate || effEinvDocDate)
               : undefined,
           vehicleNo:
             opts?.partAOnly ||
@@ -9608,12 +9674,16 @@ export function SalesInvoiceStudio({
               salesHeadName: resolvedMainAccObj?.name || "",
               forGoodsEway: false,
             });
+            const cleanHsn = extractCleanHsCode(picked.hsn);
             return {
               name: r.description || "Supply",
-              hsnCode: extractCleanHsCode(picked.hsn),
+              desc: stripBoeDescPrefix(r.extraDescription) || r.description || "Supply",
+              isService: /^99/.test(cleanHsn),
+              hsnCode: cleanHsn,
               quantity: r.qtyNum || 1,
               unit: normalizeNicUqc(r.unit),
-              taxableAmount: r.taxableValue,
+              unitPrice: Number((r.rateNum * computed.fxRate).toFixed(3)),
+              taxableAmount: Number((r.taxableValueInr || r.taxableValue).toFixed(2)),
               gstRate: r.gstPct,
               cessRate: r.cessPct || 0,
             };

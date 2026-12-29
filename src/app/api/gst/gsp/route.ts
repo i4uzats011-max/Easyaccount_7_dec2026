@@ -1379,6 +1379,52 @@ export async function POST(request: Request) {
         otherCharges: body.otherCharges !== undefined ? Number(body.otherCharges) : undefined,
         roundOff: body.roundOff !== undefined ? Number(body.roundOff) : undefined,
         totInvValueOverride: body.totInvValue !== undefined ? Number(body.totInvValue) : undefined,
+        totInvValFc: body.totInvValFc !== undefined ? Number(body.totInvValFc) : undefined,
+        dispatchFrom:
+          body.dispatchFrom && typeof body.dispatchFrom === "object"
+            ? (body.dispatchFrom as {
+                name: string;
+                addr1: string;
+                addr2?: string;
+                place: string;
+                pincode: string | number;
+                stateCode?: number | string;
+              })
+            : undefined,
+        shipTo:
+          body.shipTo && typeof body.shipTo === "object"
+            ? (body.shipTo as {
+                gstin?: string;
+                name: string;
+                addr1: string;
+                addr2?: string;
+                place: string;
+                pincode: string | number;
+                stateCode?: number | string;
+              })
+            : undefined,
+        expDtls:
+          body.expDtls && typeof body.expDtls === "object"
+            ? (body.expDtls as {
+                shipBNo?: string;
+                shipBDt?: string;
+                port?: string;
+                refClm?: "Y" | "N";
+                forCur?: string;
+                cntCode?: string;
+                expDuty?: number;
+              })
+            : undefined,
+        refDtls:
+          body.refDtls && typeof body.refDtls === "object"
+            ? (body.refDtls as {
+                invRm?: string;
+                precDocInvNo?: string;
+                precDocInvDt?: string;
+                poRefNo?: string;
+                poRefDt?: string;
+              })
+            : undefined,
         ewbDetails:
           body.vehicleNo || body.transporterId
             ? (() => {
