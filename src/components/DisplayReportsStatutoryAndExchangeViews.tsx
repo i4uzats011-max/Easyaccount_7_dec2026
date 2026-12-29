@@ -59,6 +59,7 @@ export function StatutoryReportsRenderer({
   const [exceptionsOnly, setExceptionsOnly] = useState(false);
   const [arnInput, setArnInput] = useState("");
   const [msmeDraft, setMsmeDraft] = useState<Record<string, { enterpriseType: string; udyamRegNo: string; activityType: string; defaultCreditPeriod: number; maintainBillByBill: boolean }>>({});
+  const [msmeFilter, setMsmeFilter] = useState<"ALL" | "DISALLOWED_43BH" | "MICRO_SMALL" | "EXEMPT_TRADER" | "NEEDS_UDYAM_CHECK">("ALL");
   const [challanDraft, setChallanDraft] = useState<Record<string, { cpin: string; cin: string; brnUtr: string; bankersDate: string }>>({});
 
   async function saveMsmeRow(row: Record<string, unknown>) {
@@ -187,18 +188,145 @@ export function StatutoryReportsRenderer({
   if (subReport === "msme_annexure" || subReport === "msme_update") {
     const annRows = (data.annexureRows as Array<Record<string, unknown>>) ?? [];
     const parties = (data.partyMsmeDetails as Array<Record<string, unknown>>) ?? [];
+    const summary = (data.summary as Record<string, number> | undefined) ?? {
+      totalVendors: annRows.length,
+      microSmallCount: annRows.filter((r) => ["Micro", "Small"].includes(String(r.enterpriseType))).length,
+      mediumCount: annRows.filter((r) => String(r.enterpriseType) === "Medium").length,
+      nonMsmeCount: annRows.filter((r) => String(r.enterpriseType) === "Non-MSME").length,
+      tradersExemptCount: annRows.filter((r) => String(r.complianceStatus) === "EXEMPT_TRADER").length,
+      unverifiedUnknownCount: annRows.filter((r) => String(r.complianceStatus) === "NEEDS_UDYAM_CHECK").length,
+      totalOutstandingOver45Amt: annRows.reduce((s, r) => s + Number(r.outAfterAmt || 0), 0),
+      sec43bhDisallowedAmt: annRows.reduce((s, r) => s + Number(r.sec43bhDisallowedAmt || 0), 0),
+      paidAfter45Amt: annRows.reduce((s, r) => s + Number(r.paidAfterAmt || 0), 0),
+    };
     if (subReport === "msme_annexure") {
+      const visibleRows = annRows.filter((r) => {
+        if (msmeFilter === "ALL") return true;
+        if (msmeFilter === "MICRO_SMALL") return ["Micro", "Small"].includes(String(r.enterpriseType));
+        return String(r.complianceStatus || "") === msmeFilter;
+      });
+      const exportMsmeCsv = () => {
+        const hdr = ["Party Name", "PAN", "Udyam No", "Enterprise Type", "Activity", "43B(h) Status", "Paid <=45d", "Paid >45d", "Outst <=45d", "Outst >45d", "Sec 43B(h) Disallowed"];
+        const lines = [hdr.join(",")];
+        for (const r of visibleRows) {
+          lines.push(
+            [
+              `"${String(r.partyName || "").replace(/"/g, '""')}"`,
+              String(r.pan || ""),
+              String(r.udyamRegNo || ""),
+              String(r.enterpriseType || ""),
+              String(r.activityType || ""),
+              String(r.complianceStatus || ""),
+              Number(r.paidWithinAmt || 0).toFixed(2),
+              Number(r.paidAfterAmt || 0).toFixed(2),
+              Number(r.outWithinAmt || 0).toFixed(2),
+              Number(r.outAfterAmt || 0).toFixed(2),
+              Number(r.sec43bhDisallowedAmt || 0).toFixed(2),
+            ].join(",")
+          );
+        }
+        const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `MSME_Compliance_Sec43Bh_${new Date().toISOString().slice(0, 10)}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      };
       return (
         <div className="space-y-3 text-xs">
-          <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 px-3 py-2 font-semibold text-slate-800">
-            MSME Form 1 Annexure — Section 43B(h) • Allowed Credit Period: 45 Days (PAN-wise View)
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/50 px-3 py-2">
+            <div>
+              <div className="font-bold text-slate-900">
+                MSME Compliance Report — Section 43B(h) &amp; Form MSME-1 (45-Day Limit)
+              </div>
+              <div className="text-[10.5px] text-slate-600">
+                Traders exempt from Sec 43B(h) disallowance; Micro/Small Manufacturing &amp; Services overdue &gt;45 days flagged for IT disallowance &amp; Sec 16 interest risk.
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <a
+                href="https://udyamregistration.gov.in/Udyam_Verify.aspx"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[10.5px] font-bold text-emerald-800 hover:bg-emerald-100"
+              >
+                <ExternalLink className="h-3 w-3" /> Free Udyam Portal
+              </a>
+              <button
+                type="button"
+                onClick={exportMsmeCsv}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[10.5px] font-semibold hover:bg-slate-50"
+              >
+                <Download className="h-3 w-3" /> Export CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadJson(`MSME_Form1_Sec43Bh_${new Date().toISOString().slice(0, 10)}.json`, { summary, rows: visibleRows })}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-2.5 py-1 text-[10.5px] font-semibold text-white hover:opacity-90"
+              >
+                <Download className="h-3 w-3" /> MSME-1 JSON
+              </button>
+            </div>
           </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            <div className="rounded-lg border border-slate-200 bg-white p-2.5">
+              <div className="text-[10px] font-bold uppercase text-slate-500">Total Vendors</div>
+              <div className="font-mono text-base font-extrabold text-slate-900">{summary.totalVendors}</div>
+            </div>
+            <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-2.5">
+              <div className="text-[10px] font-bold uppercase text-[#4c3cce]">Micro / Small</div>
+              <div className="font-mono text-base font-extrabold text-indigo-950">{summary.microSmallCount}</div>
+            </div>
+            <div className="rounded-lg border border-rose-200 bg-rose-50/50 p-2.5">
+              <div className="text-[10px] font-bold uppercase text-rose-700">43B(h) Disallowed</div>
+              <div className="font-mono text-base font-extrabold text-rose-900">₹{fmtInr(summary.sec43bhDisallowedAmt)}</div>
+            </div>
+            <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-2.5">
+              <div className="text-[10px] font-bold uppercase text-amber-800">Paid &gt;45d (Interest)</div>
+              <div className="font-mono text-base font-extrabold text-amber-900">₹{fmtInr(summary.paidAfter45Amt)}</div>
+            </div>
+            <div className="rounded-lg border border-slate-300 bg-slate-50 p-2.5">
+              <div className="text-[10px] font-bold uppercase text-slate-600">Needs Udyam Check</div>
+              <div className="font-mono text-base font-extrabold text-slate-800">{summary.unverifiedUnknownCount}</div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                ["ALL", `All (${annRows.length})`],
+                ["DISALLOWED_43BH", `43B(h) Disallowed (${annRows.filter((r) => r.complianceStatus === "DISALLOWED_43BH").length})`],
+                ["MICRO_SMALL", `Micro/Small (${summary.microSmallCount})`],
+                ["EXEMPT_TRADER", `Traders Exempt (${summary.tradersExemptCount})`],
+                ["NEEDS_UDYAM_CHECK", `Needs Udyam Check (${summary.unverifiedUnknownCount})`],
+              ] as const
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setMsmeFilter(k)}
+                className={`rounded-full border px-2.5 py-1 text-[10.5px] font-bold transition ${
+                  msmeFilter === k
+                    ? "border-[#4c3cce] bg-[#4c3cce] text-white"
+                    : "border-slate-300 bg-white text-slate-700 hover:border-[#4c3cce]"
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+
           <div className="overflow-x-auto rounded-xl border border-slate-200">
             <table className="w-full text-[11px] font-mono">
               <thead className="bg-slate-100 border-b text-slate-700">
                 <tr>
                   <th className="py-2 px-3 text-left font-sans">Particulars</th>
-                  <th className="py-2 px-2 text-left">PAN/IT No.</th>
+                  <th className="py-2 px-2 text-left">PAN / Udyam</th>
+                  <th className="py-2 px-2 text-left font-sans">Status</th>
                   <th className="py-2 px-2 text-right">Paid ≤45d</th>
                   <th className="py-2 px-2 text-right">Paid &gt;45d</th>
                   <th className="py-2 px-2 text-right">Outst. ≤45d</th>
@@ -206,26 +334,64 @@ export function StatutoryReportsRenderer({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {annRows.map((r, i) => (
-                  <tr
-                    key={i}
-                    onClick={() =>
-                      onDrillDown?.({
-                        title: `MSME Supplier: ${String(r.partyName)}`,
-                        mode: "ACCOUNT",
-                        accountName: String(r.partyName),
-                      })
-                    }
-                    className="hover:bg-indigo-50/70 cursor-pointer"
-                  >
-                    <td className="py-1.5 px-3 font-sans font-semibold underline decoration-indigo-300 underline-offset-2">{String(r.partyName)} <span className="text-[10px] text-slate-500">({String(r.enterpriseType)})</span></td>
-                    <td className="py-1.5 px-2 text-[#4c3cce]">{String(r.pan || "—")}</td>
-                    <td className="py-1.5 px-2 text-right">{String(r.paidWithinCount)} / ₹{fmtInr(Number(r.paidWithinAmt))}</td>
-                    <td className="py-1.5 px-2 text-right text-amber-700">{String(r.paidAfterCount)} / ₹{fmtInr(Number(r.paidAfterAmt))}</td>
-                    <td className="py-1.5 px-2 text-right">{String(r.outWithinCount)} / ₹{fmtInr(Number(r.outWithinAmt))}</td>
-                    <td className="py-1.5 px-3 text-right font-bold text-rose-700">{String(r.outAfterCount)} / ₹{fmtInr(Number(r.outAfterAmt))}</td>
-                  </tr>
-                ))}
+                {visibleRows.map((r, i) => {
+                  const st = String(r.complianceStatus || "NEEDS_UDYAM_CHECK");
+                  const badgeCls =
+                    st === "DISALLOWED_43BH"
+                      ? "bg-rose-100 text-rose-800 border-rose-300"
+                      : st === "AT_RISK"
+                        ? "bg-amber-100 text-amber-900 border-amber-300"
+                        : st === "EXEMPT_TRADER" || st === "EXEMPT_MEDIUM_NON_MSME"
+                          ? "bg-sky-50 text-sky-800 border-sky-200"
+                          : st === "COMPLIANT"
+                            ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                            : "bg-slate-100 text-slate-700 border-slate-300";
+                  const badgeLbl =
+                    st === "DISALLOWED_43BH"
+                      ? "43B(h) Disallowed"
+                      : st === "AT_RISK"
+                        ? "At Risk"
+                        : st === "EXEMPT_TRADER"
+                          ? "Exempt (Trader)"
+                          : st === "EXEMPT_MEDIUM_NON_MSME"
+                            ? "Exempt"
+                            : st === "COMPLIANT"
+                              ? "Compliant"
+                              : "Verify Udyam";
+                  return (
+                    <tr
+                      key={i}
+                      onClick={() =>
+                        onDrillDown?.({
+                          title: `MSME Supplier: ${String(r.partyName)}`,
+                          mode: "ACCOUNT",
+                          accountName: String(r.partyName),
+                        })
+                      }
+                      className="hover:bg-indigo-50/70 cursor-pointer"
+                    >
+                      <td className="py-1.5 px-3 font-sans font-semibold underline decoration-indigo-300 underline-offset-2">
+                        {String(r.partyName)}{" "}
+                        <span className="text-[10px] font-normal text-slate-500">
+                          ({String(r.enterpriseType)}{r.activityType ? ` · ${String(r.activityType)}` : ""})
+                        </span>
+                      </td>
+                      <td className="py-1.5 px-2 text-[#4c3cce]">
+                        <div>{String(r.pan || "—")}</div>
+                        {Boolean(r.udyamRegNo) && <div className="text-[9.5px] text-slate-500">{String(r.udyamRegNo)}</div>}
+                      </td>
+                      <td className="py-1.5 px-2 font-sans">
+                        <span className={`inline-block rounded-full border px-2 py-0.5 text-[9.5px] font-bold whitespace-nowrap ${badgeCls}`}>
+                          {badgeLbl}
+                        </span>
+                      </td>
+                      <td className="py-1.5 px-2 text-right">{String(r.paidWithinCount)} / ₹{fmtInr(Number(r.paidWithinAmt))}</td>
+                      <td className="py-1.5 px-2 text-right text-amber-700">{String(r.paidAfterCount)} / ₹{fmtInr(Number(r.paidAfterAmt))}</td>
+                      <td className="py-1.5 px-2 text-right">{String(r.outWithinCount)} / ₹{fmtInr(Number(r.outWithinAmt))}</td>
+                      <td className="py-1.5 px-3 text-right font-bold text-rose-700">{String(r.outAfterCount)} / ₹{fmtInr(Number(r.outAfterAmt))}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

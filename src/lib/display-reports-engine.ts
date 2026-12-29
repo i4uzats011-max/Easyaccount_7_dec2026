@@ -2622,6 +2622,16 @@ interface TrialBalanceTreeNode {
       partyName: string;
       udyamRegNo: string;
       enterpriseType: string;
+      activityType: string;
+      sec43bhApplicable: boolean;
+      sec43bhDisallowedAmt: number;
+      complianceStatus:
+        | "DISALLOWED_43BH"
+        | "AT_RISK"
+        | "EXEMPT_TRADER"
+        | "EXEMPT_MEDIUM_NON_MSME"
+        | "COMPLIANT"
+        | "NEEDS_UDYAM_CHECK";
       paidWithinCount: number; paidWithinAmt: number;
       paidAfterCount: number; paidAfterAmt: number;
       outWithinCount: number; outWithinAmt: number;
@@ -2640,6 +2650,10 @@ interface TrialBalanceTreeNode {
         partyName: pty?.name || v.party_name || "Vendor",
         udyamRegNo: pty?.udyam_reg_no || "",
         enterpriseType: pty?.msme_enterprise_type || "Unknown",
+        activityType: pty?.msme_activity_type || "",
+        sec43bhApplicable: false,
+        sec43bhDisallowedAmt: 0,
+        complianceStatus: "NEEDS_UDYAM_CHECK" as const,
         paidWithinCount: 0, paidWithinAmt: 0,
         paidAfterCount: 0, paidAfterAmt: 0,
         outWithinCount: 0, outWithinAmt: 0,
@@ -2659,13 +2673,59 @@ interface TrialBalanceTreeNode {
       panMap.set(key, row);
     }
 
+    const annexureRows = Array.from(panMap.values())
+      .map((r) => {
+        const isMicroSmall = r.enterpriseType === "Micro" || r.enterpriseType === "Small";
+        const isTrader = /^trad/i.test(r.activityType.trim());
+        const sec43bhApplicable = isMicroSmall && !isTrader;
+        const sec43bhDisallowedAmt = sec43bhApplicable ? r.outAfterAmt : 0;
+        let complianceStatus: typeof r.complianceStatus = "COMPLIANT";
+        if (r.enterpriseType === "Unknown" || (!r.udyamRegNo.trim() && r.enterpriseType !== "Non-MSME")) {
+          complianceStatus = "NEEDS_UDYAM_CHECK";
+        } else if (isMicroSmall && isTrader) {
+          complianceStatus = "EXEMPT_TRADER";
+        } else if (r.enterpriseType === "Medium" || r.enterpriseType === "Non-MSME") {
+          complianceStatus = "EXEMPT_MEDIUM_NON_MSME";
+        } else if (sec43bhApplicable && r.outAfterAmt > 0.01) {
+          complianceStatus = "DISALLOWED_43BH";
+        } else if (sec43bhApplicable && (r.paidAfterAmt > 0.01 || r.outWithinAmt > 0.01)) {
+          complianceStatus = "AT_RISK";
+        }
+        return {
+          ...r,
+          sec43bhApplicable,
+          sec43bhDisallowedAmt,
+          complianceStatus,
+        };
+      })
+      .sort(
+        (a, b) =>
+          b.sec43bhDisallowedAmt - a.sec43bhDisallowedAmt ||
+          b.outAfterAmt - a.outAfterAmt ||
+          a.partyName.localeCompare(b.partyName)
+      );
+
+    const summary = {
+      totalVendors: annexureRows.length,
+      microSmallCount: annexureRows.filter((r) => r.enterpriseType === "Micro" || r.enterpriseType === "Small").length,
+      mediumCount: annexureRows.filter((r) => r.enterpriseType === "Medium").length,
+      nonMsmeCount: annexureRows.filter((r) => r.enterpriseType === "Non-MSME").length,
+      tradersExemptCount: annexureRows.filter((r) => r.complianceStatus === "EXEMPT_TRADER").length,
+      unverifiedUnknownCount: annexureRows.filter((r) => r.complianceStatus === "NEEDS_UDYAM_CHECK").length,
+      totalOutstandingOver45Amt: round2(annexureRows.reduce((s, r) => s + r.outAfterAmt, 0)),
+      sec43bhDisallowedAmt: round2(annexureRows.reduce((s, r) => s + r.sec43bhDisallowedAmt, 0)),
+      paidAfter45Amt: round2(annexureRows.reduce((s, r) => s + r.paidAfterAmt, 0)),
+    };
+
     return {
       meta,
       allowedCreditDays: 45,
-      annexureRows: Array.from(panMap.values()).sort((a, b) => a.partyName.localeCompare(b.partyName)),
+      summary,
+      annexureRows,
       partyMsmeDetails: ds.parties.map((p, idx) => ({
         slNo: idx + 1,
         partyId: p.id,
+        entityId: p.entity_id || "",
         name: p.name,
         maintainBillByBill: Boolean(p.maintain_bill_by_bill ?? true),
         defaultCreditPeriod: Number(p.payment_terms_days || 30),

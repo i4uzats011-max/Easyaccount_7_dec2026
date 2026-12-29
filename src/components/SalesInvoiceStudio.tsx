@@ -19316,6 +19316,40 @@ export function SalesInvoiceStudio({
                       {msmeVerifyHint.text}
                     </div>
                   )}
+                  <div className="flex items-center justify-between gap-2 pt-0.5 border-t border-indigo-200/70">
+                    <a
+                      href="https://udyamregistration.gov.in/Udyam_Verify.aspx"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[10px] font-bold text-[#4c3cce] hover:underline"
+                    >
+                      Free Govt Verify Portal (CAPTCHA) ↗
+                    </a>
+                    <span className="text-[9.5px] text-slate-500">₹0 cost — paste result below to auto-fill</span>
+                  </div>
+                  <input
+                    placeholder="Optional: Paste copied Udyam verification text here to auto-fill..."
+                    className="w-full rounded border border-dashed border-indigo-300 bg-white px-2 py-1 text-[10px]"
+                    onChange={(e) => {
+                      const txt = e.target.value;
+                      if (txt.length < 12) return;
+                      const um = txt.toUpperCase().match(/UDYAM-[A-Z]{2}-\d{2}-\d{7}/);
+                      if (um) setNewPartyUdyamNo(um[0]);
+                      if (/\bmicro\b/i.test(txt)) setNewPartyMsmeType("Micro");
+                      else if (/\bsmall\b/i.test(txt)) setNewPartyMsmeType("Small");
+                      else if (/\bmedium\b/i.test(txt)) setNewPartyMsmeType("Medium");
+                      if (/manufactur/i.test(txt)) setNewPartyMsmeActivity("Manufacturing");
+                      else if (/\btrad(?:er|ing)\b/i.test(txt)) setNewPartyMsmeActivity("Traders");
+                      else if (/servic/i.test(txt)) setNewPartyMsmeActivity("Services");
+                      if (um || /\b(micro|small|medium)\b/i.test(txt)) {
+                        setMsmeVerifyHint({
+                          ok: true,
+                          text: `Smart-parsed from pasted Udyam portal text${um ? ` (${um[0]})` : ""} — click Save Party to store permanently.`,
+                        });
+                        e.target.value = "";
+                      }
+                    }}
+                  />
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   <div>
