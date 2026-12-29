@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth/server";
+import { isPasscodeGateEnabled, isRequestPasscodeAuthorized } from "@/lib/auth/passcode";
 
 const HTTP_COOKIE_PREFIX = "http-neon-auth.";
 const SECURE_COOKIE_PREFIX = "__Secure-neon-auth.";
@@ -67,8 +68,30 @@ function mirrorSetCookiesForPlainHttp(res: Response): Response {
 
 const baseHandler = auth.handler();
 
+function isPasscodeProtectedAuthPath(pathSegments: string[]): boolean {
+  const joined = pathSegments.join("/").toLowerCase();
+  return (
+    joined.startsWith("sign-up") ||
+    joined.startsWith("sign-in/email") ||
+    joined.startsWith("sign-in/social") ||
+    joined.startsWith("callback")
+  );
+}
+
 function wrapMethod(fn: AuthHandlerFn): AuthHandlerFn {
   return async (req: Request, ctx: RouteContext) => {
+    const resolved = await ctx.params;
+    if (isPasscodeGateEnabled() && isPasscodeProtectedAuthPath(resolved.path || [])) {
+      if (!isRequestPasscodeAuthorized(req)) {
+        return new Response(
+          JSON.stringify({
+            error: "Access code required before sign-in or sign-up.",
+            code: "PASSCODE_REQUIRED",
+          }),
+          { status: 403, headers: { "Content-Type": "application/json" } }
+        );
+      }
+    }
     const plainHttp = isPlainHttpNonLocal(req);
     const forwardedReq = plainHttp ? withTranslatedIncomingCookies(req) : req;
     const res = await fn(forwardedReq, ctx);

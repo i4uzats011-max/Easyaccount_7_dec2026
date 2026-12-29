@@ -79,6 +79,13 @@ import { pickBestTaxLedgerId } from "@/lib/tax-ledger-selector";
 import { extractPanFromGstin } from "@/lib/gstin-utils";
 import { fuzzyScoreText } from "@/lib/fuzzy-ledger-search";
 import { formatApiError } from "@/lib/format-error";
+import {
+  COMPLIANCE_SERVICE_CATALOG,
+  DEFAULT_COMPLIANCE_PROFILE,
+  type ComplianceServiceKey,
+  type ComplianceSuiteProfile,
+  type DashboardMode,
+} from "@/lib/compliance-suite";
 import { useAppDispatch } from "@/store";
 import { notifySaveSuccess } from "@/store/erpSlice";
 const TabLoadingCard = () => (
@@ -303,6 +310,49 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [displayReportId, setDisplayReportId] = useState<string>("reports_home");
   const [reportFromDate, setReportFromDate] = useState<string>("2026-04-01");
   const [reportToDate, setReportToDate] = useState<string>("2027-03-31");
+  const [complianceProfile, setComplianceProfile] = useState<ComplianceSuiteProfile>(DEFAULT_COMPLIANCE_PROFILE);
+  const [openTasksCount, setOpenTasksCount] = useState(0);
+  const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [showDashAnalytics, setShowDashAnalytics] = useState(false);
+  const [showDashAnomaly, setShowDashAnomaly] = useState(false);
+  const [showDashAcademy, setShowDashAcademy] = useState(false);
+  useEffect(() => {
+    const tid = data.activeTenant?.id;
+    if (!tid) return;
+    let alive = true;
+    fetch(`/api/compliance/suite?tenantId=${encodeURIComponent(tid)}&profileOnly=1`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (!alive || !j?.ok) return;
+        if (j.profile?.mode) setComplianceProfile(j.profile);
+        setOpenTasksCount(Number(j.openTasksCount || 0));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [data.activeTenant?.id]);
+  async function updateDashboardProfile(nextMode: DashboardMode, nextServices: ComplianceServiceKey[]) {
+    const tid = data.activeTenant?.id;
+    if (!tid || nextServices.length === 0) return;
+    setProfileBusy(true);
+    try {
+      const res = await fetch("/api/compliance/suite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "save_profile", tenantId: tid, mode: nextMode, services: nextServices }),
+      });
+      const json = await res.json();
+      if (res.ok && json?.store?.profile) {
+        setComplianceProfile(json.store.profile);
+      }
+    } catch {
+      // ignore transient error
+    } finally {
+      setProfileBusy(false);
+    }
+  }
   useEffect(() => {
     if (typeof window === "undefined") return;
     const sp = new URLSearchParams(window.location.search);
@@ -312,7 +362,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     const itT = sp.get("itTab") as ItTab | null;
     const prT = sp.get("payrollTab") as PayrollTab | null;
     const eid = sp.get("entityId");
-    const allowed: TabId[] = ["dashboard", "vouchers", "sales_list", "purchases_list", "parties", "inventory", "bank", "financials", "registers", "stock_costing", "accounting", "master_ledger", "invoice_design", "entities", "manufacturing", "gst", "statutory", "payroll", "resources", "news"];
+    const allowed: TabId[] = ["dashboard", "vouchers", "sales_list", "purchases_list", "parties", "inventory", "bank", "financials", "registers", "stock_costing", "accounting", "master_ledger", "invoice_design", "entities", "manufacturing", "gst", "statutory", "payroll", "resources", "news", "compliance_suite"];
     const allowedGst: GstSection[] = ["returns", "reconciliation", "portal_hub", "ledgers", "computation", "eway", "einvoice", "verify_rules"];
     const allowedIt: ItTab[] = ["it_computation", "balance_sheet", "form_3cd", "tds", "tcs", "portal_hub", "other_statutory"];
     const allowedPayroll: PayrollTab[] = ["employees", "attendance", "payroll", "filing", "rules"];
@@ -2989,96 +3039,125 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         <main className="flex-1 p-4 lg:p-6 pb-28 space-y-6">
           {/* ===================== 1. DASHBOARD ===================== */}
           {activeTab === "dashboard" && (
-            <div className="space-y-5">
-              {/* User Panel — Creator PDF ↔ Entry Anomaly Queue & Dr/Cr Guard */}
-              {data.activeTenant && (
-                <DualAnomalyMonitorPanel
-                  tenantId={data.activeTenant.id}
-                  role="USER"
-                  compact={true}
-                  onOpenVoucher={(voucherId) => {
-                    const match = data.workspace?.vouchers.find((v) => v.id === voucherId);
-                    if (match) void openVoucherInStudio(match);
-                  }}
-                />
-              )}
-
-              {/* Dashboard Business Statistics & Live Transaction Analytics (News moved to dedicated News tab) */}
-              <DashboardBusinessStats
-                vouchers={data.workspace?.vouchers ?? []}
-                parties={data.workspace?.partyProfiles ?? []}
-                totalVouchersCount={data.workspace?.totalVouchersCount}
-                totalPartiesCount={data.workspace?.totalPartiesCount}
-                totalJournalsCount={data.workspace?.totalJournalsCount}
-                totalBankTurnover={data.workspace?.totalBankTurnover}
-                itemCount={data.workspace?.totalItemsCount ?? (data.workspace?.inventoryItems?.length ?? 0)}
-                ledgerCount={data.financials?.trialBalance?.length ?? 0}
-                netProfit={data.financials?.pnl.netProfit ?? 0}
-                fyRevenue={data.financials?.pnl.revenue ?? 0}
-                onOpenPartyLedger={(partyName) => setLedgerViewer({ kind: "PARTY", name: partyName })}
-                onNavigateTab={(t) => setActiveTab(t)}
-              />
-
-              {/* Hosted Video-Style Module-Wise Academy (10 Modules • 41 Timestamped Topics • Sample Data) */}
-              <div className="rounded-xl bg-gradient-to-r from-[#1c1f2e] via-indigo-950 to-[#4c3cce] text-white p-4 shadow-sm space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-1 min-w-0">
-                    <div className="text-xs font-bold flex flex-wrap items-center gap-2">
-                      <span className="rounded-full bg-emerald-400/20 border border-emerald-300/40 px-2 py-0.5 text-[10px] font-mono text-emerald-200">
-                        VIDEO PPT ACADEMY • 10 MODULES • 41 TOPICS
-                      </span>
-                      <span>End-to-End Working, Reporting &amp; Filing Tutorials (Sample Data)</span>
+            <div className="space-y-4">
+              {/* Compact, Non-Bulky Service-Profile & Mode Bar (System-Wise Loading) */}
+              <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 shadow-sm space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 text-[11px] font-bold text-[#4c3cce]">
+                      <Layers className="h-3 w-3" />
+                      {complianceProfile.mode === "COMPLIANCE_SUITE" ? "Compliance Suite Mode" : "Full ERP Mode"}
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      {complianceProfile.services.length}/{COMPLIANCE_SERVICE_CATALOG.length} active
+                      {openTasksCount > 0 ? ` • ${openTasksCount} open tasks` : ""}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setProfileDrawerOpen((v) => !v)}
+                      className="rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
+                    >
+                      {profileDrawerOpen ? "Hide Modules ▴" : "Select Modules ▾"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("compliance_suite")}
+                      className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-2.5 py-1 text-[11px] font-bold text-white"
+                    >
+                      CA Suite →
+                    </button>
+                  </div>
+                </div>
+                {profileDrawerOpen && (
+                  <div className="pt-2 border-t border-slate-100 space-y-2">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <button
+                        type="button"
+                        disabled={profileBusy}
+                        onClick={() => void updateDashboardProfile("FULL_ERP", complianceProfile.services)}
+                        className={`rounded-md px-2.5 py-1 font-bold border ${
+                          complianceProfile.mode === "FULL_ERP" ? "bg-[#4c3cce] text-white border-[#4c3cce]" : "bg-white text-slate-600 border-slate-200"
+                        }`}
+                      >
+                        Full ERP
+                      </button>
+                      <button
+                        type="button"
+                        disabled={profileBusy}
+                        onClick={() => void updateDashboardProfile("COMPLIANCE_SUITE", complianceProfile.services)}
+                        className={`rounded-md px-2.5 py-1 font-bold border ${
+                          complianceProfile.mode === "COMPLIANCE_SUITE" ? "bg-[#4c3cce] text-white border-[#4c3cce]" : "bg-white text-slate-600 border-slate-200"
+                        }`}
+                      >
+                        Compliance Suite Only
+                      </button>
+                      <span className="text-[10px] text-slate-400 ml-1">Choose only what you need — keeps dashboard fast &amp; light.</span>
                     </div>
-                    <p className="text-[11px] text-indigo-100/90">
-                      Topic-Wise Timestamped Video Player • Speed &amp; Voice Narration • Sample Data Demos Only • Click any module to jump straight to its timestamp:
-                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {COMPLIANCE_SERVICE_CATALOG.map((svc) => {
+                        const on = complianceProfile.services.includes(svc.key);
+                        return (
+                          <button
+                            key={svc.key}
+                            type="button"
+                            disabled={profileBusy}
+                            onClick={() => {
+                              const next = on
+                                ? complianceProfile.services.filter((k) => k !== svc.key)
+                                : [...complianceProfile.services, svc.key];
+                              if (next.length === 0) return;
+                              void updateDashboardProfile(complianceProfile.mode, next);
+                            }}
+                            title={svc.description}
+                            className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                              on ? "border-indigo-300 bg-indigo-50 text-[#4c3cce]" : "border-slate-200 bg-slate-50 text-slate-400 line-through"
+                            }`}
+                          >
+                            {svc.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <a
-                      href="/guide"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-3 py-2 text-xs font-extrabold"
-                    >
-                      Play Video Academy ↗
-                    </a>
-                    <a
-                      href={`/finalization?tenantId=${encodeURIComponent(data.activeTenant?.id || "")}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white px-3 py-2 text-xs font-bold"
-                    >
-                      BS Finalization Studio ↗
-                    </a>
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 text-[11px]">
-                  {[
-                    ["overview", "1. Overview & Rules", "00:00"],
-                    ["masters", "2. Companies & Masters", "01:16"],
-                    ["vouchers", "3. Vouchers & AI Import", "02:36"],
-                    ["reports", "4. Core Reports & Drill", "04:22"],
-                    ["inventory", "5. Inventory & Matrix", "05:38"],
-                    ["finalization", "6. BS Finalization", "06:52"],
-                    ["gst", "7. GST (70 Live APIs)", "08:12"],
-                    ["incometax_tds", "8. IT, 3CD & TDS", "09:34"],
-                    ["epfo_esic_mca", "9. EPFO, ESIC & MCA", "10:50"],
-                    ["recon_ai", "10. Recon, AI & News", "12:06"],
-                  ].map(([id, label, ts]) => (
-                    <a
-                      key={id}
-                      href={`/guide?module=${encodeURIComponent(id)}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="rounded-lg border border-white/15 bg-white/10 hover:bg-white/20 px-2.5 py-1.5 font-semibold text-white truncate flex items-center justify-between gap-1"
-                    >
-                      <span className="truncate">{label}</span>
-                      <span className="font-mono text-[9px] text-emerald-300 shrink-0">{ts} ↗</span>
-                    </a>
-                  ))}
-                </div>
+                )}
               </div>
 
+              {complianceProfile.mode === "COMPLIANCE_SUITE" ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {COMPLIANCE_SERVICE_CATALOG.filter((s) => complianceProfile.services.includes(s.key)).map((svc) => (
+                    <button
+                      key={svc.key}
+                      type="button"
+                      onClick={() => {
+                        if (svc.key === "erp") setActiveTab("vouchers");
+                        else if (svc.key === "gst") setActiveTab("gst");
+                        else if (svc.key === "itr") {
+                          setItSubSection("it_computation");
+                          setActiveTab("statutory");
+                        } else if (svc.key === "tds") {
+                          setItSubSection("tds");
+                          setActiveTab("statutory");
+                        } else if (svc.key === "audit") {
+                          setItSubSection("balance_sheet");
+                          setActiveTab("statutory");
+                        } else {
+                          setActiveTab("compliance_suite");
+                        }
+                      }}
+                      className="text-left bg-white border border-slate-200 hover:border-[#4c3cce] rounded-xl p-3.5 shadow-sm transition space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-900">{svc.label}</span>
+                        <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[9px] font-bold text-[#4c3cce]">{svc.badge}</span>
+                      </div>
+                      <p className="text-[11px] text-slate-500">{svc.description}</p>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+              <>
               {/* Top 4 Zoho + Tally + GST Pulse KPI Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm min-w-0">
@@ -3352,6 +3431,113 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   </table>
                 </div>
               </div>
+
+              {/* System-Wise On-Demand Panels (Load Only When Opened to Keep Dashboard Fast & Light) */}
+              <div className="bg-white border border-slate-200 rounded-xl p-3 shadow-sm flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[11px] font-semibold text-slate-500">On-Demand Panels (click to load):</span>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowDashAnalytics((v) => !v)}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
+                      showDashAnalytics ? "border-[#4c3cce] bg-indigo-50 text-[#4c3cce]" : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    {showDashAnalytics ? "Hide Analytics ▴" : "Analytics & Charts ▾"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowDashAnomaly((v) => !v)}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
+                      showDashAnomaly ? "border-[#4c3cce] bg-indigo-50 text-[#4c3cce]" : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    {showDashAnomaly ? "Hide Anomaly Monitor ▴" : "Anomaly Monitor ▾"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowDashAcademy((v) => !v)}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
+                      showDashAcademy ? "border-[#4c3cce] bg-indigo-50 text-[#4c3cce]" : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    {showDashAcademy ? "Hide Video Academy ▴" : "Video Academy (10 Modules) ▾"}
+                  </button>
+                </div>
+              </div>
+
+              {showDashAnomaly && data.activeTenant && (
+                <DualAnomalyMonitorPanel
+                  tenantId={data.activeTenant.id}
+                  role="USER"
+                  compact={true}
+                  onOpenVoucher={(voucherId) => {
+                    const match = data.workspace?.vouchers.find((v) => v.id === voucherId);
+                    if (match) void openVoucherInStudio(match);
+                  }}
+                />
+              )}
+
+              {showDashAnalytics && (
+                <DashboardBusinessStats
+                  vouchers={data.workspace?.vouchers ?? []}
+                  parties={data.workspace?.partyProfiles ?? []}
+                  totalVouchersCount={data.workspace?.totalVouchersCount}
+                  totalPartiesCount={data.workspace?.totalPartiesCount}
+                  totalJournalsCount={data.workspace?.totalJournalsCount}
+                  totalBankTurnover={data.workspace?.totalBankTurnover}
+                  itemCount={data.workspace?.totalItemsCount ?? (data.workspace?.inventoryItems?.length ?? 0)}
+                  ledgerCount={data.financials?.trialBalance?.length ?? 0}
+                  netProfit={data.financials?.pnl.netProfit ?? 0}
+                  fyRevenue={data.financials?.pnl.revenue ?? 0}
+                  onOpenPartyLedger={(partyName) => setLedgerViewer({ kind: "PARTY", name: partyName })}
+                  onNavigateTab={(t) => setActiveTab(t)}
+                />
+              )}
+
+              {showDashAcademy && (
+                <div className="rounded-xl bg-gradient-to-r from-[#1c1f2e] via-indigo-950 to-[#4c3cce] text-white p-4 shadow-sm space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-1 min-w-0">
+                      <div className="text-xs font-bold flex flex-wrap items-center gap-2">
+                        <span className="rounded-full bg-emerald-400/20 border border-emerald-300/40 px-2 py-0.5 text-[10px] font-mono text-emerald-200">
+                          VIDEO PPT ACADEMY • 10 MODULES • 41 TOPICS
+                        </span>
+                        <span>End-to-End Working, Reporting &amp; Filing Tutorials (Sample Data)</span>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <a href="/guide" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-3 py-1.5 text-xs font-extrabold">
+                        Play Video Academy ↗
+                      </a>
+                      <a href={`/finalization?tenantId=${encodeURIComponent(data.activeTenant?.id || "")}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white px-3 py-1.5 text-xs font-bold">
+                        BS Finalization Studio ↗
+                      </a>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 text-[11px]">
+                    {[
+                      ["overview", "1. Overview & Rules", "00:00"],
+                      ["masters", "2. Companies & Masters", "01:16"],
+                      ["vouchers", "3. Vouchers & AI Import", "02:36"],
+                      ["reports", "4. Core Reports & Drill", "04:22"],
+                      ["inventory", "5. Inventory & Matrix", "05:38"],
+                      ["finalization", "6. BS Finalization", "06:52"],
+                      ["gst", "7. GST (70 Live APIs)", "08:12"],
+                      ["incometax_tds", "8. IT, 3CD & TDS", "09:34"],
+                      ["epfo_esic_mca", "9. EPFO, ESIC & MCA", "10:50"],
+                      ["recon_ai", "10. Recon, AI & News", "12:06"],
+                    ].map(([id, label, ts]) => (
+                      <a key={id} href={`/guide?module=${encodeURIComponent(id)}`} target="_blank" rel="noreferrer" className="rounded-lg border border-white/15 bg-white/10 hover:bg-white/20 px-2.5 py-1.5 font-semibold text-white truncate flex items-center justify-between gap-1">
+                        <span className="truncate">{label}</span>
+                        <span className="font-mono text-[9px] text-emerald-300 shrink-0">{ts} ↗</span>
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
+              </>
+              )}
             </div>
           )}
 
@@ -5313,6 +5499,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     setActiveTab("statutory");
                   }
                 }}
+                onProfileChange={(p) => setComplianceProfile(p)}
                 onStatus={setStatusBanner}
                 onError={setErrorBanner}
               />

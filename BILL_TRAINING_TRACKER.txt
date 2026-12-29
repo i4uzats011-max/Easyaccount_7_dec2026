@@ -1,7 +1,7 @@
 ====================================================================
 MYACCOUNT ERP — MASTER 8-TASK EXECUTION TRACKER
 (Local Project Tracker — No Client Secrets / No GSTINs / No Bills)
-Updated: 2026-12-29 09:23 IST
+Updated: 2026-12-29 09:33 IST
 ====================================================================
 
 STATUS LEGEND: [DONE] | [DONE-PART] | [IN_PROGRESS] | [TODO]
@@ -99,7 +99,15 @@ TASK 3 — INCOME TAX COMPLIANCES, TDS, 3CB/3CD & ITR FILING
                   (`itd_portal_schemas_jsonb`: 47 ACTIVE + 4 LEGACY, commit 10f4b7f, LIVE :3001).
                   + Dual-mode CA Compliance Suite Hub (Full ERP <-> Compliance Suite Only
                   service profile switcher, SHA-256 Authenticated Inter-Module Transfer API,
-                  ROC/MCA 12 forms, CMA 5-yr MPBF/DSCR projections, SFT 61A scanner, XBRL export).
+                  ROC/MCA 12 forms, CMA 5-yr MPBF/DSCR projections, SFT 61A scanner, XBRL export,
+                  Tasks & FY 2026-27 Statutory Calendar [14 due dates], 6 Client Letter Templates).
+                  + Slim, non-bulky Home Dashboard service-profile bar + progressive on-demand
+                  panels (Analytics / Anomaly Monitor / Video Academy load only when expanded).
+                  + Env-controlled server-side Access Passcode / OTP gate (AUTH_ACCESS_PASSCODE
+                  via HMAC HttpOnly cookie + timingSafeEqual, zero hardcoded secret in Git) on
+                  Sign-Up, Email Sign-In, and Google OAuth.
+                  + CPU-safe Donut & DocVQA extractor worker (scripts/donut_docvqa_extract.py)
+                  with 4-thread cap and 6 GiB MemAvailable safety guard.
                   (Official ITD e-filing utility upload schema check remains manual.)
 
 ====================================================================

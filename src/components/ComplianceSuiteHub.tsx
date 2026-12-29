@@ -5,23 +5,30 @@ import {
   ArrowLeftRight,
   Building2,
   Calculator,
+  CalendarCheck2,
   CheckCircle2,
+  Copy,
   Download,
   FileCode2,
   FileWarning,
   Landmark,
   Layers,
+  Mail,
+  Plus,
   RefreshCw,
   ShieldCheck,
   Trash2,
 } from "lucide-react";
 import type { Entity, Voucher } from "@/db/schema";
 import {
+  CLIENT_LETTER_TEMPLATES,
   COMPLIANCE_SERVICE_CATALOG,
   DEFAULT_COMPLIANCE_PROFILE,
   ROC_FORMS_CATALOG,
   buildXbrlTaxonomyPayload,
   computeCmaProjection,
+  renderClientLetter,
+  type ClientTaskRecord,
   type CmaInput,
   type ComplianceServiceKey,
   type ComplianceSuiteProfile,
@@ -31,7 +38,7 @@ import {
   type SftCandidateRow,
 } from "@/lib/compliance-suite";
 
-type SuiteTab = "home" | "roc" | "cma" | "sft" | "xbrl";
+type SuiteTab = "home" | "roc" | "cma" | "sft" | "xbrl" | "tasks" | "letters";
 
 function fmt(n: number) {
   return (Number(n) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -86,9 +93,26 @@ export function ComplianceSuiteHub({
   const [profile, setProfile] = useState<ComplianceSuiteProfile>(DEFAULT_COMPLIANCE_PROFILE);
   const [rocFilings, setRocFilings] = useState<RocFilingRecord[]>([]);
   const [transfers, setTransfers] = useState<DataTransferReceipt[]>([]);
+  const [tasks, setTasks] = useState<ClientTaskRecord[]>([]);
   const [sftRows, setSftRows] = useState<SftCandidateRow[]>([]);
   const [sftExposure, setSftExposure] = useState(0);
   const [scannedCount, setScannedCount] = useState(0);
+
+  // Tasks & Statutory Calendar form
+  const [taskFilter, setTaskFilter] = useState<"ALL" | "OPEN" | "IN_PROGRESS" | "DONE">("ALL");
+  const [taskTitle, setTaskTitle] = useState("");
+  const [taskCategory, setTaskCategory] = useState<ClientTaskRecord["category"]>("GST");
+  const [taskDueDate, setTaskDueDate] = useState("2026-10-31");
+  const [taskAssignee, setTaskAssignee] = useState("CA Team");
+  const [taskPriority, setTaskPriority] = useState<ClientTaskRecord["priority"]>("HIGH");
+  const [taskRemarks, setTaskRemarks] = useState("");
+
+  // Client Letters state
+  const [selectedLetterId, setSelectedLetterId] = useState<string>(CLIENT_LETTER_TEMPLATES[0].id);
+  const [letterFy, setLetterFy] = useState("2025-26");
+  const [letterSubject, setLetterSubject] = useState("");
+  const [letterBody, setLetterBody] = useState("");
+  const [copiedLetter, setCopiedLetter] = useState(false);
 
   // Authenticated Data Transfer form
   const [txSource, setTxSource] = useState<"ERP_BOOKS" | ComplianceServiceKey>("ERP_BOOKS");
@@ -155,6 +179,7 @@ export function ComplianceSuiteHub({
         }
         setRocFilings(Array.isArray(json.store.rocFilings) ? json.store.rocFilings : []);
         setTransfers(Array.isArray(json.store.transfers) ? json.store.transfers : []);
+        setTasks(Array.isArray(json.store.tasks) ? json.store.tasks : []);
         setSftRows(Array.isArray(json.sft?.rows) ? json.sft.rows : []);
         setSftExposure(Number(json.sft?.totalExposure || 0));
         setScannedCount(Number(json.postedVouchersScanned || 0));
@@ -169,6 +194,130 @@ export function ComplianceSuiteHub({
   useEffect(() => {
     void loadSuite();
   }, [loadSuite]);
+
+  useEffect(() => {
+    const tpl = CLIENT_LETTER_TEMPLATES.find((t) => t.id === selectedLetterId) || CLIENT_LETTER_TEMPLATES[0];
+    const rendered = renderClientLetter(tpl, {
+      entityName: entity?.name || "Company Name",
+      pan: entity?.pan_number || "PAN_PENDING",
+      gstin: entity?.gstin || "UNREGISTERED",
+      fy: letterFy,
+    });
+    setLetterSubject(rendered.subject);
+    setLetterBody(rendered.body);
+  }, [selectedLetterId, letterFy, entity?.name, entity?.pan_number, entity?.gstin]);
+
+  async function handleSaveTask(e: React.FormEvent) {
+    e.preventDefault();
+    if (!taskTitle.trim()) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/compliance/suite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "upsert_task",
+          tenantId,
+          title: taskTitle.trim(),
+          category: taskCategory,
+          dueDate: taskDueDate,
+          assignee: taskAssignee,
+          priority: taskPriority,
+          status: "OPEN",
+          remarks: taskRemarks,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to save task");
+      setTasks(Array.isArray(json.store?.tasks) ? json.store.tasks : []);
+      setTaskTitle("");
+      setTaskRemarks("");
+      onStatus(`Task "${taskTitle.trim()}" saved.`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed to save task");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCycleTaskStatus(t: ClientTaskRecord) {
+    const nextStatus: ClientTaskRecord["status"] =
+      t.status === "OPEN" ? "IN_PROGRESS" : t.status === "IN_PROGRESS" ? "DONE" : "OPEN";
+    setBusy(true);
+    try {
+      const res = await fetch("/api/compliance/suite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "upsert_task",
+          tenantId,
+          id: t.id,
+          title: t.title,
+          category: t.category,
+          dueDate: t.dueDate,
+          assignee: t.assignee,
+          priority: t.priority,
+          status: nextStatus,
+          remarks: t.remarks,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Update failed");
+      setTasks(Array.isArray(json.store?.tasks) ? json.store.tasks : []);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Update failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteTask(id: string) {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/compliance/suite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "delete_task", tenantId, id }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Delete failed");
+      setTasks(Array.isArray(json.store?.tasks) ? json.store.tasks : []);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Delete failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSeedCalendar() {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/compliance/suite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "seed_statutory_calendar", tenantId, fyStartYear: 2026 }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Calendar seed failed");
+      setTasks(Array.isArray(json.store?.tasks) ? json.store.tasks : []);
+      onStatus("FY 2026-27 Statutory Compliance Calendar loaded (14 key due dates).");
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Calendar seed failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCopyLetter() {
+    try {
+      await navigator.clipboard.writeText(`Subject: ${letterSubject}\n\n${letterBody}`);
+      setCopiedLetter(true);
+      onStatus("Client letter copied to clipboard.");
+      setTimeout(() => setCopiedLetter(false), 1800);
+    } catch {
+      onError("Clipboard copy failed — use Download .txt instead.");
+    }
+  }
 
   async function saveProfile(nextMode: DashboardMode, nextServices: ComplianceServiceKey[]) {
     if (nextServices.length === 0) {
@@ -384,6 +533,8 @@ export function ComplianceSuiteHub({
           {(
             [
               ["home", "Home & Data Transfer", ArrowLeftRight],
+              ["tasks", `Tasks & Calendar (${tasks.length})`, CalendarCheck2],
+              ["letters", "Client Letters", Mail],
               ["roc", `ROC / MCA (${rocFilings.length})`, Building2],
               ["cma", "CMA Data (Bank Loan)", Calculator],
               ["sft", `SFT Form 61A (${sftRows.length})`, FileWarning],
@@ -758,6 +909,174 @@ export function ComplianceSuiteHub({
           <pre className="max-h-60 overflow-auto rounded-lg bg-slate-950 p-3 text-[10px] font-mono text-emerald-300">
             {xbrlPreview.xml}
           </pre>
+        </div>
+      )}
+
+      {/* ==================== TASKS & STATUTORY COMPLIANCE CALENDAR ==================== */}
+      {subTab === "tasks" && (
+        <div className="space-y-4">
+          <form onSubmit={handleSaveTask} className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-bold text-slate-900 flex items-center gap-1.5">
+                  <CalendarCheck2 className="h-4 w-4 text-[#4c3cce]" />
+                  Client Tasks &amp; Statutory Compliance Calendar
+                </h4>
+                <p className="text-[11px] text-slate-500">Track GST, ITR, TDS, Audit, ROC &amp; SFT due dates without leaving the suite.</p>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSeedCalendar()}
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-bold text-[#4c3cce] hover:bg-indigo-100 disabled:opacity-50"
+              >
+                <Plus className="h-3.5 w-3.5" /> Load FY 2026-27 Calendar (14)
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2">
+              <input value={taskTitle} onChange={(e) => setTaskTitle(e.target.value)} placeholder="Task title (e.g. GSTR-3B Oct Filing)" required className="lg:col-span-2 rounded-lg border border-slate-300 px-2.5 py-1.5" />
+              <select value={taskCategory} onChange={(e) => setTaskCategory(e.target.value as ClientTaskRecord["category"])} aria-label="Task category" className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold">
+                {["GST", "ITR", "TDS", "AUDIT", "ROC", "SFT", "CLIENT"].map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+              <input type="date" value={taskDueDate} onChange={(e) => setTaskDueDate(e.target.value)} aria-label="Task due date" className="rounded-lg border border-slate-300 px-2 py-1.5 font-mono" />
+              <select value={taskPriority} onChange={(e) => setTaskPriority(e.target.value as ClientTaskRecord["priority"])} aria-label="Task priority" className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-semibold">
+                <option value="HIGH">HIGH</option>
+                <option value="MEDIUM">MEDIUM</option>
+                <option value="LOW">LOW</option>
+              </select>
+              <button type="submit" disabled={busy} className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-bold text-white hover:bg-[#3f31b8] disabled:opacity-50">
+                Add Task
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <input value={taskAssignee} onChange={(e) => setTaskAssignee(e.target.value)} placeholder="Assignee (CA Team / Partner)" className="rounded-lg border border-slate-300 px-2.5 py-1.5" />
+              <input value={taskRemarks} onChange={(e) => setTaskRemarks(e.target.value)} placeholder="Remarks / portal notes..." className="sm:col-span-2 rounded-lg border border-slate-300 px-2.5 py-1.5" />
+            </div>
+          </form>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1.5">
+                {(["ALL", "OPEN", "IN_PROGRESS", "DONE"] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => setTaskFilter(f)}
+                    className={`rounded-full border px-2.5 py-1 text-[10px] font-bold transition ${
+                      taskFilter === f ? "border-[#4c3cce] bg-[#4c3cce] text-white" : "border-slate-200 bg-slate-50 text-slate-600"
+                    }`}
+                  >
+                    {f.replace("_", " ")} ({f === "ALL" ? tasks.length : tasks.filter((x) => x.status === f).length})
+                  </button>
+                ))}
+              </div>
+              <span className="text-[10px] text-slate-500">Click status badge to cycle OPEN → IN PROGRESS → DONE</span>
+            </div>
+            <div className="overflow-x-auto rounded-lg border border-slate-200">
+              <table className="w-full text-[11px]">
+                <thead className="bg-slate-50 border-b text-left text-slate-600">
+                  <tr>
+                    <th className="py-1.5 px-2.5">Due Date</th>
+                    <th className="py-1.5 px-2.5">Cat</th>
+                    <th className="py-1.5 px-2.5">Task</th>
+                    <th className="py-1.5 px-2.5">Assignee</th>
+                    <th className="py-1.5 px-2.5">Status</th>
+                    <th className="py-1.5 px-2.5 text-right"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {tasks
+                    .filter((t) => taskFilter === "ALL" || t.status === taskFilter)
+                    .map((t) => (
+                      <tr key={t.id} className={t.status === "DONE" ? "opacity-60" : ""}>
+                        <td className="py-1.5 px-2.5 font-mono whitespace-nowrap">{t.dueDate}</td>
+                        <td className="py-1.5 px-2.5"><span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce]">{t.category}</span></td>
+                        <td className="py-1.5 px-2.5">
+                          <div className={`font-semibold ${t.status === "DONE" ? "line-through text-slate-400" : "text-slate-900"}`}>{t.title}</div>
+                          {t.remarks && <div className="text-[10px] text-slate-500">{t.remarks}</div>}
+                        </td>
+                        <td className="py-1.5 px-2.5 text-slate-600 whitespace-nowrap">{t.assignee}</td>
+                        <td className="py-1.5 px-2.5 whitespace-nowrap">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleCycleTaskStatus(t)}
+                            className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                              t.status === "DONE"
+                                ? "bg-emerald-100 text-emerald-800"
+                                : t.status === "IN_PROGRESS"
+                                  ? "bg-sky-100 text-sky-800"
+                                  : "bg-amber-100 text-amber-800"
+                            }`}
+                          >
+                            {t.status.replace("_", " ")}
+                          </button>
+                        </td>
+                        <td className="py-1.5 px-2.5 text-right">
+                          <button type="button" onClick={() => void handleDeleteTask(t.id)} aria-label="Delete task" className="text-slate-400 hover:text-rose-600">
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  {tasks.filter((t) => taskFilter === "ALL" || t.status === taskFilter).length === 0 && (
+                    <tr><td colSpan={6} className="py-6 text-center text-slate-400">No tasks in this view. Add a task or click &ldquo;Load FY 2026-27 Calendar (14)&rdquo;.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== CLIENT LETTER TEMPLATES ==================== */}
+      {subTab === "letters" && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="font-bold text-slate-900 flex items-center gap-1.5">
+                <Mail className="h-4 w-4 text-[#4c3cce]" />
+                Client Letter Templates ({CLIENT_LETTER_TEMPLATES.length} Ready Drafts)
+              </h4>
+              <p className="text-[11px] text-slate-500">Auto-filled from active company profile ({entity?.name || "Company"} • PAN: {entity?.pan_number || "PENDING"}).</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input value={letterFy} onChange={(e) => setLetterFy(e.target.value)} placeholder="FY 2025-26" aria-label="Financial year" className="w-28 rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold" />
+              <button type="button" onClick={() => void handleCopyLetter()} className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-bold text-white hover:bg-[#3f31b8]">
+                <Copy className="h-3.5 w-3.5" /> {copiedLetter ? "Copied!" : "Copy Letter"}
+              </button>
+              <button type="button" onClick={() => downloadFile(`${selectedLetterId}_${letterFy}.txt`, `Subject: ${letterSubject}\n\n${letterBody}`, "text/plain;charset=utf-8")} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold">
+                <Download className="h-3.5 w-3.5" /> Download .txt
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {CLIENT_LETTER_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => setSelectedLetterId(tpl.id)}
+                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                  selectedLetterId === tpl.id
+                    ? "border-[#4c3cce] bg-indigo-50 text-[#4c3cce]"
+                    : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
+                }`}
+              >
+                <span className="mr-1 rounded bg-slate-100 px-1 py-0.5 text-[9px] font-bold text-slate-500">{tpl.category}</span>
+                {tpl.title}
+              </button>
+            ))}
+          </div>
+
+          <label className="block">
+            <span className="text-[10px] font-semibold text-slate-500">Subject</span>
+            <input value={letterSubject} onChange={(e) => setLetterSubject(e.target.value)} className="mt-0.5 w-full rounded-lg border border-slate-300 px-3 py-1.5 font-semibold text-slate-900" />
+          </label>
+          <label className="block">
+            <span className="text-[10px] font-semibold text-slate-500">Editable Letter Body</span>
+            <textarea rows={12} value={letterBody} onChange={(e) => setLetterBody(e.target.value)} className="mt-0.5 w-full rounded-lg border border-slate-300 p-3 font-sans text-xs leading-relaxed text-slate-800" />
+          </label>
         </div>
       )}
     </div>

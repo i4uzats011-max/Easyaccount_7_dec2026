@@ -26,6 +26,10 @@ export function AuthForm({ mode }: { mode: string }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [httpWarning, setHttpWarning] = useState(false);
+  const [passcodeRequired, setPasscodeRequired] = useState<boolean>(false);
+  const [passcodeVerified, setPasscodeVerified] = useState<boolean>(true);
+  const [passcodeChecking, setPasscodeChecking] = useState<boolean>(true);
+  const [accessCode, setAccessCode] = useState("");
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -177,7 +181,65 @@ export function AuthForm({ mode }: { mode: string }) {
     }
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    fetch("/api/auth/verify-passcode", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (!active) return;
+        const req = Boolean(d?.required);
+        setPasscodeRequired(req);
+        setPasscodeVerified(req ? Boolean(d?.verified) : true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setPasscodeRequired(false);
+        setPasscodeVerified(true);
+      })
+      .finally(() => {
+        if (active) setPasscodeChecking(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleVerifyPasscode(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    const trimmed = accessCode.trim();
+    if (!trimmed) {
+      setError("Please enter the authorization code.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await fetch("/api/auth/verify-passcode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: trimmed }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.verified) {
+        setError(data?.error || "Invalid authorization code.");
+        return;
+      }
+      setPasscodeVerified(true);
+      setAccessCode("");
+      setNotice("Access code verified. You can now sign in or create an account.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to verify access code.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function handleGoogleSignIn() {
+    if (passcodeRequired && !passcodeVerified) {
+      setError("Verify the authorization code first.");
+      return;
+    }
     setError(null);
     setLoading(true);
     try {
@@ -200,6 +262,10 @@ export function AuthForm({ mode }: { mode: string }) {
     setError(null);
     setLoading(true);
     try {
+      if (passcodeRequired && !passcodeVerified) {
+        setError("Verify the authorization code first.");
+        return;
+      }
       if (isSignUp) {
         const res = await authClient.signUp.email({
           email,
@@ -260,7 +326,49 @@ export function AuthForm({ mode }: { mode: string }) {
         )}
 
         {recoveryStage === "none" ? (
+          passcodeChecking ? (
+            <div className="py-8 text-center text-xs text-slate-400">Checking security gate...</div>
+          ) : passcodeRequired && !passcodeVerified ? (
+            <form onSubmit={handleVerifyPasscode} className="space-y-4">
+              <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200">
+                Private Access Mode: Enter the 4-digit authorization code (OTP) to unlock Sign In &amp; Account Creation.
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Authorization Access Code (OTP)
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  required
+                  maxLength={12}
+                  value={accessCode}
+                  onChange={(e) => setAccessCode(e.target.value)}
+                  placeholder="••••"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-center font-mono text-lg tracking-[0.5em] text-white focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+              {error && (
+                <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                  {error}
+                </div>
+              )}
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 transition"
+              >
+                {loading ? "Verifying..." : "Verify Access Code →"}
+              </button>
+            </form>
+          ) : (
           <>
+            {passcodeRequired && passcodeVerified && (
+              <div className="mb-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-medium text-emerald-300">
+                Authorized session unlocked (valid 15 min)
+              </div>
+            )}
             <button
               type="button"
               onClick={handleGoogleSignIn}
@@ -368,6 +476,7 @@ export function AuthForm({ mode }: { mode: string }) {
               </button>
             </form>
           </>
+          )
         ) : recoveryStage === "request-otp" ? (
           <form onSubmit={handleRequestResetOtp} className="space-y-4">
             <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs text-slate-300">

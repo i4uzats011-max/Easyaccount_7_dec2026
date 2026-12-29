@@ -326,3 +326,107 @@ export interface DataTransferReceipt {
   transferredAt: string;
   summary: string;
 }
+
+// ==================== CLIENT TASKS & STATUTORY COMPLIANCE CALENDAR ====================
+export interface ClientTaskRecord {
+  id: string;
+  title: string;
+  category: "GST" | "ITR" | "TDS" | "AUDIT" | "ROC" | "SFT" | "CLIENT";
+  dueDate: string;
+  assignee: string;
+  priority: "HIGH" | "MEDIUM" | "LOW";
+  status: "OPEN" | "IN_PROGRESS" | "DONE";
+  remarks: string;
+  updatedAt: string;
+}
+
+export function buildStatutoryCalendarTasks(fyStartYear: number): Array<Omit<ClientTaskRecord, "id" | "updatedAt">> {
+  const y0 = fyStartYear;
+  const y1 = fyStartYear + 1;
+  return [
+    { title: "MSME-1 Half-Yearly Return (H2)", category: "ROC", dueDate: `${y0}-04-30`, assignee: "CS / CA Team", priority: "MEDIUM", status: "OPEN", remarks: "Overdue dues > 45 days to Micro/Small suppliers" },
+    { title: "SFT Form 61A Filing (Sec 285BA)", category: "SFT", dueDate: `${y0}-05-31`, assignee: "Tax Team", priority: "HIGH", status: "OPEN", remarks: "High-value cash/property/equity transactions" },
+    { title: "Q4 TDS/TCS Returns (24Q / 26Q / 27Q / 27EQ)", category: "TDS", dueDate: `${y0}-05-31`, assignee: "TDS Desk", priority: "HIGH", status: "OPEN", remarks: "Generate FVU & download Form 16/16A" },
+    { title: "DPT-3 Return of Deposits & Loans", category: "ROC", dueDate: `${y0}-06-30`, assignee: "CS / CA Team", priority: "MEDIUM", status: "OPEN", remarks: "Annual MCA filing for exempted loans/advances" },
+    { title: "ITR-1 / ITR-4 (Non-Audit Taxpayers)", category: "ITR", dueDate: `${y0}-07-31`, assignee: "ITR Team", priority: "HIGH", status: "OPEN", remarks: "Verify 26AS / AIS / TIS before filing" },
+    { title: "Form 3CA/3CB-3CD Tax Audit Report", category: "AUDIT", dueDate: `${y0}-09-30`, assignee: "Audit Partner", priority: "HIGH", status: "OPEN", remarks: "Sec 44AB audit + UDIN + Clause 22/44 checks" },
+    { title: "DIR-3 KYC Annual Verification", category: "ROC", dueDate: `${y0}-09-30`, assignee: "CS / CA Team", priority: "HIGH", status: "OPEN", remarks: "All active DIN holders — avoid ₹5,000 late fee" },
+    { title: "ITR-3 / 5 / 6 (Audit Cases)", category: "ITR", dueDate: `${y0}-10-31`, assignee: "Tax Partner", priority: "HIGH", status: "OPEN", remarks: "Reconcile Sch-III Balance Sheet vs Part A-BS" },
+    { title: "AOC-4 Financial Statements (Companies)", category: "ROC", dueDate: `${y0}-10-30`, assignee: "CS / CA Team", priority: "HIGH", status: "OPEN", remarks: "30 days from AGM (30 Sep AGM baseline)" },
+    { title: "MSME-1 Half-Yearly Return (H1)", category: "ROC", dueDate: `${y0}-10-31`, assignee: "CS / CA Team", priority: "MEDIUM", status: "OPEN", remarks: "Apr–Sep Micro/Small overdue tracking" },
+    { title: "MGT-7 / MGT-7A Annual Return", category: "ROC", dueDate: `${y0}-11-29`, assignee: "CS / CA Team", priority: "MEDIUM", status: "OPEN", remarks: "60 days from AGM" },
+    { title: "GSTR-9 & GSTR-9C Annual Reconciliation", category: "GST", dueDate: `${y0}-12-31`, assignee: "GST Team", priority: "HIGH", status: "OPEN", remarks: "Reconcile Books vs GSTR-1/2B/3B Tables 4–18" },
+    { title: "Q3 Advance Tax Installment (75%)", category: "ITR", dueDate: `${y0}-12-15`, assignee: "Tax Team", priority: "MEDIUM", status: "OPEN", remarks: "Challan 280 e-Pay Tax — avoid Sec 234B/C interest" },
+    { title: "Q4 Advance Tax Installment (100%)", category: "ITR", dueDate: `${y1}-03-15`, assignee: "Tax Team", priority: "HIGH", status: "OPEN", remarks: "Final installment before FY close" },
+  ];
+}
+
+// ==================== CLIENT LETTER TEMPLATES ====================
+export interface ClientLetterTemplate {
+  id: string;
+  title: string;
+  category: "AUDIT" | "GST" | "ITR" | "ROC" | "CONFIRMATION";
+  subject: string;
+  body: string;
+}
+
+export const CLIENT_LETTER_TEMPLATES: ClientLetterTemplate[] = [
+  {
+    id: "tax_audit_engagement",
+    title: "Tax Audit Engagement Letter (Sec 44AB)",
+    category: "AUDIT",
+    subject: "Engagement Letter for Tax Audit u/s 44AB — FY {{fy}}",
+    body: `Date: {{date}}\n\nTo,\nThe Board / Proprietor / Partners,\n{{entityName}}\nPAN: {{pan}} | GSTIN: {{gstin}}\n\nSubject: Engagement Letter — Tax Audit u/s 44AB of the Income-tax Act, 1961 for FY {{fy}}\n\nDear Sir/Madam,\n\nWe confirm our acceptance to conduct the Tax Audit and furnish Form 3CA/3CB along with Form 3CD particulars for FY {{fy}}. Management remains responsible for maintaining accurate books of account, TDS/GST compliance, Sec 43B(h) MSME disclosures, and supporting vouchers.\n\nPlease share Trial Balance, bank statements, Form 26AS/AIS/TIS, GSTR-2B/3B reconciliations, and fixed asset schedules at your earliest convenience.\n\nRegards,\nChartered Accountants / Authorized Compliance Team`,
+  },
+  {
+    id: "mrl_sa580",
+    title: "Management Representation Letter (MRL — SA 580)",
+    category: "AUDIT",
+    subject: "Management Representation Letter — FY {{fy}}",
+    body: `Date: {{date}}\n\nTo,\nThe Statutory / Tax Auditors,\n\nRe: Written Representations for Financial Year {{fy}} — {{entityName}} (PAN: {{pan}})\n\nWe confirm that, to the best of our knowledge and belief:\n1. Financial statements are prepared in compliance with applicable Accounting Standards / Schedule III.\n2. All sales, purchases, cash transactions (Sec 40A(3) / 269SS / 269T), and MSME overdue balances (Sec 43B(h)) are properly disclosed.\n3. Closing inventory valuation and physical verification records are complete and accurate.\n4. All contingent liabilities and pending GST/IT notices have been disclosed.\n\nFor {{entityName}},\nAuthorized Signatory`,
+  },
+  {
+    id: "gst_itc_recon_notice",
+    title: "GST Reconciliation & Missing ITC Reminder",
+    category: "GST",
+    subject: "Action Required: GSTR-2B / Supplier Invoice Mismatch — {{entityName}}",
+    body: `Date: {{date}}\n\nTo,\nAccounts Team / Supplier,\n{{entityName}} (GSTIN: {{gstin}})\n\nDear Sir/Madam,\n\nDuring our GST reconciliation for FY {{fy}}, certain purchase invoices recorded in books are missing or mismatched in GSTR-2B / IMS. To safeguard Input Tax Credit u/s 16(2)(aa) and prevent reversal/interest u/s 50, kindly ensure timely reporting or amendment in GSTR-1/IFF.\n\nRegards,\nGST Compliance Desk`,
+  },
+  {
+    id: "balance_confirmation",
+    title: "Party Ledger / Balance Confirmation Letter",
+    category: "CONFIRMATION",
+    subject: "Confirmation of Closing Balance as on 31 March — FY {{fy}}",
+    body: `Date: {{date}}\n\nTo,\nM/s [Counterparty Name]\nGSTIN: [Counterparty GSTIN]\n\nFrom: {{entityName}} (PAN: {{pan}} | GSTIN: {{gstin}})\n\nDear Sir/Madam,\n\nFor statutory audit verification of FY {{fy}}, please confirm the closing balance appearing in your books as on 31st March in our account:\n- Balance as per our books: ₹ [Amount] [Dr / Cr]\n\nIf no discrepancy is communicated within 7 working days, the balance shall be treated as confirmed.\n\nThanking you,\nAuthorized Signatory — {{entityName}}`,
+  },
+  {
+    id: "itr_checklist",
+    title: "ITR / Audit Document Request Checklist",
+    category: "ITR",
+    subject: "Document Checklist for Income Tax Filing & Audit — FY {{fy}}",
+    body: `Date: {{date}}\n\nDear Client ({{entityName}} | PAN: {{pan}}),\n\nPlease share the following documents for FY {{fy}} computation & ITR filing:\n1. All Bank Account Statements (1 Apr to 31 Mar) + FD Interest Certificates.\n2. Form 26AS, AIS, TIS & Form 16 / 16A certificates.\n3. Capital Gains statement (Equity / Mutual Funds / Property Sale & Purchase deeds).\n4. Loan Statements (Principal & Interest breakup) and Ch.VI-A / 80C-80D receipts.\n5. Updated GSTR-1 / 3B / 9 annual summary & MSME creditor aging list.\n6. Foreign asset/income details (Schedule FA), if applicable.\n\nRegards,\nIncome Tax Filing Team`,
+  },
+  {
+    id: "roc_adt1_consent",
+    title: "MCA / ROC Auditor Consent (ADT-1 Ref)",
+    category: "ROC",
+    subject: "Consent & Eligibility Certificate u/s 139(1) / 141 — {{entityName}}",
+    body: `Date: {{date}}\n\nTo,\nThe Board of Directors,\n{{entityName}} (PAN: {{pan}})\n\nSubject: Consent & Eligibility Certificate under Sections 139(1) & 141 of the Companies Act, 2013\n\nWe hereby provide our written consent to act as Statutory Auditors of {{entityName}} for the term commencing from FY {{fy}}, and certify that our firm satisfies all eligibility criteria laid down under Section 141 of the Companies Act, 2013. Please file Form ADT-1 within 15 days of AGM.\n\nRegards,\nChartered Accountants`,
+  },
+];
+
+export function renderClientLetter(
+  template: ClientLetterTemplate,
+  vars: { entityName: string; pan?: string; gstin?: string; fy: string; date?: string }
+): { subject: string; body: string } {
+  const dt = vars.date || new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+  const repl = (s: string) =>
+    s
+      .replace(/\{\{entityName\}\}/g, vars.entityName || "Company Name")
+      .replace(/\{\{pan\}\}/g, vars.pan || "PAN_PENDING")
+      .replace(/\{\{gstin\}\}/g, vars.gstin || "UNREGISTERED")
+      .replace(/\{\{fy\}\}/g, vars.fy || "2025-26")
+      .replace(/\{\{date\}\}/g, dt);
+  return { subject: repl(template.subject), body: repl(template.body) };
+}
+

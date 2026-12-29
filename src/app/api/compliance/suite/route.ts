@@ -8,8 +8,10 @@ import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
 import {
   DEFAULT_COMPLIANCE_PROFILE,
+  buildStatutoryCalendarTasks,
   computeCmaProjection,
   scanVouchersForSft61A,
+  type ClientTaskRecord,
   type ComplianceServiceKey,
   type ComplianceSuiteProfile,
   type DataTransferReceipt,
@@ -27,6 +29,7 @@ interface ComplianceSuiteStore {
   rocFilings: RocFilingRecord[];
   cmaSnapshots: Array<{ id: string; entityId: string; savedAt: string; input: Record<string, unknown>; rows: unknown[] }>;
   transfers: DataTransferReceipt[];
+  tasks: ClientTaskRecord[];
 }
 
 function emptyStore(): ComplianceSuiteStore {
@@ -35,6 +38,7 @@ function emptyStore(): ComplianceSuiteStore {
     rocFilings: [],
     cmaSnapshots: [],
     transfers: [],
+    tasks: [],
   };
 }
 
@@ -51,6 +55,7 @@ async function loadStore(tenantId: string): Promise<ComplianceSuiteStore> {
     rocFilings: Array.isArray(raw.rocFilings) ? raw.rocFilings : [],
     cmaSnapshots: Array.isArray(raw.cmaSnapshots) ? raw.cmaSnapshots : [],
     transfers: Array.isArray(raw.transfers) ? raw.transfers : [],
+    tasks: Array.isArray(raw.tasks) ? raw.tasks : [],
   };
 }
 
@@ -70,6 +75,7 @@ async function mutateStoreLocked(
       rocFilings: Array.isArray(raw.rocFilings) ? raw.rocFilings : [],
       cmaSnapshots: Array.isArray(raw.cmaSnapshots) ? raw.cmaSnapshots : [],
       transfers: Array.isArray(raw.transfers) ? raw.transfers : [],
+      tasks: Array.isArray(raw.tasks) ? raw.tasks : [],
     };
     const next = fn(cur);
     const jsonText = JSON.stringify(next);
@@ -105,6 +111,7 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const tenantId = url.searchParams.get("tenantId") || "";
   const entityId = url.searchParams.get("entityId") || "";
+  const profileOnly = url.searchParams.get("profileOnly") === "1";
   if (!UUID_RE.test(tenantId)) return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
@@ -112,6 +119,9 @@ export async function GET(request: Request) {
   const effectiveEntityId = access.permissions.entityId || (UUID_RE.test(entityId) ? entityId : "");
 
   const store = await loadStore(tenantId);
+  if (profileOnly) {
+    return NextResponse.json({ ok: true, profile: store.profile, openTasksCount: store.tasks.filter((t) => t.status !== "DONE").length });
+  }
   const vList = await db
     .select({
       id: vouchers.id,
@@ -186,6 +196,28 @@ const actionSchema = z.discriminatedUnion("action", [
       revenueGrowthPct: z.number().min(-50).max(200),
       workingCapitalReqPct: z.number().min(0).max(100).optional().default(25),
     }),
+  }),
+  z.object({
+    action: z.literal("upsert_task"),
+    tenantId: z.string().uuid(),
+    id: z.string().max(80).optional(),
+    title: z.string().min(2).max(200),
+    category: z.enum(["GST", "ITR", "TDS", "AUDIT", "ROC", "SFT", "CLIENT"]).default("GST"),
+    dueDate: z.string().max(16),
+    assignee: z.string().max(80).optional().default("CA Team"),
+    priority: z.enum(["HIGH", "MEDIUM", "LOW"]).default("MEDIUM"),
+    status: z.enum(["OPEN", "IN_PROGRESS", "DONE"]).default("OPEN"),
+    remarks: z.string().max(300).optional().default(""),
+  }),
+  z.object({
+    action: z.literal("delete_task"),
+    tenantId: z.string().uuid(),
+    id: z.string().min(2).max(80),
+  }),
+  z.object({
+    action: z.literal("seed_statutory_calendar"),
+    tenantId: z.string().uuid(),
+    fyStartYear: z.number().int().min(2017).max(2040).default(2026),
   }),
   z.object({
     action: z.literal("authenticated_transfer"),
@@ -283,6 +315,56 @@ export async function POST(request: Request) {
       cmaSnapshots: [snap, ...cur.cmaSnapshots].slice(0, 20),
     }));
     return NextResponse.json({ ok: true, snapshot: snap, store: next });
+  }
+
+  if (d.action === "upsert_task") {
+    const rec: ClientTaskRecord = {
+      id: d.id?.trim() || `tsk_${crypto.randomUUID().slice(0, 8)}`,
+      title: d.title.trim(),
+      category: d.category,
+      dueDate: d.dueDate.trim(),
+      assignee: d.assignee.trim() || "CA Team",
+      priority: d.priority,
+      status: d.status,
+      remarks: d.remarks.trim(),
+      updatedAt: new Date().toISOString(),
+    };
+    const next = await mutateStoreLocked(d.tenantId, (cur) => ({
+      ...cur,
+      tasks: [rec, ...cur.tasks.filter((x) => x.id !== rec.id)]
+        .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
+        .slice(0, 300),
+    }));
+    return NextResponse.json({ ok: true, task: rec, store: next });
+  }
+
+  if (d.action === "delete_task") {
+    const next = await mutateStoreLocked(d.tenantId, (cur) => ({
+      ...cur,
+      tasks: cur.tasks.filter((x) => x.id !== d.id),
+    }));
+    return NextResponse.json({ ok: true, store: next });
+  }
+
+  if (d.action === "seed_statutory_calendar") {
+    const seeded = buildStatutoryCalendarTasks(d.fyStartYear);
+    const next = await mutateStoreLocked(d.tenantId, (cur) => {
+      const existingKeys = new Set(cur.tasks.map((t) => `${t.title}|${t.dueDate}`));
+      const toAdd: ClientTaskRecord[] = seeded
+        .filter((s) => !existingKeys.has(`${s.title}|${s.dueDate}`))
+        .map((s) => ({
+          ...s,
+          id: `cal_${crypto.randomUUID().slice(0, 8)}`,
+          updatedAt: new Date().toISOString(),
+        }));
+      return {
+        ...cur,
+        tasks: [...cur.tasks, ...toAdd]
+          .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
+          .slice(0, 300),
+      };
+    });
+    return NextResponse.json({ ok: true, store: next });
   }
 
   // Authenticated inter-module data transfer with SHA-256 receipt & tamper-evident audit log
