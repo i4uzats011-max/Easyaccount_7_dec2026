@@ -990,6 +990,7 @@ export async function POST(request: Request) {
     new Set(d.inventoryLines.map((l) => l.itemId).filter((id): id is string => Boolean(id)))
   );
   const linkedItemsMap = new Map<string, typeof inventoryItems.$inferSelect>();
+  const crossEntityItemSources = new Map<string, typeof inventoryItems.$inferSelect>();
   if (itemIdsToCheck.length > 0) {
     const dbItems = await db
       .select()
@@ -1000,11 +1001,21 @@ export async function POST(request: Request) {
     for (const line of d.inventoryLines) {
       if (!line.itemId) continue;
       const item = linkedItemsMap.get(line.itemId);
-      if (!item || item.entity_id !== d.entityId) {
+      if (!item) {
         return NextResponse.json(
-          { error: `Inventory item "${line.itemName}" not found in selected entity.` },
+          { error: `Inventory item "${line.itemName}" not found in this tenant.` },
           { status: 404 }
         );
+      }
+      if (item.entity_id !== d.entityId) {
+        // Cross-subsidiary item endorsement: allowed when autoCreateMasters is true — cloned cleanly into d.entityId inside tx!
+        if (!d.autoCreateMasters) {
+          return NextResponse.json(
+            { error: `Inventory item "${line.itemName}" not found in selected entity.` },
+            { status: 404 }
+          );
+        }
+        crossEntityItemSources.set(item.id, item);
       }
       const reqUnit = line.unitCode.trim().toUpperCase();
       const baseUnit = item.unit.trim().toUpperCase();
@@ -1176,29 +1187,75 @@ export async function POST(request: Request) {
               .limit(1)
           )[0];
       if (!existingPartyByGstin && !existingPartyByName) {
+        // Cross-subsidiary Party Auto-Endorsement: inherit full master profile if this party already exists in another subsidiary of this tenant!
+        const siblingPartyByGstin =
+          cleanGstin.length === 15
+            ? (
+                await tx
+                  .select()
+                  .from(partyProfiles)
+                  .where(
+                    and(
+                      eq(partyProfiles.tenant_id, d.tenantId),
+                      ne(partyProfiles.entity_id, d.entityId),
+                      sql`upper(trim(coalesce(${partyProfiles.gstin}, ''))) = ${cleanGstin}`
+                    )
+                  )
+                  .limit(1)
+              )[0]
+            : undefined;
+        const siblingParty =
+          siblingPartyByGstin ??
+          (
+            await tx
+              .select()
+              .from(partyProfiles)
+              .where(
+                and(
+                  eq(partyProfiles.tenant_id, d.tenantId),
+                  ne(partyProfiles.entity_id, d.entityId),
+                  sql`lower(trim(${partyProfiles.name})) = ${cleanPartyName.toLowerCase()}`
+                )
+              )
+              .limit(1)
+          )[0];
+
         const isOutwardDn =
           d.voucherType === "DEBIT_NOTE" &&
           /UPWARD_PRICE_REVISION_SALES|SALES/i.test(`${d.voucherSubType || ""} ${d.gstReturnSection || ""}`);
         const inferredType =
-          d.voucherType === "SALES" || d.voucherType === "CREDIT_NOTE" || isOutwardDn
+          siblingParty?.party_type ||
+          (d.voucherType === "SALES" || d.voucherType === "CREDIT_NOTE" || isOutwardDn
             ? "CUSTOMER"
-            : "VENDOR";
+            : "VENDOR");
         const codeSlug = cleanPartyName.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase() || "PTY";
+        const effGstin = cleanGstin || (siblingParty?.gstin || "").trim().toUpperCase();
         const [newParty] = await tx
           .insert(partyProfiles)
           .values({
             tenant_id: d.tenantId,
             entity_id: d.entityId,
             party_type: inferredType,
-            party_code: `${inferredType === "CUSTOMER" ? "C" : "V"}-${codeSlug}-${Date.now().toString(36).slice(-4).toUpperCase()}`,
-            group_ledger_name: inferredType === "CUSTOMER" ? "Sundry Debtors" : "Sundry Creditors",
-            name: cleanPartyName,
-            gstin: cleanGstin,
-            pan: (d.partyPan || (cleanGstin.length === 15 ? cleanGstin.slice(2, 12) : "")).toUpperCase(),
-            gst_registration_type: cleanGstin.length === 15 ? "Regular" : "Unregistered",
-            country_of_residence: d.countryOfResidence || "India",
-            state: d.placeOfSupply || "",
-            payment_terms_days: d.paymentTermsDays || 30,
+            party_code: siblingParty?.party_code || `${inferredType === "CUSTOMER" ? "C" : "V"}-${codeSlug}-${Date.now().toString(36).slice(-4).toUpperCase()}`,
+            group_ledger_name: siblingParty?.group_ledger_name || (inferredType === "CUSTOMER" ? "Sundry Debtors" : "Sundry Creditors"),
+            name: siblingParty?.name || cleanPartyName,
+            gstin: effGstin,
+            pan: (d.partyPan || siblingParty?.pan || (effGstin.length === 15 ? effGstin.slice(2, 12) : "")).toUpperCase(),
+            gst_registration_type: siblingParty?.gst_registration_type || (effGstin.length === 15 ? "Regular" : "Unregistered"),
+            country_of_residence: siblingParty?.country_of_residence || d.countryOfResidence || "India",
+            email: siblingParty?.email || "",
+            phone: siblingParty?.phone || "",
+            address: siblingParty?.address || "",
+            state: siblingParty?.state || d.placeOfSupply || "",
+            pincode: siblingParty?.pincode || "",
+            bank_name: siblingParty?.bank_name || "",
+            bank_account_no: siblingParty?.bank_account_no || "",
+            bank_ifsc: siblingParty?.bank_ifsc || "",
+            credit_limit: siblingParty?.credit_limit || "500000",
+            payment_terms_days: siblingParty?.payment_terms_days || d.paymentTermsDays || 30,
+            msme_enterprise_type: siblingParty?.msme_enterprise_type || "Unknown",
+            udyam_reg_no: siblingParty?.udyam_reg_no || "",
+            tally_original_name: siblingParty?.tally_original_name || "",
           })
           .returning({ id: partyProfiles.id, name: partyProfiles.name, party_type: partyProfiles.party_type });
         if (newParty) {
@@ -1217,11 +1274,13 @@ export async function POST(request: Request) {
       ["SALES", "PURCHASE", "CREDIT_NOTE", "DEBIT_NOTE", "STOCK_JOURNAL", "MANUFACTURING"].includes(d.voucherType)
     ) {
       for (let i = 0; i < d.inventoryLines.length; i++) {
-        if (resolvedLineItemIds[i]) continue;
+        const curItemId = resolvedLineItemIds[i];
+        const crossSrc = curItemId ? crossEntityItemSources.get(curItemId) : undefined;
+        if (curItemId && !crossSrc) continue;
         const line = d.inventoryLines[i];
-        const rawName = (line.itemName || "").trim();
+        const rawName = (crossSrc?.name || line.itemName || "").trim();
         if (!rawName) continue;
-        const cleanUnit = (line.unitCode || "PCS").trim().toUpperCase().slice(0, 16) || "PCS";
+        const cleanUnit = (line.unitCode || crossSrc?.unit || "PCS").trim().toUpperCase().slice(0, 16) || "PCS";
         const cleanAltUnitRaw = (line.altUnitCode || "").trim().toUpperCase().slice(0, 16);
         const altQtyNum = Number(line.altQty || 0);
         const cleanAltUnit =
@@ -1308,12 +1367,34 @@ export async function POST(request: Request) {
           continue;
         }
 
-        const unitId = await ensureUnitMasterId(cleanUnit);
+        // Cross-subsidiary Item Auto-Endorsement: inherit HSN, GST rate, unit & conversion from any sibling subsidiary!
+        const siblingItem =
+          (curItemId ? crossEntityItemSources.get(curItemId) : undefined) ??
+          (
+            await tx
+              .select()
+              .from(inventoryItems)
+              .where(
+                and(
+                  eq(inventoryItems.tenant_id, d.tenantId),
+                  ne(inventoryItems.entity_id, d.entityId),
+                  sql`lower(trim(${inventoryItems.name})) = ${rawName.toLowerCase()}`
+                )
+              )
+              .limit(1)
+          )[0];
+
+        const effUnit = cleanUnit || siblingItem?.unit || "PCS";
+        const unitId = await ensureUnitMasterId(effUnit);
         const altUnitId = cleanAltUnit ? await ensureUnitMasterId(cleanAltUnit) : null;
 
         const skuSlug = rawName.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase() || "ITM";
         const autoSku = `AUTO-${skuSlug}-${Date.now().toString(36).slice(-4).toUpperCase()}${i}`;
-        const effHsn = cleanHsn;
+        const effHsn = cleanHsn || siblingItem?.hsn_code || "";
+        const effGstNum = gstNum > 0 ? gstNum : Number(siblingItem?.gst_rate || 0);
+        const effExtras = cleanAltUnit
+          ? JSON.stringify([cleanAltUnit])
+          : siblingItem?.extra_units || "[]";
         const [newItem] = await tx
           .insert(inventoryItems)
           .values({
@@ -1321,23 +1402,29 @@ export async function POST(request: Request) {
             entity_id: d.entityId,
             unit_id: unitId,
             additional_unit_id: altUnitId,
-            extra_units: cleanAltUnit ? JSON.stringify([cleanAltUnit]) : "[]",
-            conversion_numerator: cleanAltUnit ? altQtyNum.toFixed(4) : "1.0000",
-            conversion_denominator: cleanAltUnit ? Math.max(0.0001, Number(line.qty || 1)).toFixed(4) : "1.0000",
+            extra_units: effExtras,
+            conversion_numerator: cleanAltUnit
+              ? altQtyNum.toFixed(4)
+              : siblingItem?.conversion_numerator || "1.0000",
+            conversion_denominator: cleanAltUnit
+              ? Math.max(0.0001, Number(line.qty || 1)).toFixed(4)
+              : siblingItem?.conversion_denominator || "1.0000",
             sku: autoSku,
-            name: rawName,
+            name: siblingItem?.name || rawName,
             hsn_code: effHsn,
-            hsn_history: effHsn ? JSON.stringify([{ effectiveFrom: d.postingDate, hsnCode: effHsn }]) : "[]",
-            gst_rate: gstNum.toFixed(2),
-            gst_rate_history: JSON.stringify([{ effectiveFrom: d.postingDate, gstRate: gstNum }]),
-            unit: cleanUnit,
-            qty_on_hand: "0",
-            avg_cost: Math.max(0, Number(line.rate || 0)).toFixed(4),
+            hsn_history: effHsn
+              ? JSON.stringify([{ effectiveFrom: d.postingDate, hsnCode: effHsn }])
+              : siblingItem?.hsn_history || "[]",
+            gst_rate: effGstNum.toFixed(2),
+            gst_rate_history: JSON.stringify([{ effectiveFrom: d.postingDate, gstRate: effGstNum }]),
+            unit: effUnit,
+            qty_on_hand: "0", // Never duplicate sibling company stock!
+            avg_cost: Math.max(0, Number(line.rate || siblingItem?.avg_cost || 0)).toFixed(4),
             rate_history: JSON.stringify([
               { effectiveFrom: d.postingDate, rate: Math.max(0, Number(line.rate || 0)), source: d.voucherType === "SALES" ? "sales" : "purchase" },
             ]),
             effective_from: d.postingDate,
-            tally_original_name: rawName,
+            tally_original_name: siblingItem?.tally_original_name || rawName,
           })
           .returning();
         if (newItem) {

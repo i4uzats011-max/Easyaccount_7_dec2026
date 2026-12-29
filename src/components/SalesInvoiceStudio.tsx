@@ -7245,13 +7245,25 @@ export function SalesInvoiceStudio({
         extractPincodeFromText(currentEntity?.address) ||
         extractPincodeFromText(currentEntity?.branch_name)
     );
-    if (isValidIndianPincode(entPin)) {
-      queueMicrotask(() => {
-        if (isSales) setFromPincode((prev) => prev || entPin);
-        else setToPincode((prev) => prev || entPin);
-      });
-    }
-  }, [currentEntity, isSales, alteringVoucher]);
+    const entGstin = (currentEntity?.gstin || "").trim().toUpperCase();
+    const entStateName =
+      getGstStateName(currentEntity?.state_code || entGstin.slice(0, 2)) ||
+      (isValidIndianPincode(entPin) ? indianPincodeToState(entPin)?.stateName || "" : "");
+    queueMicrotask(() => {
+      if (isSales) {
+        if (isValidIndianPincode(entPin)) setFromPincode(entPin);
+        if (syncDispatchWithReg) {
+          setDispatchFromName(currentEntity?.name || "");
+          setDispatchFromGstin(entGstin);
+          setDispatchFromAddress(currentEntity?.address || currentEntity?.branch_name || "");
+          if (entStateName) setDispatchFromState(entStateName);
+          if (isValidIndianPincode(entPin)) setDispatchFromPincode(entPin);
+        }
+      } else if (isValidIndianPincode(entPin)) {
+        setToPincode((prev) => prev || entPin);
+      }
+    });
+  }, [currentEntity, isSales, alteringVoucher, syncDispatchWithReg]);
 
   async function recalculatePinDistance(options?: {
     fromPin?: string;
@@ -17909,7 +17921,15 @@ export function SalesInvoiceStudio({
                           {avgSaleDisp > 0 ? `₹${formatInr(avgSaleDisp)}` : "—"} / {avgCostDisp > 0 ? `₹${formatInr(avgCostDisp)}` : "—"}
                         </div>
                         {liveM && (
-                          <div className="text-[9.5px] font-mono font-semibold text-slate-500 leading-snug mt-0.5">
+                          <div
+                            className={`text-[9.5px] font-mono font-bold leading-snug mt-0.5 inline-block rounded px-1.5 py-0.5 border ${
+                              liveM.primaryQty > 0
+                                ? "bg-emerald-50 border-emerald-300 text-emerald-800"
+                                : liveM.primaryQty < 0
+                                  ? "bg-rose-50 border-rose-300 text-rose-800"
+                                  : "bg-slate-100 border-slate-300 text-slate-600"
+                            }`}
+                          >
                             Stock: {liveM.primaryQty.toLocaleString("en-IN", { maximumFractionDigits: 2 })} {liveM.primaryUnit}
                             {liveM.altQtyText ? ` • ${liveM.altQtyText}` : ""}
                           </div>
@@ -24222,10 +24242,22 @@ export function SalesInvoiceStudio({
                                 <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] font-mono text-slate-600">
                                   <span>HSN: {it.hsn_code || "—"}</span>
                                   <span>GST: {Number(it.gst_rate || 0)}%</span>
-                                  <span className="font-semibold text-indigo-800">
-                                    Stock: {Number(it.qty_on_hand || 0).toLocaleString("en-IN")} {it.unit || "PCS"}
-                                    {getItemAltUnitLabel(it) ? ` (Alt: ${getItemAltUnitLabel(it)})` : ""}
-                                  </span>
+                                  {(() => {
+                                    const isSiblingItem = Boolean(currentEntity?.id && it.entity_id && it.entity_id !== currentEntity.id);
+                                    const displayQty = isSiblingItem ? 0 : Number(it.qty_on_hand || 0);
+                                    const badgeCls =
+                                      displayQty > 0
+                                        ? "bg-emerald-50 border-emerald-300 text-emerald-800"
+                                        : displayQty < 0
+                                          ? "bg-rose-50 border-rose-300 text-rose-800"
+                                          : "bg-slate-100 border-slate-300 text-slate-600";
+                                    return (
+                                      <span className={`rounded border px-1.5 py-0 font-bold ${badgeCls}`}>
+                                        Stock: {displayQty.toLocaleString("en-IN")} {it.unit || "PCS"}
+                                        {isSiblingItem ? " (Group)" : getItemAltUnitLabel(it) ? ` (Alt: ${getItemAltUnitLabel(it)})` : ""}
+                                      </span>
+                                    );
+                                  })()}
                                 </div>
                                 <div className="flex flex-wrap gap-x-2 text-[9.5px] font-mono text-slate-700">
                                   <span className="font-bold text-emerald-700">
