@@ -98,6 +98,8 @@ export interface CmaInput {
 export interface CmaYearRow {
   yearLabel: string;
   revenue: number;
+  cogs: number;
+  opex: number;
   ebitda: number;
   depreciation: number;
   interest: number;
@@ -107,11 +109,21 @@ export interface CmaYearRow {
   cashAccrual: number;
   currentAssets: number;
   currentLiabExclBank: number;
+  termDebt: number;
+  netWorth: number;
   nwc: number;
+  workingCapitalGap: number;
+  mpbfMethod1: number;
   mpbfMethod2: number;
   currentRatio: number;
   dscr: number;
   debtEquityRatio: number;
+  fundFlowSources: number;
+  fundFlowUses: number;
+  netFundSurplus: number;
+  ebitdaMarginPct: number;
+  netMarginPct: number;
+  breakevenRevenue: number;
 }
 
 function r2(n: number): number {
@@ -133,8 +145,10 @@ export function computeCmaProjection(input: CmaInput): CmaYearRow[] {
   let td = Math.max(0, Number(input.termDebt) || 0);
   let dep = Math.max(0, Number(input.depreciation) || 0);
   let intr = Math.max(0, Number(input.interest) || 0);
+  let prevNwc = ca - cl;
 
   for (let i = 0; i < 5; i++) {
+    const prevTd = td;
     if (i > 0) {
       rev *= 1 + g;
       ca *= 1 + g;
@@ -151,18 +165,37 @@ export function computeCmaProjection(input: CmaInput): CmaYearRow[] {
     const pat = pbt - tax;
     const cashAccrual = pat + dep;
     nw += Math.max(0, pat * 0.8);
-    // MPBF Method II (Tandon Committee): 75% of Current Assets minus Other Current Liabilities
+    // Tandon Committee Working Capital Gap & MPBF Methods
+    const workingCapitalGap = Math.max(0, ca - cl);
+    // Method I: Bank finances up to 75% of Working Capital Gap (25% borrower margin on WCG)
+    const mpbfMethod1 = Math.max(0, 0.75 * workingCapitalGap);
+    // Method II: Bank finances up to 75% of Total Current Assets minus Other Current Liabilities
     const mpbfMethod2 = Math.max(0, 0.75 * ca - cl);
     const nwc = ca - cl;
     const totalCl = cl + mpbfMethod2;
     const currentRatio = totalCl > 0 ? ca / totalCl : 0;
-    const debtService = intr + (td > 0 ? td * 0.15 : 0);
+    const debtRepayment = prevTd > 0 && i > 0 ? Math.max(0, prevTd - td) : td * 0.15;
+    const debtService = intr + debtRepayment;
     const dscr = debtService > 0 ? (pat + dep + intr) / debtService : 9.99;
     const debtEquityRatio = nw > 0 ? (td + mpbfMethod2) / nw : 0;
+
+    // Fund Flow Statement (Form V)
+    const deltaNwc = i === 0 ? 0 : Math.max(0, nwc - prevNwc);
+    const fundFlowSources = Math.max(0, cashAccrual) + Math.max(0, td - prevTd);
+    const fundFlowUses = deltaNwc + debtRepayment;
+    const netFundSurplus = fundFlowSources - fundFlowUses;
+    prevNwc = nwc;
+
+    // Break-Even Point (Fixed = OpEx + Dep + Interest; Contribution Margin = (Rev - COGS)/Rev)
+    const cmRatio = rev > 0 ? (rev - cogs) / rev : 0;
+    const fixedCosts = opex + dep + intr;
+    const breakevenRevenue = cmRatio > 0.01 ? fixedCosts / cmRatio : 0;
 
     rows.push({
       yearLabel: `FY ${startYr + i}-${String((startYr + i + 1) % 100).padStart(2, "0")}`,
       revenue: r2(rev),
+      cogs: r2(cogs),
+      opex: r2(opex),
       ebitda: r2(ebitda),
       depreciation: r2(dep),
       interest: r2(intr),
@@ -172,14 +205,155 @@ export function computeCmaProjection(input: CmaInput): CmaYearRow[] {
       cashAccrual: r2(cashAccrual),
       currentAssets: r2(ca),
       currentLiabExclBank: r2(cl),
+      termDebt: r2(td),
+      netWorth: r2(nw),
       nwc: r2(nwc),
+      workingCapitalGap: r2(workingCapitalGap),
+      mpbfMethod1: r2(mpbfMethod1),
       mpbfMethod2: r2(mpbfMethod2),
       currentRatio: r2(currentRatio),
       dscr: r2(Math.min(99, dscr)),
       debtEquityRatio: r2(debtEquityRatio),
+      fundFlowSources: r2(fundFlowSources),
+      fundFlowUses: r2(fundFlowUses),
+      netFundSurplus: r2(netFundSurplus),
+      ebitdaMarginPct: rev > 0 ? r2((ebitda / rev) * 100) : 0,
+      netMarginPct: rev > 0 ? r2((pat / rev) * 100) : 0,
+      breakevenRevenue: r2(breakevenRevenue),
     });
   }
   return rows;
+}
+
+export function buildCmaForm1To5WorkbookXml(params: {
+  entityName: string;
+  panOrGstin?: string;
+  input: CmaInput;
+  rows: CmaYearRow[];
+}): string {
+  const esc = (v: string | number) => {
+    const s = String(v ?? "");
+    const safe = /^[=+\-@\t\r]/.test(s) && typeof v === "string" ? `'${s}` : s;
+    return safe
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  };
+  const cell = (v: string | number, style = "Data") => {
+    if (typeof v === "number" && Number.isFinite(v)) {
+      return `<Cell ss:StyleID="${style}"><Data ss:Type="Number">${r2(v)}</Data></Cell>`;
+    }
+    return `<Cell ss:StyleID="${style}"><Data ss:Type="String">${esc(v)}</Data></Cell>`;
+  };
+  const row = (cells: string[]) => `<Row>${cells.join("")}</Row>`;
+  const sheet = (name: string, tableRows: string[]) =>
+    `<Worksheet ss:Name="${esc(name.slice(0, 31))}"><Table>${tableRows.join("")}</Table></Worksheet>`;
+
+  const yrs = params.rows.map((r) => cell(r.yearLabel, "Header"));
+  const hdr = (label: string) => row([cell(label, "Header"), ...yrs]);
+
+  const form1 = [
+    row([cell(`CMA DATA — BANK LOAN APPRAISAL (${params.entityName})`, "Title")]),
+    row([cell("Identifier (PAN/GSTIN)", "Label"), cell(params.panOrGstin || "PENDING")]),
+    row([cell("Base Financial Year", "Label"), cell(params.input.baseYearLabel)]),
+    row([cell("Projected Revenue Growth (% / yr)", "Label"), cell(params.input.revenueGrowthPct, "Num")]),
+    row([cell("Income Tax Rate (%)", "Label"), cell(params.input.taxRatePct, "Num")]),
+    row([cell("Base Revenue (INR)", "Label"), cell(params.input.revenue, "Num")]),
+    row([cell("Term Debt (INR)", "Label"), cell(params.input.termDebt, "Num")]),
+    row([cell("Net Worth (INR)", "Label"), cell(params.input.netWorth, "Num")]),
+    row([cell("MPBF Method I — Year 1 Bank Limit (INR)", "Label"), cell(params.rows[0]?.mpbfMethod1 ?? 0, "NumBold")]),
+    row([cell("MPBF Method II — Year 1 Bank Limit (INR)", "Label"), cell(params.rows[0]?.mpbfMethod2 ?? 0, "NumBold")]),
+  ];
+
+  const metricRow = (label: string, fn: (r: CmaYearRow) => number, style = "Num") =>
+    row([cell(label, style === "NumBold" ? "LabelBold" : "Label"), ...params.rows.map((r) => cell(fn(r), style))]);
+
+  const form2 = [
+    row([cell("FORM II — OPERATING STATEMENT (PROJECTED P&L)", "Title")]),
+    hdr("Particulars (INR)"),
+    metricRow("Gross / Net Revenue", (r) => r.revenue, "NumBold"),
+    metricRow("Less: Cost of Goods Sold (COGS)", (r) => r.cogs),
+    metricRow("Less: Operating Expenses (OpEx)", (r) => r.opex),
+    metricRow("EBITDA (Operating Profit)", (r) => r.ebitda, "NumBold"),
+    metricRow("Less: Depreciation", (r) => r.depreciation),
+    metricRow("Less: Interest & Finance Charges", (r) => r.interest),
+    metricRow("Profit Before Tax (PBT)", (r) => r.pbt, "NumBold"),
+    metricRow("Less: Provision for Tax", (r) => r.tax),
+    metricRow("Profit After Tax (PAT)", (r) => r.pat, "NumBold"),
+    metricRow("Cash Accruals (PAT + Depreciation)", (r) => r.cashAccrual, "NumBold"),
+  ];
+
+  const form3 = [
+    row([cell("FORM III — PROJECTED BALANCE SHEET SUMMARY", "Title")]),
+    hdr("Particulars (INR)"),
+    metricRow("Total Current Assets (CA)", (r) => r.currentAssets, "NumBold"),
+    metricRow("Other Current Liabilities (excl. Bank)", (r) => r.currentLiabExclBank),
+    metricRow("Working Capital Borrowing (MPBF II)", (r) => r.mpbfMethod2),
+    metricRow("Term Debt / Long-Term Loans", (r) => r.termDebt),
+    metricRow("Tangible Net Worth (TNW)", (r) => r.netWorth, "NumBold"),
+    metricRow("Net Working Capital (CA - Other CL)", (r) => r.nwc),
+  ];
+
+  const form4 = [
+    row([cell("FORM IV — WORKING CAPITAL & TANDON MPBF (METHOD I vs II)", "Title")]),
+    hdr("Particulars (INR)"),
+    metricRow("Total Current Assets (CA)", (r) => r.currentAssets),
+    metricRow("Less: Other Current Liabilities", (r) => r.currentLiabExclBank),
+    metricRow("Working Capital Gap (WCG)", (r) => r.workingCapitalGap, "NumBold"),
+    metricRow("MPBF Method I (75% of WCG)", (r) => r.mpbfMethod1, "NumBold"),
+    metricRow("MPBF Method II (75% of CA - Other CL)", (r) => r.mpbfMethod2, "NumBold"),
+    metricRow("Recommended Bank Limit (Lower of I & II)", (r) => Math.min(r.mpbfMethod1, r.mpbfMethod2), "NumBold"),
+    metricRow("Current Ratio (Norm >= 1.33x)", (r) => r.currentRatio),
+  ];
+
+  const form5 = [
+    row([cell("FORM V — FUND FLOW STATEMENT", "Title")]),
+    hdr("Particulars (INR)"),
+    metricRow("Sources (Cash Accrual + Fresh Debt)", (r) => r.fundFlowSources, "NumBold"),
+    metricRow("Uses (Delta NWC + Term Repayment)", (r) => r.fundFlowUses),
+    metricRow("Net Fund Surplus / (Deficit)", (r) => r.netFundSurplus, "NumBold"),
+  ];
+
+  const downRows = computeCmaProjection({ ...params.input, revenue: params.input.revenue * 0.9 });
+  const upRows = computeCmaProjection({ ...params.input, revenue: params.input.revenue * 1.1 });
+  const ratios = [
+    row([cell("KEY BANK RATIOS, BREAK-EVEN & +/-10% REVENUE SENSITIVITY", "Title")]),
+    hdr("Ratio / Metric"),
+    metricRow("EBITDA Margin (%)", (r) => r.ebitdaMarginPct),
+    metricRow("Net Profit Margin (%)", (r) => r.netMarginPct),
+    metricRow("Current Ratio (Norm >= 1.33x)", (r) => r.currentRatio),
+    metricRow("DSCR (Norm >= 1.50x)", (r) => r.dscr, "NumBold"),
+    metricRow("Debt / Equity Ratio", (r) => r.debtEquityRatio),
+    metricRow("Break-Even Revenue (INR)", (r) => r.breakevenRevenue, "NumBold"),
+    row([cell("SENSITIVITY — YEAR 1 PAT / DSCR STRESS TEST", "Header")]),
+    row([cell("Scenario", "Header"), cell("Revenue (INR)", "Header"), cell("PAT (INR)", "Header"), cell("DSCR (x)", "Header"), cell("Current Ratio (x)", "Header")]),
+    row([cell("Downside (-10% Rev)", "Label"), cell(downRows[0]?.revenue ?? 0, "Num"), cell(downRows[0]?.pat ?? 0, "Num"), cell(downRows[0]?.dscr ?? 0, "Num"), cell(downRows[0]?.currentRatio ?? 0, "Num")]),
+    row([cell("Base Case (0%)", "LabelBold"), cell(params.rows[0]?.revenue ?? 0, "NumBold"), cell(params.rows[0]?.pat ?? 0, "NumBold"), cell(params.rows[0]?.dscr ?? 0, "NumBold"), cell(params.rows[0]?.currentRatio ?? 0, "NumBold")]),
+    row([cell("Upside (+10% Rev)", "Label"), cell(upRows[0]?.revenue ?? 0, "Num"), cell(upRows[0]?.pat ?? 0, "Num"), cell(upRows[0]?.dscr ?? 0, "Num"), cell(upRows[0]?.currentRatio ?? 0, "Num")]),
+  ];
+
+  return `<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ <Styles>
+  <Style ss:ID="Default"><Font ss:FontName="Calibri" ss:Size="10"/></Style>
+  <Style ss:ID="Title"><Font ss:FontName="Calibri" ss:Size="12" ss:Bold="1" ss:Color="#4C3CCE"/></Style>
+  <Style ss:ID="Header"><Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1" ss:Color="#FFFFFF"/><Interior ss:Color="#4C3CCE" ss:Pattern="Solid"/></Style>
+  <Style ss:ID="Label"><Font ss:FontName="Calibri" ss:Size="10"/></Style>
+  <Style ss:ID="LabelBold"><Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1"/></Style>
+  <Style ss:ID="Data"><Font ss:FontName="Calibri" ss:Size="10"/></Style>
+  <Style ss:ID="Num"><NumberFormat ss:Format="#,##0.00"/></Style>
+  <Style ss:ID="NumBold"><Font ss:FontName="Calibri" ss:Size="10" ss:Bold="1"/><NumberFormat ss:Format="#,##0.00"/></Style>
+ </Styles>
+ ${sheet("Form I - Summary", form1)}
+ ${sheet("Form II - Operating PnL", form2)}
+ ${sheet("Form III - Balance Sheet", form3)}
+ ${sheet("Form IV - MPBF I vs II", form4)}
+ ${sheet("Form V - Fund Flow", form5)}
+ ${sheet("Ratios & Sensitivity", ratios)}
+</Workbook>`;
 }
 
 // ==================== SFT (FORM 61A) SCANNER ====================

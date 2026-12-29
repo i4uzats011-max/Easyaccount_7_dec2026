@@ -25,6 +25,7 @@ import {
   COMPLIANCE_SERVICE_CATALOG,
   DEFAULT_COMPLIANCE_PROFILE,
   ROC_FORMS_CATALOG,
+  buildCmaForm1To5WorkbookXml,
   buildXbrlTaxonomyPayload,
   computeCmaProjection,
   renderClientLetter,
@@ -755,9 +756,27 @@ export function ComplianceSuiteHub({
               <h4 className="font-bold text-slate-900 text-sm">CMA Data — 5-Year Projected P&amp;L, MPBF Method II &amp; DSCR (Bank Loan Appraisal)</h4>
               <p className="text-[11px] text-slate-500">Tandon Committee MPBF Method II: 75% of Current Assets minus Other Current Liabilities.</p>
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <button type="button" disabled={busy} onClick={() => void handleSaveCma()} className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-bold text-white">
                 Save Projection
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadFile(
+                    `CMA_Form_I_to_V_${cmaInput.baseYearLabel}.xls`,
+                    buildCmaForm1To5WorkbookXml({
+                      entityName: entity?.name || "Company",
+                      panOrGstin: entity?.gstin || entity?.pan_number || "PENDING",
+                      input: cmaInput,
+                      rows: cmaRows,
+                    }),
+                    "application/vnd.ms-excel;charset=utf-8"
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white hover:bg-emerald-700"
+              >
+                <Download className="h-3.5 w-3.5" /> Form I–V Excel (.xls)
               </button>
               <button type="button" onClick={() => downloadFile(`CMA_${cmaInput.baseYearLabel}.json`, JSON.stringify({ input: cmaInput, projection: cmaRows }, null, 2))} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold">
                 <Download className="h-3.5 w-3.5" /> Export JSON
@@ -799,7 +818,10 @@ export function ComplianceSuiteHub({
                   <th className="py-2 px-2.5">Revenue</th>
                   <th className="py-2 px-2.5">EBITDA</th>
                   <th className="py-2 px-2.5">PAT</th>
+                  <th className="py-2 px-2.5">MPBF I</th>
                   <th className="py-2 px-2.5">MPBF II</th>
+                  <th className="py-2 px-2.5">Fund Surp.</th>
+                  <th className="py-2 px-2.5">BEP Rev</th>
                   <th className="py-2 px-2.5">Curr. Ratio</th>
                   <th className="py-2 px-2.5">DSCR</th>
                   <th className="py-2 px-2.5">D/E</th>
@@ -812,7 +834,10 @@ export function ComplianceSuiteHub({
                     <td className="py-1.5 px-2.5">₹{fmt(row.revenue)}</td>
                     <td className="py-1.5 px-2.5 text-emerald-700 font-bold">₹{fmt(row.ebitda)}</td>
                     <td className="py-1.5 px-2.5 font-bold">₹{fmt(row.pat)}</td>
+                    <td className="py-1.5 px-2.5 text-indigo-700 font-semibold">₹{fmt(row.mpbfMethod1)}</td>
                     <td className="py-1.5 px-2.5 text-[#4c3cce] font-bold">₹{fmt(row.mpbfMethod2)}</td>
+                    <td className={`py-1.5 px-2.5 font-semibold ${row.netFundSurplus >= 0 ? "text-emerald-700" : "text-rose-700"}`}>₹{fmt(row.netFundSurplus)}</td>
+                    <td className="py-1.5 px-2.5 text-slate-600">₹{fmt(row.breakevenRevenue)}</td>
                     <td className={`py-1.5 px-2.5 font-bold ${row.currentRatio >= 1.33 ? "text-emerald-700" : "text-amber-700"}`}>{row.currentRatio.toFixed(2)}x</td>
                     <td className={`py-1.5 px-2.5 font-bold ${row.dscr >= 1.5 ? "text-emerald-700" : "text-amber-700"}`}>{row.dscr.toFixed(2)}x</td>
                     <td className="py-1.5 px-2.5">{row.debtEquityRatio.toFixed(2)}x</td>
@@ -821,6 +846,28 @@ export function ComplianceSuiteHub({
               </tbody>
             </table>
           </div>
+          {/* +/-10% Revenue Stress-Test Sensitivity Strip */}
+          {(() => {
+            const down = computeCmaProjection({ ...cmaInput, revenue: cmaInput.revenue * 0.9 })[0];
+            const up = computeCmaProjection({ ...cmaInput, revenue: cmaInput.revenue * 1.1 })[0];
+            const base = cmaRows[0];
+            return (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-mono">
+                <div className="rounded-lg border border-rose-200 bg-rose-50/60 px-3 py-2">
+                  <div className="font-sans text-[10px] font-bold text-rose-700">Sensitivity: −10% Revenue</div>
+                  <div>PAT: <strong>₹{fmt(down?.pat ?? 0)}</strong> • DSCR: <strong>{(down?.dscr ?? 0).toFixed(2)}x</strong></div>
+                </div>
+                <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 px-3 py-2">
+                  <div className="font-sans text-[10px] font-bold text-[#4c3cce]">Base Case (Year 1)</div>
+                  <div>PAT: <strong>₹{fmt(base?.pat ?? 0)}</strong> • DSCR: <strong>{(base?.dscr ?? 0).toFixed(2)}x</strong></div>
+                </div>
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-2">
+                  <div className="font-sans text-[10px] font-bold text-emerald-700">Sensitivity: +10% Revenue</div>
+                  <div>PAT: <strong>₹{fmt(up?.pat ?? 0)}</strong> • DSCR: <strong>{(up?.dscr ?? 0).toFixed(2)}x</strong></div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
