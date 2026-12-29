@@ -946,6 +946,7 @@ export function SalesInvoiceStudio({
   // Import / Export, AS-2 Customs Bill of Entry (BOE) & Custom Duty
   const [enableImportExport, setEnableImportExport] = useState(() => Boolean(features.importExport));
   const [boeNumber, setBoeNumber] = useState("");
+  const [boeDate, setBoeDate] = useState("");
   const [boePortCode, setBoePortCode] = useState("");
   const [importArchiveId, setImportArchiveId] = useState<string | null>(null);
   const [lastImportVectorMeta, setLastImportVectorMeta] = useState<{ model: string; dims: number } | null>(null);
@@ -1477,6 +1478,7 @@ export function SalesInvoiceStudio({
       setBoeDutySeparateMode(false);
       setApplyAs2BoeLoading(false);
       setBoeNumber("");
+      setBoeDate("");
       setBoeBcdInr("");
       setBoeSwsInr("");
       setBoeCaidcInr("");
@@ -2975,6 +2977,8 @@ export function SalesInvoiceStudio({
     irn_ack_date?: string;
     irn_signed_qr?: string;
     public_share_id?: string;
+    bill_of_entry_no?: string;
+    bill_of_entry_date?: string;
   } | null>(null);
 
   // Keep invoice number automatically pre-filled from the active company's real historical voucher series
@@ -3224,6 +3228,7 @@ export function SalesInvoiceStudio({
       setInvoiceExchangeRate("1");
     }
     setBoeNumber(alteringVoucher.bill_of_entry_no || "");
+    setBoeDate(alteringVoucher.bill_of_entry_date || "");
     setBoePortCode(alteringVoucher.port_code || "");
     if (alteringVoucher.voucher_type === "PURCHASE" && (alteringVoucher.is_import || alteringVoucher.bill_of_entry_no || alterIsForeign)) {
       setSelectedSeriesId("pur_import");
@@ -4389,6 +4394,7 @@ export function SalesInvoiceStudio({
       setBoeDutySeparateMode(false);
       setApplyAs2BoeLoading(false);
       setBoeNumber("");
+      setBoeDate("");
       setBoeBcdInr("");
       setBoeSwsInr("");
       setBoeCaidcInr("");
@@ -5790,8 +5796,8 @@ export function SalesInvoiceStudio({
           tdsSection,
           isEligibleForItc: isCommercialNote ? false : true,
           isImport: Boolean(voucherType === "PURCHASE" && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))),
-          billOfEntryNo: voucherType === "PURCHASE" && isImportExportContext ? boeNumber.trim() : "",
-          billOfEntryDate: voucherType === "PURCHASE" && isImportExportContext ? postingDate : "",
+          billOfEntryNo: voucherType === "PURCHASE" && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim())) ? boeNumber.trim() : "",
+          billOfEntryDate: voucherType === "PURCHASE" && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim())) ? (boeDate.trim() || postingDate) : "",
           portCode: isImportExportContext ? boePortCode.trim().toUpperCase() : "",
           billOfLadingNo: isSales && isImportExportContext ? shippingBillNo.trim() : "",
           importArchiveId: importArchiveId || undefined,
@@ -6312,6 +6318,7 @@ export function SalesInvoiceStudio({
       setSupplierBillNoCustomized(true);
       syncSupplierDateFromIso(d.invoiceDate || d.boeOrShippingBillDate || d.postingDate);
       setBoeNumber(d.boeOrShippingBillNo || "");
+      setBoeDate(d.boeOrShippingBillDate || "");
       setBoePortCode(d.portCode || "");
       setBoeFreightInsInr(String((d.freightInr || 0) + (d.insuranceInr || 0)));
       const useSeparateTally = containerDutyMode === "TALLY_XML_SEPARATE";
@@ -8191,7 +8198,7 @@ export function SalesInvoiceStudio({
       countryOfResidence: isImpPur ? "China" : "India",
       isImport: isImpPur,
       boeNo: isImpPur ? boeNumber.trim() : "",
-      boeDate: isImpPur ? postingDate : "",
+      boeDate: isImpPur ? (boeDate.trim() || postingDate) : "",
       portCode: isImpPur ? boePortCode.trim().toUpperCase() : "",
       currencyCode: activeCurrency.code,
       currencySymbol: activeCurrency.symbol,
@@ -8242,7 +8249,8 @@ export function SalesInvoiceStudio({
           )
           .toFixed(2)
       );
-      const docNo = sanitizeNicDocNo(boeNumber.trim() || supplierInvoiceNo.trim() || savedInvoice?.voucher_number || customVoucherNo.trim());
+      const docNo = sanitizeNicDocNo(boeNumber.trim() || alteringVoucher?.bill_of_entry_no || savedInvoice?.bill_of_entry_no || "");
+      const effBoeDate = boeDate.trim() || alteringVoucher?.bill_of_entry_date || savedInvoice?.bill_of_entry_date || postingDate;
       const itemPairs = validRows.map((r) => {
         // NIC E-Way Rule: productName = ERP stock item name, productDesc = exact BOE / GST item description
         const erpItemName = r.description.trim();
@@ -8265,8 +8273,8 @@ export function SalesInvoiceStudio({
           invoiceNo: supplierInvoiceNo.trim() || docNo,
           invoiceDate: supplierInvoiceDate || postingDate,
           boeOrShippingBillNo: boeNumber.trim() || docNo,
-          boeOrShippingBillDate: postingDate,
-          postingDate,
+          boeOrShippingBillDate: effBoeDate,
+          postingDate: effBoeDate,
           portCode,
           portPlace: portMeta?.place || "",
           portHeaderAddress: portMeta?.addr1 || "",
@@ -8457,7 +8465,7 @@ export function SalesInvoiceStudio({
       boe: isImpPur
         ? {
             boeNo: boeNumber.trim(),
-            boeDate: postingDate,
+            boeDate: boeDate.trim() || postingDate,
             portCode: boePortCode.trim().toUpperCase(),
             challanNo: boeChallanNo.trim(),
             cbicRate: Number(boeCbicRate) || fx,
@@ -8603,10 +8611,17 @@ export function SalesInvoiceStudio({
         throw new Error("Add at least 1 item with quantity > 0 before generating an E-Way Bill.");
       }
 
+      const effBoeNo = (boeNumber.trim() || alteringVoucher?.bill_of_entry_no || savedInvoice?.bill_of_entry_no || "").trim();
+      const effBoeDate = (boeDate.trim() || alteringVoucher?.bill_of_entry_date || savedInvoice?.bill_of_entry_date || postingDate || "").trim();
+      if (isImpBoe && !isTest && !effBoeNo) {
+        throw new Error("Enter Bill of Entry (BOE) No. — for Import Purchase E-Way Bill, Document No. must be the BOE No.");
+      }
       const invNo = isImpBoe
-        ? sanitizeNicDocNo(boeNumber.trim() || supplierInvoiceNo.trim() || savedInvoice?.voucher_number || customVoucherNo) || `${activeSeries.prefix}-DRAFT`
+        ? sanitizeNicDocNo(effBoeNo) || `${activeSeries.prefix}-DRAFT`
         : sanitizeNicDocNo(savedInvoice?.voucher_number ?? customVoucherNo) || `${activeSeries.prefix}-DRAFT`;
-      const docDate = toDmyDateIst(postingDate || todayDmyIst());
+      const docDate = isImpBoe
+        ? toDmyDateIst(effBoeDate || todayDmyIst())
+        : toDmyDateIst(postingDate || todayDmyIst());
       const entityStateCode =
         Number((consigneeGstin || currentEntity.gstin || "").slice(0, 2)) ||
         indianPincodeToState(cleanToPin || currentEntity.pincode || "")?.stateCode ||
@@ -8703,6 +8718,7 @@ export function SalesInvoiceStudio({
           docType: ewbDocType,
           docNo: invNo,
           docDate,
+          ...(isImpBoe ? { boeNo: invNo, boeDate: docDate } : {}),
           transactionType: effTxType,
           fromGstin: isImpBoe ? "URP" : isSales ? currentEntity.gstin || "" : partyGstin || "",
           fromTrdName: isImpBoe
@@ -8853,6 +8869,7 @@ export function SalesInvoiceStudio({
             ewayDate: json.ewayDate || undefined,
             ewayValidUntil: json.ewayValidUntil || undefined,
             ewayQrPayload: json.ewayQrPayload || undefined,
+            ...(isImpBoe && effBoeNo ? { billOfEntryNo: effBoeNo, billOfEntryDate: effBoeDate } : {}),
             vehicleNo: cleanVehSave,
             transporterName: ewbTransporterName.trim(),
             transporterId: ewbTransporterId.trim().toUpperCase(),
@@ -8876,6 +8893,7 @@ export function SalesInvoiceStudio({
                 eway_date: json.ewayDate || prev.eway_date,
                 eway_valid_until: json.ewayValidUntil || prev.eway_valid_until,
                 eway_qr_payload: json.ewayQrPayload || prev.eway_qr_payload,
+                ...(isImpBoe && effBoeNo ? { bill_of_entry_no: effBoeNo, bill_of_entry_date: effBoeDate } : {}),
               }
             : prev
         );
@@ -9084,6 +9102,12 @@ export function SalesInvoiceStudio({
           voucherId: targetId,
           tenantId,
           ewayBillNo: scannedEwayBillNo.trim() || savedInvoice?.eway_bill_no || undefined,
+          ...( !isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))
+            ? {
+                ...(boeNumber.trim() ? { billOfEntryNo: boeNumber.trim() } : {}),
+                ...(boeDate.trim() ? { billOfEntryDate: boeDate.trim() } : {}),
+              }
+            : {} ),
           vehicleNo: cleanVehSave,
           driverMobile: ewbDriverMobile.replace(/\D/g, "").slice(0, 10) || undefined,
           transporterName: ewbTransporterName.trim(),
@@ -13254,10 +13278,14 @@ export function SalesInvoiceStudio({
               {/* Clean Compact Import Bill of Entry (BOE) Reference — Duty Calculator Only Shown When Explicitly Toggled */}
               {isImportExportContext && !isSales && (
                 <div className="col-span-2 sm:col-span-3 rounded-lg border border-slate-200 bg-slate-50/80 p-2.5 space-y-2 text-[11px]">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                     <div>
                       <label className="block text-[10px] text-slate-600 font-semibold">Bill of Entry (BOE) No.</label>
                       <input value={boeNumber} onChange={(e) => setBoeNumber(e.target.value)} placeholder="e.g. 1234567" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-600 font-semibold">BOE Date (E-Way Doc Date)</label>
+                      <input type="date" value={boeDate} onChange={(e) => setBoeDate(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
                     </div>
                     <div>
                       <label className="block text-[10px] text-slate-600 font-semibold">Port Code</label>
@@ -21615,8 +21643,10 @@ export function SalesInvoiceStudio({
         irnAckNo={savedInvoice?.irn_ack_no || (alteringVoucher as { irn_ack_no?: string } | null)?.irn_ack_no || ""}
         irnAckDate={savedInvoice?.irn_ack_date || (alteringVoucher as { irn_ack_date?: string } | null)?.irn_ack_date || ""}
         isImportBoe={!isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))}
-        boeDocNo={boeNumber.trim() || supplierInvoiceNo.trim()}
-        boeDate={postingDate}
+        boeDocNo={boeNumber || alteringVoucher?.bill_of_entry_no || savedInvoice?.bill_of_entry_no || ""}
+        onChangeBoeDocNo={setBoeNumber}
+        boeDate={boeDate || alteringVoucher?.bill_of_entry_date || savedInvoice?.bill_of_entry_date || postingDate}
+        onChangeBoeDate={setBoeDate}
         boePortCode={boePortCode.trim().toUpperCase()}
         boeFineInr={computed.fineAmt}
         boeTotalIgstInr={computed.boeIgstItcAmt}

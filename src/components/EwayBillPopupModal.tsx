@@ -121,7 +121,9 @@ export interface EwayBillPopupModalProps {
   // Import BOE E-Way JSON Overrides
   isImportBoe?: boolean;
   boeDocNo?: string;
+  onChangeBoeDocNo?: (v: string) => void;
   boeDate?: string;
+  onChangeBoeDate?: (v: string) => void;
   boePortCode?: string;
   boeFineInr?: number;
   boeTotalIgstInr?: number;
@@ -270,7 +272,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
     supplyType: props.isSales ? "O" : "I",
     subSupplyType: props.isImportBoe ? "2" : "1",
     docType: props.isImportBoe ? "BOE" : "INV",
-    docNo: props.isImportBoe ? props.boeDocNo || props.invoiceNumber : props.invoiceNumber,
+    docNo: props.isImportBoe ? props.boeDocNo || "" : props.invoiceNumber,
     docDate: toDmyDateIst(props.isImportBoe ? props.boeDate || props.invoiceDate : props.invoiceDate),
     fromGstin: props.isImportBoe ? "URP" : props.dispatchFromGstin.trim().toUpperCase(),
     fromAddr1: props.dispatchFromAddress || impPortMeta?.addr1 || "",
@@ -328,9 +330,9 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
           voucherType: "PURCHASE",
           invoiceNo: props.invoiceNumber,
           invoiceDate: props.invoiceDate,
-          boeOrShippingBillNo: props.boeDocNo || props.invoiceNumber,
+          boeOrShippingBillNo: props.boeDocNo || "",
           boeOrShippingBillDate: props.boeDate || props.invoiceDate,
-          postingDate: props.invoiceDate,
+          postingDate: props.boeDate || props.invoiceDate,
           portCode,
           portPlace: portMeta?.place || "",
           portHeaderAddress: portMeta?.addr1 || "",
@@ -478,8 +480,11 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                 E-Way Bill Manager — Part-A &amp; Part-B
               </div>
               <div className="text-[11px] font-medium text-slate-900/80">
-                {props.isSales ? "Outward Supply" : "Inward Supply"} • Inv #{props.invoiceNumber} • ₹
-                {props.grandTotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })} • Validity:{" "}
+                {props.isSales ? "Outward Supply" : "Inward Supply"} •{" "}
+                {props.isImportBoe
+                  ? `BOE #${props.boeDocNo || "Enter BOE No."} • Dt ${toDmyDateIst(props.boeDate || props.invoiceDate)}`
+                  : `Inv #${props.invoiceNumber}`}{" "}
+                • ₹{props.grandTotal.toLocaleString("en-IN", { minimumFractionDigits: 2 })} • Validity:{" "}
                 <strong>{validityDays} day{validityDays === 1 ? "" : "s"}</strong>
               </div>
             </div>
@@ -691,6 +696,42 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
               {credMsg && (
                 <div className="text-[11px] font-semibold text-indigo-950">{credMsg}</div>
               )}
+            </div>
+          )}
+
+          {props.isImportBoe && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 flex flex-wrap items-end gap-3">
+              <div className="text-[10.5px] font-extrabold uppercase tracking-wider text-indigo-950 w-full sm:w-auto sm:self-center">
+                Document Details (docType: BOE)
+              </div>
+              <label className="space-y-0.5 flex-1 min-w-[160px]">
+                <span className="block text-[10px] font-bold text-indigo-900">
+                  Document No. = BOE No. *
+                </span>
+                <input
+                  value={props.boeDocNo || ""}
+                  onChange={(e) => props.onChangeBoeDocNo?.(e.target.value)}
+                  readOnly={!props.onChangeBoeDocNo}
+                  placeholder="Enter Bill of Entry No."
+                  className="w-full rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-slate-900"
+                />
+              </label>
+              <label className="space-y-0.5 flex-1 min-w-[150px]">
+                <span className="block text-[10px] font-bold text-indigo-900">
+                  Document Date = BOE Date *
+                </span>
+                <input
+                  type="date"
+                  value={props.boeDate && /^\d{4}-\d{2}-\d{2}$/.test(props.boeDate) ? props.boeDate : ""}
+                  onChange={(e) => props.onChangeBoeDate?.(e.target.value)}
+                  readOnly={!props.onChangeBoeDate}
+                  className="w-full rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-slate-900"
+                />
+              </label>
+              <div className="text-[10px] font-semibold text-indigo-800 pb-1">
+                Sent to NIC as: <strong>BOE #{props.boeDocNo || "—"}</strong> dt{" "}
+                <strong>{toDmyDateIst(props.boeDate || props.invoiceDate)}</strong>
+              </div>
             </div>
           )}
 

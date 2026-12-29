@@ -150,8 +150,15 @@ export async function POST(request: Request) {
         | "BOE"
         | "CNT"
         | "OTH";
-      const docNo = sanitizeNicDocNo(String(body.docNo ?? (testMode ? `INV-${Date.now().toString().slice(-5)}` : "")));
-      const docDate = toDmyDateIst(String(body.docDate ?? nicTodayDmyIst()));
+      const isBoeDoc = docType === "BOE" || subSupplyTypeStr === "2";
+      const rawDocNoCandidate = isBoeDoc
+        ? String(body.boeNo ?? body.docNo ?? (testMode ? `BOE-${Date.now().toString().slice(-6)}` : ""))
+        : String(body.docNo ?? (testMode ? `INV-${Date.now().toString().slice(-5)}` : ""));
+      const rawDocDateCandidate = isBoeDoc
+        ? String(body.boeDate ?? body.docDate ?? nicTodayDmyIst())
+        : String(body.docDate ?? nicTodayDmyIst());
+      const docNo = sanitizeNicDocNo(rawDocNoCandidate);
+      const docDate = toDmyDateIst(rawDocDateCandidate);
 
       const rawFromPin =
         normalizePincode(body.fromPincode as string | number | undefined) ||
