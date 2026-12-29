@@ -17,6 +17,28 @@ export default function GlobalRouteError({
     );
 
   useEffect(() => {
+    // Log unexpected client/render failures silently to the ML System Error Log (deduplicated per session)
+    if (typeof window !== "undefined") {
+      try {
+        const logKey = `erp_err_logged_${msg.slice(0, 60)}`;
+        if (!window.sessionStorage.getItem(logKey)) {
+          window.sessionStorage.setItem(logKey, "1");
+          void fetch("/api/ml/error-log", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "log",
+              source: "ui:error.tsx",
+              message: msg,
+              errorCode: error?.digest || (isStaleChunkOrDeployment ? "CHUNK_LOAD_ERROR" : "REACT_RENDER_ERROR"),
+              context: { path: window.location.pathname },
+            }),
+          }).catch(() => {});
+        }
+      } catch {
+        // Ignore storage / logging errors
+      }
+    }
     // Auto-reload once cleanly if a browser tab held stale chunk hashes right after a server rebuild
     if (isStaleChunkOrDeployment && typeof window !== "undefined") {
       const key = "erp_chunk_auto_reloaded";
@@ -26,7 +48,7 @@ export default function GlobalRouteError({
         window.location.replace(`${window.location.pathname}?refresh=${Date.now()}`);
       }
     }
-  }, [isStaleChunkOrDeployment]);
+  }, [isStaleChunkOrDeployment, msg, error?.digest]);
 
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">

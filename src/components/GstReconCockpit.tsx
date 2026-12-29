@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 import { VoucherAlterationModal } from "./VoucherAlterationModal";
+import { GstMlExceptionsPanel } from "./GstMlExceptionsPanel";
 import { csvSafeCell } from "@/lib/csv-safe";
 
 function suggestGstSyncFix(note: string, period: string): string {
@@ -339,6 +340,7 @@ export function GstReconCockpit({
     setExchangeToText(isoToDmy(tIso));
   };
   const [showApiPathGuide, setShowApiPathGuide] = useState(false);
+  const [showMlExceptions, setShowMlExceptions] = useState(false);
   const [bulkSyncing, setBulkSyncing] = useState(false);
   const [bulkProgressText, setBulkProgressText] = useState("");
   const [bulkProgressPct, setBulkProgressPct] = useState(0);
@@ -2009,6 +2011,16 @@ export function GstReconCockpit({
               </select>
               <button
                 type="button"
+                onClick={() => setShowMlExceptions((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded px-2 py-1 font-bold transition ${
+                  showMlExceptions ? "bg-amber-400 text-slate-950" : "bg-amber-500/90 hover:bg-amber-400 text-slate-950"
+                }`}
+                title="Open GST Reconciliation ML Model & Heading-Wise Exceptions Report"
+              >
+                <Sparkles className="h-3 w-3" /> ML Exceptions
+              </button>
+              <button
+                type="button"
                 onClick={() => exportPeriodReconCsv(periodFilter)}
                 className="inline-flex items-center gap-1 rounded bg-white/15 hover:bg-white/25 px-2 py-1 font-semibold text-white"
                 title="Download CSV for active period (or All Periods)"
@@ -2917,6 +2929,21 @@ export function GstReconCockpit({
         </div>
         );
       })()}
+
+      {returnType !== "GSTR9_9C" && showMlExceptions && (
+        <GstMlExceptionsPanel
+          tenantId={tenantId}
+          entityId={entityId}
+          entityName={entityName}
+          returnType={activeApiReturnType}
+          fromDate={fromDate}
+          toDate={toDate}
+          allPeriodsMode={allPeriodsMode}
+          onStatus={onStatus}
+          onError={onError}
+          onClose={() => setShowMlExceptions(false)}
+        />
+      )}
 
       {/* TallyPrime-style Centered Downloading & Reconciling Progress Modal */}
       {bulkSyncing && (

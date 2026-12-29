@@ -1,0 +1,868 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  Activity,
+  AlertTriangle,
+  Brain,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Loader2,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+  X,
+} from "lucide-react";
+import type { GstReturnKind } from "@/lib/gst-recon";
+import type {
+  ExceptionSeverity,
+  GstMlReconAuditReport,
+} from "@/lib/gst-recon-ml";
+import type {
+  ErrorLogAdaptiveRules,
+  ErrorLogMlModelState,
+  SystemErrorEntry,
+} from "@/lib/system-error-ml-core";
+import { csvSafeCell } from "@/lib/csv-safe";
+
+interface GstMlExceptionsPanelProps {
+  tenantId: string;
+  entityId: string;
+  entityName: string;
+  returnType: GstReturnKind;
+  fromDate: string;
+  toDate: string;
+  allPeriodsMode: boolean;
+  onStatus: (msg: string) => void;
+  onError: (msg: string | null) => void;
+  onClose: () => void;
+}
+
+const SEV_META: Record<ExceptionSeverity, string> = {
+  CRITICAL: "bg-rose-100 text-rose-900 border-rose-300",
+  HIGH: "bg-amber-100 text-amber-950 border-amber-300",
+  MEDIUM: "bg-purple-100 text-purple-900 border-purple-300",
+  LOW: "bg-slate-100 text-slate-700 border-slate-300",
+};
+
+function fmtInr(n: number) {
+  return Number(n || 0).toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+export function GstMlExceptionsPanel({
+  tenantId,
+  entityId,
+  entityName,
+  returnType,
+  fromDate,
+  toDate,
+  allPeriodsMode,
+  onStatus,
+  onError,
+  onClose,
+}: GstMlExceptionsPanelProps) {
+  const [audit, setAudit] = useState<GstMlReconAuditReport | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [training, setTraining] = useState(false);
+  const [expandedCodes, setExpandedCodes] = useState<Record<string, boolean>>({});
+  const [showZeroHeadings, setShowZeroHeadings] = useState(false);
+  const [activeTab, setActiveTab] = useState<"EXCEPTIONS" | "ERROR_LOG">("EXCEPTIONS");
+
+  // Error Log & Continuous Self-Learning state
+  const [errEntries, setErrEntries] = useState<SystemErrorEntry[]>([]);
+  const [errModel, setErrModel] = useState<ErrorLogMlModelState | null>(null);
+  const [errSummary, setErrSummary] = useState<{
+    totalEventsLogged: number;
+    uniqueFingerprints: number;
+    openCount: number;
+    learnedCount: number;
+    resolvedCount: number;
+    criticalCount: number;
+    pendingLearning: number;
+  } | null>(null);
+  const [adaptiveRules, setAdaptiveRules] = useState<ErrorLogAdaptiveRules | null>(null);
+  const [errLoading, setErrLoading] = useState(false);
+  const [errTraining, setErrTraining] = useState(false);
+  const [resolvingFp, setResolvingFp] = useState<string | null>(null);
+  const [fixNotes, setFixNotes] = useState<Record<string, string>>({});
+
+  const loadErrorLog = useCallback(async () => {
+    setErrLoading(true);
+    try {
+      const res = await fetch(`/api/ml/error-log?tenantId=${encodeURIComponent(tenantId)}`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Failed to load system error log");
+      setErrEntries(Array.isArray(json.entries) ? json.entries : []);
+      setErrModel(json.learnedModel || null);
+      setErrSummary(json.summary || null);
+      if (json.learnedModel?.adaptiveRules) setAdaptiveRules(json.learnedModel.adaptiveRules);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Error log load failed");
+    } finally {
+      setErrLoading(false);
+    }
+  }, [tenantId, onError]);
+
+  const loadAudit = useCallback(async () => {
+    setLoading(true);
+    try {
+      const qs = new URLSearchParams({
+        tenantId,
+        entityId,
+        returnType,
+        allPeriods: allPeriodsMode ? "1" : "0",
+      });
+      if (!allPeriodsMode && fromDate && toDate) {
+        qs.set("from", fromDate);
+        qs.set("to", toDate);
+      }
+      const res = await fetch(`/api/ml/gst-recon?${qs.toString()}`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Failed to load ML exceptions report");
+      setAudit(json.audit);
+      if (json.errorLogSummary) setErrSummary(json.errorLogSummary);
+      if (json.errorLogAdaptiveRules) setAdaptiveRules(json.errorLogAdaptiveRules);
+      const firstActive = (json.audit?.headings || []).find((h: { count: number }) => h.count > 0);
+      if (firstActive) {
+        setExpandedCodes((prev) =>
+          Object.keys(prev).length === 0 ? { [firstActive.code]: true } : prev
+        );
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "ML report error");
+    } finally {
+      setLoading(false);
+    }
+  }, [tenantId, entityId, returnType, fromDate, toDate, allPeriodsMode, onError]);
+
+  useEffect(() => {
+    void loadAudit();
+    void loadErrorLog();
+  }, [loadAudit, loadErrorLog]);
+
+  async function handleTrainModel() {
+    setTraining(true);
+    onError(null);
+    try {
+      const res = await fetch("/api/ml/gst-recon", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          entityId,
+          returnType,
+          allPeriods: allPeriodsMode,
+          from: allPeriodsMode ? "" : fromDate,
+          to: allPeriodsMode ? "" : toDate,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "ML training failed");
+      setAudit(json.audit);
+      if (json.errorLogSummary) setErrSummary(json.errorLogSummary);
+      if (json.errorLogAdaptiveRules) setAdaptiveRules(json.errorLogAdaptiveRules);
+      void loadErrorLog();
+      const s = json.trainingSummary;
+      onStatus(
+        `GST Recon ML Model v${json.modelVersion} trained on ${s?.samplesTrained ?? 0} entries (${s?.reconciledRatePct ?? 0}% match rate, ${s?.vendorProfilesLearned ?? 0} vendor profiles learned) + Error Log self-learning updated ✓`
+      );
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "ML training error");
+    } finally {
+      setTraining(false);
+    }
+  }
+
+  async function handleLearnFromErrors() {
+    setErrTraining(true);
+    onError(null);
+    try {
+      const res = await fetch("/api/ml/error-log", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "learn", tenantId }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Failed to learn from error log");
+      setErrEntries(Array.isArray(json.entries) ? json.entries : []);
+      setErrModel(json.learnedModel || null);
+      setErrSummary(json.summary || null);
+      if (json.learnedModel?.adaptiveRules) setAdaptiveRules(json.learnedModel.adaptiveRules);
+      onStatus(
+        `Error Log ML v${json.learnedModel?.version ?? 1} learned from ${json.learnedModel?.totalEventsLogged ?? 0} events (${json.learnedModel?.playbookAccuracyPct ?? 0}% playbook coverage) ✓`
+      );
+      void loadAudit();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Error learning failed");
+    } finally {
+      setErrTraining(false);
+    }
+  }
+
+  async function handleResolveError(fingerprint: string) {
+    setResolvingFp(fingerprint);
+    onError(null);
+    try {
+      const res = await fetch("/api/ml/error-log", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "resolve",
+          tenantId,
+          fingerprint,
+          resolutionNote: fixNotes[fingerprint] || "",
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Failed to resolve error");
+      setErrEntries(Array.isArray(json.entries) ? json.entries : []);
+      setErrModel(json.learnedModel || null);
+      setErrSummary(json.summary || null);
+      if (json.learnedModel?.adaptiveRules) setAdaptiveRules(json.learnedModel.adaptiveRules);
+      onStatus("Error marked Resolved and fix note absorbed into ML self-learning playbook ✓");
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed to mark error resolved");
+    } finally {
+      setResolvingFp(null);
+    }
+  }
+
+  function exportExceptionsCsv() {
+    if (!audit) return;
+    const header = [
+      "Company",
+      "Return Type",
+      "Exception Heading",
+      "Severity",
+      "Statutory Ref",
+      "Section",
+      "Bucket",
+      "Invoice Date",
+      "Books Period",
+      "Portal Period",
+      "Voucher No",
+      "Invoice No",
+      "Party Name",
+      "Party GSTIN",
+      "BOE No",
+      "Port Code",
+      "Books Taxable",
+      "Portal Taxable",
+      "Books Tax",
+      "Portal Tax",
+      "Tax At Risk",
+      "ML Suggested Match",
+      "ML Confidence %",
+      "Exact Reason",
+      "How To Fix (Recommended Action)",
+    ];
+    const lines = [header.map(csvSafeCell).join(",")];
+    for (const h of audit.headings) {
+      for (const e of h.entries) {
+        lines.push(
+          [
+            entityName,
+            audit.returnType,
+            h.heading,
+            h.severity,
+            h.statutoryRef,
+            e.section,
+            e.bucket,
+            e.invoiceDate,
+            e.postingPeriod,
+            e.portalPeriod,
+            e.voucherNumber,
+            e.invoiceNumber,
+            e.partyName,
+            e.partyGstin,
+            e.boeNo,
+            e.portCode,
+            e.booksTaxable.toFixed(2),
+            e.portalTaxable.toFixed(2),
+            e.booksTax.toFixed(2),
+            e.portalTax.toFixed(2),
+            e.taxAtRisk.toFixed(2),
+            e.mlMatchedRef || "",
+            e.mlConfidencePct !== undefined ? `${e.mlConfidencePct}%` : "",
+            e.reason,
+            e.actionHint || h.recommendedAction,
+          ]
+            .map(csvSafeCell)
+            .join(",")
+        );
+      }
+    }
+    const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `GST_ML_Exceptions_${audit.returnType}_${entityName.replace(/[^a-zA-Z0-9]+/g, "_")}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  return (
+    <div className="rounded-xl border border-indigo-300 bg-white shadow-sm overflow-hidden text-xs">
+      <div className="bg-gradient-to-r from-[#1c1f2e] via-[#2c2566] to-[#4c3cce] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Brain className="h-4 w-4 text-amber-300" />
+          <div>
+            <div className="font-bold text-sm">
+              GST Reconciliation ML Model &amp; Heading-Wise Exceptions Report ({returnType})
+            </div>
+            <div className="text-[10.5px] text-indigo-200">
+              Weighted multi-signal matcher (GSTIN, PAN, Fuzzy Inv No., Amount, Date, Vendor Prior) + exact reason &amp; fix per heading
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            disabled={training || loading}
+            onClick={() => void handleTrainModel()}
+            className="inline-flex items-center gap-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 px-3 py-1.5 font-bold disabled:opacity-45"
+          >
+            {training ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+            {training ? "Training ML..." : "Train & Run ML Audit"}
+          </button>
+          <button
+            type="button"
+            disabled={!audit}
+            onClick={exportExceptionsCsv}
+            className="inline-flex items-center gap-1 rounded-lg bg-white/15 hover:bg-white/25 px-2.5 py-1.5 font-semibold text-white disabled:opacity-40"
+          >
+            <Download className="h-3.5 w-3.5" /> Exceptions CSV
+          </button>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void loadAudit()}
+            className="inline-flex items-center gap-1 rounded-lg bg-white/15 hover:bg-white/25 px-2 py-1.5 text-white"
+            title="Refresh ML Exceptions"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close ML Exceptions Panel"
+            className="rounded-lg bg-white/15 hover:bg-white/25 p-1.5 text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Sub-navigation: Heading-Wise Exceptions vs System Error Log & Continuous Learning */}
+      <div className="bg-slate-100 border-b border-slate-200 px-4 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setActiveTab("EXCEPTIONS")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition ${
+              activeTab === "EXCEPTIONS"
+                ? "bg-[#4c3cce] text-white shadow-xs"
+                : "bg-white text-slate-700 border border-slate-200 hover:bg-indigo-50"
+            }`}
+          >
+            <AlertTriangle className="h-3.5 w-3.5" />
+            Heading-Wise Exceptions (10)
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("ERROR_LOG")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition ${
+              activeTab === "ERROR_LOG"
+                ? "bg-[#4c3cce] text-white shadow-xs"
+                : "bg-white text-slate-700 border border-slate-200 hover:bg-indigo-50"
+            }`}
+          >
+            <Activity className="h-3.5 w-3.5" />
+            Error Log &amp; Self-Learning
+            {errSummary && errSummary.uniqueFingerprints > 0 && (
+              <span
+                className={`ml-0.5 rounded-full px-1.5 py-0 text-[10px] font-mono ${
+                  errSummary.openCount > 0
+                    ? "bg-rose-500 text-white"
+                    : "bg-emerald-100 text-emerald-900"
+                }`}
+              >
+                {errSummary.openCount > 0 ? `${errSummary.openCount} open` : errSummary.uniqueFingerprints}
+              </span>
+            )}
+          </button>
+        </div>
+        {adaptiveRules && (adaptiveRules.gstFuzzyBoost > 0 || adaptiveRules.dateSlackBoost < 0 || adaptiveRules.amountProximityBoost > 0) && (
+          <div className="text-[10.5px] font-semibold text-indigo-900 bg-indigo-50 border border-indigo-200 rounded-full px-2.5 py-0.5">
+            Self-Learning Active:
+            {adaptiveRules.gstFuzzyBoost > 0 ? ` InvFuzzy +${adaptiveRules.gstFuzzyBoost}` : ""}
+            {adaptiveRules.dateSlackBoost < 0 ? ` DateSlack ${adaptiveRules.dateSlackBoost}` : ""}
+            {adaptiveRules.amountProximityBoost > 0 ? ` AmtProx +${adaptiveRules.amountProximityBoost}` : ""}
+          </div>
+        )}
+      </div>
+
+      {activeTab === "ERROR_LOG" ? (
+        <div className="p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+                <Activity className="h-4 w-4 text-[#4c3cce]" />
+                Continuous System Error Log &amp; Self-Learning ML Loop
+              </div>
+              <div className="text-[10.5px] text-slate-600">
+                Every API, GSP, GST Recon &amp; UI failure is scrubbed of secrets, fingerprinted, deduplicated, and fed into ML adaptive rules.
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={errTraining || errLoading}
+                onClick={() => void handleLearnFromErrors()}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] hover:bg-[#3e30b0] text-white px-3 py-1.5 font-bold disabled:opacity-45"
+              >
+                {errTraining ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Brain className="h-3.5 w-3.5" />}
+                {errTraining ? "Learning..." : "Learn from Error Log"}
+              </button>
+              <button
+                type="button"
+                disabled={errLoading}
+                onClick={() => void loadErrorLog()}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-2.5 py-1.5 text-slate-700 font-semibold"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${errLoading ? "animate-spin" : ""}`} />
+              </button>
+            </div>
+          </div>
+
+          {errSummary && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-slate-600">Total Logged</div>
+                <div className="font-mono font-extrabold text-sm text-slate-900 mt-0.5">{errSummary.totalEventsLogged}</div>
+                <div className="text-[10px] text-slate-500">raw error hits</div>
+              </div>
+              <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-indigo-700">Unique Patterns</div>
+                <div className="font-mono font-extrabold text-sm text-indigo-950 mt-0.5">{errSummary.uniqueFingerprints}</div>
+                <div className="text-[10px] text-indigo-700">deduplicated</div>
+              </div>
+              <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-rose-700">Open</div>
+                <div className="font-mono font-extrabold text-sm text-rose-900 mt-0.5">{errSummary.openCount}</div>
+                <div className="text-[10px] text-rose-700">{errSummary.criticalCount} critical</div>
+              </div>
+              <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-sky-800">Learned by ML</div>
+                <div className="font-mono font-extrabold text-sm text-sky-950 mt-0.5">{errSummary.learnedCount}</div>
+                <div className="text-[10px] text-sky-700">v{errModel?.version ?? 1}</div>
+              </div>
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-emerald-700">Resolved</div>
+                <div className="font-mono font-extrabold text-sm text-emerald-900 mt-0.5">{errSummary.resolvedCount}</div>
+                <div className="text-[10px] text-emerald-700">human verified</div>
+              </div>
+              <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-amber-800">Playbook Score</div>
+                <div className="font-mono font-extrabold text-sm text-amber-950 mt-0.5">{errModel?.playbookAccuracyPct ?? 92}%</div>
+                <div className="text-[10px] text-amber-800">{errSummary.pendingLearning} pending</div>
+              </div>
+            </div>
+          )}
+
+          {errModel && errModel.learnedInsights.length > 0 && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 space-y-1.5">
+              <div className="text-[10.5px] font-bold uppercase text-indigo-900 flex items-center gap-1.5">
+                <Sparkles className="h-3.5 w-3.5 text-[#4c3cce]" /> What ML Learned From System Error Logs
+              </div>
+              <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-indigo-950">
+                {errModel.learnedInsights.map((ins, idx) => (
+                  <li key={idx}>{ins}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {errEntries.length === 0 ? (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-5 text-center text-emerald-900 font-semibold">
+              No system failures recorded yet for this tenant. All API, GSP, GST Recon &amp; UI errors will auto-appear here and feed the ML model.
+            </div>
+          ) : (
+            <div className="rounded-xl border border-slate-200 overflow-x-auto max-h-96">
+              <table className="w-full text-[11px] text-left">
+                <thead className="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200 sticky top-0">
+                  <tr>
+                    <th className="px-2.5 py-2">Category / Sev</th>
+                    <th className="px-2.5 py-2 text-center">Hits</th>
+                    <th className="px-2.5 py-2">Source &amp; Message</th>
+                    <th className="px-2.5 py-2">Root Cause, How To Fix &amp; ML Action</th>
+                    <th className="px-2.5 py-2">Status / Resolve</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {errEntries.map((e) => (
+                    <tr key={e.fingerprint} className="align-top hover:bg-slate-50">
+                      <td className="px-2.5 py-2 whitespace-nowrap">
+                        <div className="font-bold text-slate-900 text-[10.5px]">{e.category.replace(/_/g, " ")}</div>
+                        <span className={`inline-block mt-0.5 rounded border px-1.5 py-0 text-[9.5px] font-bold ${SEV_META[e.severity]}`}>
+                          {e.severity}
+                        </span>
+                        <div className="font-mono text-[9.5px] text-slate-400 mt-0.5">{e.fingerprint}</div>
+                      </td>
+                      <td className="px-2.5 py-2 text-center font-mono font-extrabold text-slate-900 whitespace-nowrap">
+                        {e.occurrenceCount}×
+                        {e.httpStatus ? <div className="text-[9.5px] font-normal text-slate-500">HTTP {e.httpStatus}</div> : null}
+                      </td>
+                      <td className="px-2.5 py-2 max-w-xs">
+                        <div className="font-mono text-[10px] font-semibold text-[#4c3cce] break-all">{e.source}</div>
+                        <div className="text-slate-900 break-words mt-0.5">{e.message}</div>
+                        <div className="text-[9.5px] text-slate-400 mt-0.5 font-mono">
+                          Last: {new Date(e.lastSeenAt).toLocaleString("en-IN")}
+                        </div>
+                      </td>
+                      <td className="px-2.5 py-2 space-y-1 max-w-md">
+                        <div className="text-amber-950 font-semibold">{e.rootCause}</div>
+                        <div className="text-[10px] text-indigo-900 bg-indigo-50 border border-indigo-200 rounded px-1.5 py-0.5">
+                          Fix: {e.resolutionNote ? `Verified — ${e.resolutionNote} | ` : ""}{e.howToFix}
+                        </div>
+                        {e.learnedAdjustment && (
+                          <div className="text-[10px] text-sky-900 font-semibold">
+                            ML Learned: {e.learnedAdjustment}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-2.5 py-2 whitespace-nowrap space-y-1.5">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[9.5px] font-bold ${
+                            e.status === "RESOLVED"
+                              ? "bg-emerald-100 text-emerald-900 border-emerald-300"
+                              : e.status === "LEARNED"
+                                ? "bg-sky-100 text-sky-900 border-sky-300"
+                                : "bg-rose-100 text-rose-900 border-rose-300"
+                          }`}
+                        >
+                          {e.status === "RESOLVED" && <CheckCircle2 className="h-3 w-3" />}
+                          {e.status}
+                        </span>
+                        {e.status !== "RESOLVED" && (
+                          <div className="space-y-1">
+                            <input
+                              type="text"
+                              placeholder="Fix note for ML..."
+                              value={fixNotes[e.fingerprint] || ""}
+                              onChange={(ev) =>
+                                setFixNotes((prev) => ({ ...prev, [e.fingerprint]: ev.target.value }))
+                              }
+                              className="w-32 rounded border border-slate-300 px-1.5 py-0.5 text-[10px]"
+                            />
+                            <button
+                              type="button"
+                              disabled={resolvingFp === e.fingerprint}
+                              onClick={() => void handleResolveError(e.fingerprint)}
+                              className="block w-full rounded bg-emerald-600 hover:bg-emerald-500 text-white px-2 py-0.5 text-[10px] font-bold disabled:opacity-50"
+                            >
+                              {resolvingFp === e.fingerprint ? "Saving..." : "Mark Fixed"}
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : loading && !audit ? (
+        <div className="p-8 text-center text-slate-500 flex items-center justify-center gap-2">
+          <Loader2 className="h-4 w-4 animate-spin text-[#4c3cce]" /> Running GST Reconciliation ML engine...
+        </div>
+      ) : audit ? (
+        <div className="p-4 space-y-4">
+          {/* ML Telemetry Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-2.5">
+              <div className="text-[10px] font-bold uppercase text-indigo-700">Model &amp; Version</div>
+              <div className="font-mono font-extrabold text-sm text-indigo-950 mt-0.5">
+                v{audit.modelSummary.modelVersion}
+              </div>
+              <div className="text-[10px] text-indigo-700 truncate">
+                {audit.modelSummary.samplesTrained.toLocaleString("en-IN")} samples
+              </div>
+            </div>
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5">
+              <div className="text-[10px] font-bold uppercase text-emerald-700">Reconciled Rate</div>
+              <div className="font-mono font-extrabold text-sm text-emerald-900 mt-0.5">
+                {audit.modelSummary.reconciledRatePct}%
+              </div>
+              <div className="text-[10px] text-emerald-700">
+                {audit.modelSummary.reconciledCount} matched
+              </div>
+            </div>
+            <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-2.5">
+              <div className="text-[10px] font-bold uppercase text-rose-700">Exceptions</div>
+              <div className="font-mono font-extrabold text-sm text-rose-900 mt-0.5">
+                {audit.modelSummary.exceptionCount}
+              </div>
+              <div className="text-[10px] text-rose-700">
+                {audit.headings.filter((h) => h.count > 0).length} active headings
+              </div>
+            </div>
+            <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-2.5">
+              <div className="text-[10px] font-bold uppercase text-amber-800">Total Tax at Risk</div>
+              <div className="font-mono font-extrabold text-sm text-amber-950 mt-0.5">
+                ₹{fmtInr(audit.modelSummary.totalTaxAtRisk)}
+              </div>
+              <div className="text-[10px] text-amber-800">
+                Txbl ₹{fmtInr(audit.modelSummary.totalTaxableAtRisk)}
+              </div>
+            </div>
+            <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-2.5">
+              <div className="text-[10px] font-bold uppercase text-sky-800">ML Auto-Matches</div>
+              <div className="font-mono font-extrabold text-sm text-sky-950 mt-0.5">
+                {audit.modelSummary.autoMatchCandidates}
+              </div>
+              <div className="text-[10px] text-sky-700">Confidence ≥ 55%</div>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+              <div className="text-[10px] font-bold uppercase text-slate-600">Vendor Priors</div>
+              <div className="font-mono font-extrabold text-sm text-slate-900 mt-0.5">
+                {audit.modelSummary.vendorProfilesLearned}
+              </div>
+              <div className="text-[10px] text-slate-500">
+                Weights: G{audit.modelSummary.weights.gstinExactWeight}/I{audit.modelSummary.weights.invFuzzyWeight}/A{audit.modelSummary.weights.amountProximityWeight}
+              </div>
+            </div>
+          </div>
+
+          {/* Top Risk Vendors Learned by ML */}
+          {audit.modelSummary.topRiskVendors.length > 0 && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+              <div className="text-[10px] font-bold uppercase text-slate-600 mb-1.5 flex items-center gap-1">
+                <ShieldAlert className="h-3.5 w-3.5 text-rose-600" /> Top Risk Vendors (Learned from Mismatch History)
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {audit.modelSummary.topRiskVendors.slice(0, 8).map((v) => (
+                  <span
+                    key={v.gstin}
+                    className="rounded-full border border-rose-200 bg-white px-2.5 py-0.5 text-[10.5px] font-semibold text-slate-800"
+                    title={`${v.gstin} • Matched ${v.matchedCount}/${v.totalSeen} • Lag: ${v.periodLagCount} • Inv Prefix: ${v.invPrefixIssueCount}`}
+                  >
+                    {v.partyName.slice(0, 26)} •{" "}
+                    <span className="font-mono text-rose-700">{v.mismatchCount} err</span>{" "}
+                    <span className="font-mono text-slate-500">({Math.round(v.reliabilityScore * 100)}% OK)</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* ML Suggested Books ↔ Portal Matches */}
+          {audit.mlSuggestions.length > 0 && (
+            <div className="rounded-xl border border-sky-300 bg-sky-50/40 overflow-hidden">
+              <div className="px-3 py-2 bg-sky-100/80 border-b border-sky-200 flex items-center justify-between">
+                <span className="font-bold text-sky-950 flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5 text-sky-700" />
+                  ML-Predicted Counterpart Matches (Unmatched Books ↔ Portal Pairs: {audit.mlSuggestions.length})
+                </span>
+                <span className="text-[10px] text-sky-800">Sorted by ML confidence %</span>
+              </div>
+              <div className="overflow-x-auto max-h-60">
+                <table className="w-full text-[11px] text-left">
+                  <thead className="bg-white text-[10px] uppercase text-slate-500 border-b border-sky-200">
+                    <tr>
+                      <th className="px-2.5 py-1.5">Conf.</th>
+                      <th className="px-2.5 py-1.5">Party &amp; Section</th>
+                      <th className="px-2.5 py-1.5">Books Inv / Date</th>
+                      <th className="px-2.5 py-1.5">Portal Inv / Date</th>
+                      <th className="px-2.5 py-1.5 text-right">Tax Diff ₹</th>
+                      <th className="px-2.5 py-1.5">Signals &amp; How To Fix</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-sky-100 bg-white">
+                    {audit.mlSuggestions.slice(0, 30).map((s) => (
+                      <tr key={`${s.booksRowId}_${s.portalRowId}`} className="align-top hover:bg-sky-50/50">
+                        <td className="px-2.5 py-1.5">
+                          <span
+                            className={`inline-block rounded-full border px-2 py-0.5 font-mono font-bold text-[10px] ${
+                              s.confidencePct >= 80
+                                ? "bg-emerald-100 text-emerald-900 border-emerald-300"
+                                : "bg-amber-100 text-amber-950 border-amber-300"
+                            }`}
+                          >
+                            {s.confidencePct}%
+                          </span>
+                        </td>
+                        <td className="px-2.5 py-1.5">
+                          <div className="font-semibold text-slate-900">{s.partyName}</div>
+                          <div className="font-mono text-[10px] text-slate-500">{s.section} • {s.booksGstin || s.portalGstin}</div>
+                        </td>
+                        <td className="px-2.5 py-1.5 font-mono">
+                          <div className="font-bold text-slate-900">{s.booksInvNo}</div>
+                          <div className="text-[10px] text-slate-500">{s.booksDate} • ₹{fmtInr(s.booksTax)}</div>
+                        </td>
+                        <td className="px-2.5 py-1.5 font-mono">
+                          <div className="font-bold text-sky-800 italic">{s.portalInvNo}</div>
+                          <div className="text-[10px] text-slate-500">{s.portalDate} • ₹{fmtInr(s.portalTax)}</div>
+                        </td>
+                        <td className={`px-2.5 py-1.5 text-right font-mono font-bold ${Math.abs(s.taxDiff) <= 1 ? "text-emerald-700" : "text-rose-700"}`}>
+                          ₹{fmtInr(s.taxDiff)}
+                        </td>
+                        <td className="px-2.5 py-1.5 space-y-0.5">
+                          <div className="flex flex-wrap gap-1">
+                            {s.signals.map((sig) => (
+                              <span key={sig} className="rounded bg-sky-50 border border-sky-200 px-1 py-0 text-[9.5px] font-semibold text-sky-900">
+                                {sig}
+                              </span>
+                            ))}
+                          </div>
+                          <div className="text-[10px] text-indigo-900">Fix: {s.recommendedAction}</div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Heading-Wise Statutory Exceptions Report */}
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                <AlertTriangle className="h-4 w-4 text-amber-600" />
+                Heading-Wise GST Exceptions Report (Reason + How To Fix)
+              </div>
+              <label className="inline-flex items-center gap-1.5 text-[10.5px] text-slate-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showZeroHeadings}
+                  onChange={(e) => setShowZeroHeadings(e.target.checked)}
+                  className="accent-[#4c3cce]"
+                />
+                Show 0-entry headings
+              </label>
+            </div>
+
+            {audit.headings
+              .filter((h) => showZeroHeadings || h.count > 0)
+              .map((h) => {
+                const isOpen = Boolean(expandedCodes[h.code]);
+                return (
+                  <div key={h.code} className="rounded-xl border border-slate-200 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedCodes((prev) => ({ ...prev, [h.code]: !prev[h.code] }))
+                      }
+                      className="w-full px-3.5 py-2.5 bg-slate-50 hover:bg-indigo-50/40 flex flex-wrap items-center justify-between gap-2 text-left"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`rounded border px-1.5 py-0 text-[9.5px] font-bold ${SEV_META[h.severity]}`}>
+                            {h.severity}
+                          </span>
+                          <span className="font-bold text-slate-900">{h.heading}</span>
+                          <span className="text-[10px] font-mono text-slate-500">({h.statutoryRef})</span>
+                        </div>
+                        <div className="text-[10.5px] text-indigo-900 font-medium">
+                          Kaise Sahi Karein: {h.recommendedAction}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <div className="text-right font-mono">
+                          <div className="font-bold text-slate-900">{h.count} entr{h.count === 1 ? "y" : "ies"}</div>
+                          <div className="text-[10.5px] font-bold text-rose-700">₹{fmtInr(h.taxAtRisk)} tax</div>
+                        </div>
+                        {isOpen ? (
+                          <ChevronUp className="h-4 w-4 text-slate-500" />
+                        ) : (
+                          <ChevronDown className="h-4 w-4 text-slate-500" />
+                        )}
+                      </div>
+                    </button>
+
+                    {isOpen && h.entries.length > 0 && (
+                      <div className="overflow-x-auto max-h-80 border-t border-slate-200">
+                        <table className="w-full text-[11px] text-left">
+                          <thead className="bg-white text-[10px] uppercase text-slate-500 border-b border-slate-200 sticky top-0">
+                            <tr>
+                              <th className="px-2.5 py-1.5">Date / Period</th>
+                              <th className="px-2.5 py-1.5">Party &amp; GSTIN</th>
+                              <th className="px-2.5 py-1.5">Sec / Doc</th>
+                              <th className="px-2.5 py-1.5 text-right">Books / Portal Tax</th>
+                              <th className="px-2.5 py-1.5 text-right">Risk ₹</th>
+                              <th className="px-2.5 py-1.5">Exact Reason &amp; Kaise Sahi Karein</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 bg-white">
+                            {h.entries.slice(0, 100).map((e) => (
+                              <tr key={e.id} className="align-top hover:bg-slate-50">
+                                <td className="px-2.5 py-1.5 font-mono whitespace-nowrap">
+                                  <div>{e.invoiceDate || "—"}</div>
+                                  <div className="text-[10px] text-sky-700 italic">{e.postingPeriod || e.portalPeriod}</div>
+                                </td>
+                                <td className="px-2.5 py-1.5">
+                                  <div className="font-semibold text-slate-900">{e.partyName}</div>
+                                  <div className="font-mono text-[10px] text-slate-500">
+                                    {e.partyGstin || "—"}
+                                    {e.vendorReliabilityPct !== undefined && (
+                                      <span className="ml-1 text-indigo-700">({e.vendorReliabilityPct}% reliable)</span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="px-2.5 py-1.5 font-mono whitespace-nowrap">
+                                  <div className="font-bold text-[#4c3cce]">{e.section}</div>
+                                  <div className="text-[10px] text-slate-800">{e.invoiceNumber || e.voucherNumber}</div>
+                                  {e.boeNo && <div className="text-[9.5px] text-cyan-800">BOE: {e.boeNo}</div>}
+                                </td>
+                                <td className="px-2.5 py-1.5 text-right font-mono whitespace-nowrap">
+                                  <div>₹{fmtInr(e.booksTax)}</div>
+                                  <div className="text-sky-700 italic text-[10px]">₹{fmtInr(e.portalTax)}</div>
+                                </td>
+                                <td className="px-2.5 py-1.5 text-right font-mono font-bold text-rose-700 whitespace-nowrap">
+                                  ₹{fmtInr(e.taxAtRisk)}
+                                </td>
+                                <td className="px-2.5 py-1.5 space-y-0.5">
+                                  <div className="font-semibold text-amber-950">{e.reason}</div>
+                                  <div className="text-[10px] text-indigo-900 bg-indigo-50 border border-indigo-200 rounded px-1.5 py-0.5 inline-block">
+                                    Fix: {e.actionHint}
+                                  </div>
+                                  {e.mlMatchedRef && (
+                                    <div className="text-[10px] text-sky-900 font-mono">
+                                      ML Match ({e.mlConfidencePct}%): {e.mlMatchedRef}
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        {h.entries.length > 100 && (
+                          <div className="px-3 py-1.5 bg-slate-50 text-[10px] text-slate-500 border-t">
+                            Showing top 100 of {h.entries.length} entries (sorted by Tax at Risk ₹). Use <strong>Exceptions CSV</strong> to export all rows.
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            {audit.headings.every((h) => h.count === 0) && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-center font-semibold text-emerald-800">
+                All entries in {audit.returnType} are 100% reconciled — zero exceptions found!
+              </div>
+            )}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

@@ -24,6 +24,7 @@ import { calculatePinToPinDistance } from "@/lib/pincode-distance";
 import { extractPincodeFromText, isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
 import { checkPeriodAgainstMinGst } from "@/lib/gst-reg-date";
 import { resolveEntityGstRegistrationDate } from "@/lib/gst-reg-date-server";
+import { logSystemErrorSafe } from "@/lib/system-error-log";
 
 function currentGstRetPeriod(): string {
   const now = new Date(Date.now() + 330 * 60_000);
@@ -68,6 +69,7 @@ export async function POST(request: Request) {
 
   let loadedAuthorizedEntity = false;
   let loadedEntityId = "";
+  let loadedTenantId = "";
   let loadedEntityFlags: Record<string, unknown> = {};
   if (typeof body.entityId === "string" && body.entityId) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.entityId)) {
@@ -96,6 +98,7 @@ export async function POST(request: Request) {
     }
     loadedAuthorizedEntity = true;
     loadedEntityId = ent.id;
+    loadedTenantId = ent.tenant_id;
     savedGstin = ent.gstin ?? "";
     savedEwayUser = ent.eway_username ?? "";
     savedEwayPass = decryptSecret(ent.eway_password_enc);
@@ -168,6 +171,7 @@ export async function POST(request: Request) {
     return null;
   };
 
+  const executeGspSwitch = async (): Promise<NextResponse> => {
   switch (body.action) {
     case "ewaybill_generate": {
       const isInward = body.supplyType === "I";
@@ -2013,5 +2017,46 @@ export async function POST(request: Request) {
 
     default:
       return NextResponse.json({ error: `Unsupported GSP action: ${body.action}` }, { status: 400 });
+  }
+  };
+
+  try {
+    const response = await executeGspSwitch();
+    if (!response.ok) {
+      try {
+        const cloneJson = (await response.clone().json().catch(() => null)) as Record<string, unknown> | null;
+        const errMsg =
+          (typeof cloneJson?.error === "string" && cloneJson.error) ||
+          (typeof cloneJson?.note === "string" && cloneJson.note) ||
+          `GSP action ${body.action} failed with HTTP ${response.status}`;
+        void logSystemErrorSafe({
+          tenantId: loadedTenantId || null,
+          source: `api/gst/gsp:${body.action}`,
+          message: errMsg,
+          httpStatus: response.status,
+          errorCode: cloneJson?.skippedBeforeRegDate ? "PRE_REG_DATE_BLOCKED" : undefined,
+          context: {
+            action: body.action,
+            retPeriod: body.retPeriod ?? body.returnPeriod,
+            testMode,
+          },
+        });
+      } catch {
+        // Non-blocking error telemetry
+      }
+    }
+    return response;
+  } catch (err) {
+    await logSystemErrorSafe({
+      tenantId: loadedTenantId || null,
+      source: `api/gst/gsp:${body.action}`,
+      message: err,
+      httpStatus: 500,
+      context: { action: body.action, testMode },
+    });
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Unexpected GSP server failure" },
+      { status: 500 }
+    );
   }
 }

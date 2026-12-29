@@ -47,17 +47,57 @@ export function RealtimeRoot({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     ensureCryptoRandomUuid();
+    // Global non-blocking browser failure capture → feeds System Error Log & Continuous ML Learner
+    const seen = new Set<string>();
+    let sentCount = 0;
+    const reportClientError = (source: string, message: string, errorCode?: string) => {
+      if (sentCount >= 5) return;
+      const trimmed = (message || "").trim();
+      if (!trimmed || /error-log|ResizeObserver loop/i.test(trimmed)) return;
+      const key = `${source}|${trimmed.slice(0, 80)}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      sentCount += 1;
+      void fetch("/api/ml/error-log", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "log",
+          source,
+          message: trimmed.slice(0, 350),
+          errorCode,
+          context: { path: window.location.pathname },
+        }),
+      }).catch(() => {});
+    };
+    const onWinErr = (ev: ErrorEvent) => {
+      if (!ev?.message) return;
+      reportClientError("ui:window.onerror", ev.message, "WINDOW_ERROR");
+    };
+    const onRejection = (ev: PromiseRejectionEvent) => {
+      const msg = ev?.reason instanceof Error ? ev.reason.message : String(ev?.reason || "");
+      if (!msg) return;
+      reportClientError("ui:unhandledrejection", msg, "UNHANDLED_REJECTION");
+    };
+    window.addEventListener("error", onWinErr);
+    window.addEventListener("unhandledrejection", onRejection);
+
     const realtimeUrl = process.env.NEXT_PUBLIC_NEON_REALTIME_URL ?? "";
-    if (!realtimeUrl) return;
-    try {
-      const instance = createRealtimeClient({
-        url: realtimeUrl,
-        parsers: { ...drizzleParsers },
-      });
-      setClient(instance);
-    } catch (err) {
-      console.warn("[RealtimeRoot] Realtime client disabled in this context:", err);
+    if (realtimeUrl) {
+      try {
+        const instance = createRealtimeClient({
+          url: realtimeUrl,
+          parsers: { ...drizzleParsers },
+        });
+        setClient(instance);
+      } catch (err) {
+        console.warn("[RealtimeRoot] Realtime client disabled in this context:", err);
+      }
     }
+    return () => {
+      window.removeEventListener("error", onWinErr);
+      window.removeEventListener("unhandledrejection", onRejection);
+    };
   }, []);
 
   if (!client) {
