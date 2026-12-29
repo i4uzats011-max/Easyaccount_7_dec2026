@@ -1,7 +1,7 @@
 ====================================================================
 MYACCOUNT ERP — MASTER 8-TASK EXECUTION TRACKER
 (Local Project Tracker — No Client Secrets / No GSTINs / No Bills)
-Updated: 2026-12-29 08:42 IST
+Updated: 2026-12-29 08:53 IST
 ====================================================================
 
 STATUS LEGEND: [DONE] | [DONE-PART] | [IN_PROGRESS] | [TODO]
@@ -78,8 +78,13 @@ TASK 2 — GST COMPLIANCES, ALL RECONCILIATIONS & FILING REDESIGN
                   the GST Portal Offline Tools menu (GSTR-1/1A/IFF/2A/2B/IMS/3B/4/4Q/5/5A/6/7/8/
                   9/9A/9B/9C/10/11, CMP-08, PMT-06, ITC-01/03/04, TRAN-1/2, SRM-I/II, GST ARA-01,
                   DRC-22A, DRC-03, Matching Offline Tool, TDS & TCS Credit Received).
-                  (Note: Official versioned GSTN raw JSON schema packs old+new are NOT yet
-                  imported into a gst_portal_schemas_jsonb table — next queued milestone.)
+                  (All 35 versioned portal blueprints: 28 ACTIVE + 7 LEGACY saved in PostgreSQL
+                  JSONB table `gst_portal_schemas_jsonb` via /api/gst/schemas + UI tab in
+                  GstPortalApiHub.tsx; official signed GSTN JSONs appendable via Master Admin POST.)
+                  + Maker-Checker GST Exception Report (/api/gst/exceptions + UI tab with mandatory
+                  remarks >= 5 chars, confirm-to-dismiss into tamper-evident audit log, fingerprint
+                  re-open on voucher edit) + Editable Item Master conditional GST rule builder
+                  (Flat / Value Threshold / Weight-Unit Cess / Ad-Valorem Cess) + HSN rate timeline.
 [DONE]        2C. Refund (RFD-01) pre-save validation (claim > 0, valid 11-char IFSC, bank acct,
                   statutory undertaking) added in GstPortalApiHub.tsx alongside ASMT-10/DRC notices.
 

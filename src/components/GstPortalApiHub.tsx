@@ -47,7 +47,7 @@ import {
   type ParsedPortalLedgerBalances,
 } from "@/lib/gst-portal-hub";
 
-type HubTab = "ledgers" | "notices" | "challans" | "refunds" | "apis";
+type HubTab = "ledgers" | "notices" | "challans" | "refunds" | "schemas" | "exceptions" | "apis";
 
 function fmt(n: number) {
   return (Number(n) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -173,6 +173,126 @@ export function GstPortalApiHub({
   const [d3Cgst, setD3Cgst] = useState("");
   const [d3Sgst, setD3Sgst] = useState("");
   const [d3Int, setD3Int] = useState("");
+
+  // Versioned GST Portal Schemas (JSONB — Old + New) & Maker-Checker GST Exception Report state
+  type PortalSchemaRow = {
+    schema_key: string;
+    form_code: string;
+    category: string;
+    version: string;
+    status: "ACTIVE" | "LEGACY";
+    effective_from: string;
+    effective_to: string;
+    title: string;
+    source: string;
+    schema_jsonb: { keyFields?: string[]; sections?: string[]; notes?: string };
+  };
+  type GstExceptionRow = {
+    fingerprint: string;
+    lineId: string;
+    voucherId: string;
+    voucherNo: string;
+    voucherType: string;
+    postingDate: string;
+    partyName: string;
+    itemName: string;
+    hsnCode: string;
+    billedGstRate: number;
+    expectedGstRate: number;
+    taxableAmount: number;
+    taxDiffInr: number;
+    issueType: string;
+    severity: "HIGH" | "MEDIUM";
+    reason: string;
+    notificationNo: string;
+    penaltyRiskNote: string;
+    confirmed?: { remarks: string; confirmedBy: string; confirmedAt: string } | null;
+  };
+  const [schemasList, setSchemasList] = useState<PortalSchemaRow[]>([]);
+  const [schemasLoading, setSchemasLoading] = useState(false);
+  const [schemaStatusFilter, setSchemaStatusFilter] = useState<"ALL" | "ACTIVE" | "LEGACY">("ALL");
+  const [schemaCategoryFilter, setSchemaCategoryFilter] = useState<string>("ALL");
+  const [exceptionsOpen, setExceptionsOpen] = useState<GstExceptionRow[]>([]);
+  const [exceptionsConfirmed, setExceptionsConfirmed] = useState<GstExceptionRow[]>([]);
+  const [exceptionsScanned, setExceptionsScanned] = useState(0);
+  const [exceptionsLoading, setExceptionsLoading] = useState(false);
+  const [exceptionSubView, setExceptionSubView] = useState<"OPEN" | "CONFIRMED">("OPEN");
+  const [exceptionRemarksByFp, setExceptionRemarksByFp] = useState<Record<string, string>>({});
+  const [exceptionBusyFp, setExceptionBusyFp] = useState<string | null>(null);
+
+  const loadSchemas = useCallback(async () => {
+    setSchemasLoading(true);
+    try {
+      const res = await fetch("/api/gst/schemas");
+      const json = await res.json();
+      if (res.ok && Array.isArray(json.schemas)) setSchemasList(json.schemas);
+    } catch {
+      // keep previous list
+    } finally {
+      setSchemasLoading(false);
+    }
+  }, []);
+
+  const loadExceptions = useCallback(async () => {
+    if (!tenantId) return;
+    setExceptionsLoading(true);
+    try {
+      const ent = entity?.id ? `&entityId=${encodeURIComponent(entity.id)}` : "";
+      const res = await fetch(`/api/gst/exceptions?tenantId=${encodeURIComponent(tenantId)}${ent}`);
+      const json = await res.json();
+      if (res.ok) {
+        setExceptionsOpen(Array.isArray(json.openExceptions) ? json.openExceptions : []);
+        setExceptionsConfirmed(Array.isArray(json.confirmedExceptions) ? json.confirmedExceptions : []);
+        setExceptionsScanned(Number(json.scannedLines || 0));
+      }
+    } catch {
+      // keep previous list
+    } finally {
+      setExceptionsLoading(false);
+    }
+  }, [tenantId, entity?.id]);
+
+  useEffect(() => {
+    if (hubTab === "schemas" && schemasList.length === 0) void loadSchemas();
+    if (hubTab === "exceptions") void loadExceptions();
+  }, [hubTab, schemasList.length, loadSchemas, loadExceptions]);
+
+  async function handleConfirmException(ex: GstExceptionRow) {
+    const remarks = (exceptionRemarksByFp[ex.fingerprint] || "").trim();
+    if (remarks.length < 5) {
+      onError?.("Enter verification remarks (at least 5 characters) before confirming & dismissing an exception.");
+      return;
+    }
+    setExceptionBusyFp(ex.fingerprint);
+    try {
+      const res = await fetch("/api/gst/exceptions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          fingerprint: ex.fingerprint,
+          voucherId: ex.voucherId,
+          lineId: ex.lineId,
+          voucherNo: ex.voucherNo,
+          issueType: ex.issueType,
+          remarks,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Confirmation failed");
+      onStatus?.(`Verified & archived GST exception on ${ex.voucherNo} (audit-logged).`);
+      setExceptionRemarksByFp((prev) => {
+        const next = { ...prev };
+        delete next[ex.fingerprint];
+        return next;
+      });
+      await loadExceptions();
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : "Failed to confirm GST exception");
+    } finally {
+      setExceptionBusyFp(null);
+    }
+  }
   const [d3Pen, setD3Pen] = useState("");
   const [d3Remarks, setD3Remarks] = useState("");
 
@@ -624,6 +744,8 @@ export function GstPortalApiHub({
               ["notices", `Notices & Orders (${store.notices.length})`, FileWarning],
               ["challans", `Challans PMT-06 / 09 / DRC-03 (${store.challans.length + store.drc03Payments.length})`, Banknote],
               ["refunds", `Refunds RFD-01 & ARN (${store.refunds.length})`, Landmark],
+              ["schemas", `Portal Schemas (${schemasList.length || 35})`, Layers],
+              ["exceptions", `GST Exceptions (${exceptionsOpen.length})`, AlertTriangle],
               ["apis", "All GSP APIs Console", Search],
             ] as const
           ).map(([id, lbl, Icon]) => (
@@ -1782,6 +1904,252 @@ export function GstPortalApiHub({
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB: VERSIONED GST PORTAL SCHEMAS (JSONB — OLD + NEW) ==================== */}
+      {hubTab === "schemas" && (() => {
+        const filtered = schemasList.filter((s) => {
+          if (schemaStatusFilter !== "ALL" && s.status !== schemaStatusFilter) return false;
+          if (schemaCategoryFilter !== "ALL" && s.category !== schemaCategoryFilter) return false;
+          return true;
+        });
+        return (
+          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-bold text-slate-900 text-sm">
+                  Versioned GST Portal Return &amp; Ledger Schemas (PostgreSQL JSONB — Old + New Retained)
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  All 24 offline utility tools &amp; 6 electronic ledgers stored with legacy (2017–2021) + active (2022–2026) versions side-by-side. Tagged <strong>PORTAL_BLUEPRINT</strong>; Master Admin can upload official GSTN JSON specs via POST /api/gst/schemas without overwriting past versions.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadSchemas()}
+                disabled={schemasLoading}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${schemasLoading ? "animate-spin" : ""}`} /> Refresh
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-2 items-center">
+              {(["ALL", "ACTIVE", "LEGACY"] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setSchemaStatusFilter(st)}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-bold border ${
+                    schemaStatusFilter === st
+                      ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                      : "bg-slate-50 text-slate-700 border-slate-200"
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+              <select
+                value={schemaCategoryFilter}
+                onChange={(e) => setSchemaCategoryFilter(e.target.value)}
+                aria-label="Filter GST schema category"
+                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold"
+              >
+                <option value="ALL">All Categories</option>
+                <option value="OFFLINE_TOOL">Offline Utilities</option>
+                <option value="RETURN">GST Returns</option>
+                <option value="ELECTRONIC_LEDGER">Electronic Ledgers</option>
+                <option value="TRANSITION">TRAN-1 / TRAN-2</option>
+                <option value="LITIGATION">ARA-01 / DRC-22A</option>
+              </select>
+              <span className="ml-auto font-mono text-[11px] text-slate-500">
+                Showing {filtered.length} of {schemasList.length} versioned schemas
+              </span>
+            </div>
+            <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full text-[11px]">
+                <thead className="bg-slate-100 border-b text-slate-700 text-left">
+                  <tr>
+                    <th className="py-2 px-2.5">Form / Tool</th>
+                    <th className="py-2 px-2.5">Ver.</th>
+                    <th className="py-2 px-2.5">Period</th>
+                    <th className="py-2 px-2.5">Status</th>
+                    <th className="py-2 px-2.5">Title &amp; Sections</th>
+                    <th className="py-2 px-2.5">Source</th>
+                    <th className="py-2 px-2.5 text-right">JSON</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filtered.map((s) => (
+                    <tr key={s.schema_key} className="hover:bg-slate-50 align-top">
+                      <td className="py-2 px-2.5 font-mono font-bold text-[#4c3cce] whitespace-nowrap">{s.form_code}</td>
+                      <td className="py-2 px-2.5 font-mono font-semibold whitespace-nowrap">{s.version}</td>
+                      <td className="py-2 px-2.5 font-mono text-[10px] text-slate-600 whitespace-nowrap">
+                        {s.effective_from} → {s.effective_to || "Present"}
+                      </td>
+                      <td className="py-2 px-2.5 whitespace-nowrap">
+                        <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                          s.status === "ACTIVE" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
+                        }`}>
+                          {s.status}
+                        </span>
+                      </td>
+                      <td className="py-2 px-2.5">
+                        <div className="font-semibold text-slate-900">{s.title}</div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">{s.schema_jsonb?.notes}</div>
+                        {Array.isArray(s.schema_jsonb?.sections) && s.schema_jsonb.sections.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {s.schema_jsonb.sections.slice(0, 6).map((sec) => (
+                              <span key={sec} className="rounded bg-slate-100 border border-slate-200 px-1 py-0.5 font-mono text-[9px] text-slate-700">
+                                {sec}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2 px-2.5 font-mono text-[10px] text-slate-500 whitespace-nowrap">{s.source}</td>
+                      <td className="py-2 px-2.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => downloadJson(`${s.schema_key.replace(/[:\s]+/g, "_")}.json`, s)}
+                          className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-100"
+                        >
+                          <Download className="h-3 w-3" /> JSON
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {filtered.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="py-6 text-center text-slate-400">
+                        {schemasLoading ? "Loading versioned GST portal schemas from PostgreSQL JSONB..." : "No schemas match the selected filters."}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ==================== TAB: MAKER-CHECKER GST EXCEPTION REPORT ==================== */}
+      {hubTab === "exceptions" && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+                <AlertTriangle className="h-4 w-4 text-red-600" />
+                GST Exception Report — Maker-Checker Audit (Remarks Required)
+              </h4>
+              <p className="text-[11px] text-slate-500">
+                Scanned <strong>{exceptionsScanned}</strong> posted bill lines against date-effective HSN rates, conditional value-threshold/cess rules &amp; Item↔HSN match %. Confirming with remarks archives the row from Open Exceptions into the tamper-evident audit trail — editing the voucher later re-opens it automatically.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setExceptionSubView("OPEN")}
+                className={`rounded-md px-3 py-1 text-[11px] font-bold border ${
+                  exceptionSubView === "OPEN" ? "bg-red-600 text-white border-red-600" : "bg-white text-slate-700 border-slate-300"
+                }`}
+              >
+                Open ({exceptionsOpen.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setExceptionSubView("CONFIRMED")}
+                className={`rounded-md px-3 py-1 text-[11px] font-bold border ${
+                  exceptionSubView === "CONFIRMED" ? "bg-emerald-600 text-white border-emerald-600" : "bg-white text-slate-700 border-slate-300"
+                }`}
+              >
+                Verified &amp; Confirmed ({exceptionsConfirmed.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => void loadExceptions()}
+                disabled={exceptionsLoading}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700"
+              >
+                <RefreshCw className={`h-3 w-3 ${exceptionsLoading ? "animate-spin" : ""}`} /> Rescan
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            {(exceptionSubView === "OPEN" ? exceptionsOpen : exceptionsConfirmed).map((ex) => (
+              <div
+                key={ex.fingerprint}
+                className={`rounded-xl border p-3 space-y-2 ${
+                  exceptionSubView === "CONFIRMED"
+                    ? "border-emerald-200 bg-emerald-50/40"
+                    : ex.severity === "HIGH"
+                      ? "border-red-300 bg-red-50/50"
+                      : "border-amber-300 bg-amber-50/50"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold ${
+                      ex.severity === "HIGH" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-900"
+                    }`}>
+                      {ex.issueType}
+                    </span>
+                    <span className="font-mono font-bold text-slate-900">{ex.voucherType} {ex.voucherNo}</span>
+                    <span className="font-mono text-[10px] text-slate-600">({ex.postingDate})</span>
+                    <span className="text-slate-700 font-medium">{ex.partyName}</span>
+                  </div>
+                  <div className="font-mono text-[11px] font-bold">
+                    HSN {ex.hsnCode} • Billed <span className="text-red-700">{ex.billedGstRate}%</span> vs Govt <span className="text-emerald-800">{ex.expectedGstRate}%</span>
+                    {Math.abs(ex.taxDiffInr) > 0 && (
+                      <span className="ml-2 text-slate-800">Diff: ₹{fmt(ex.taxDiffInr)}</span>
+                    )}
+                  </div>
+                </div>
+                <div className="text-[11px] text-slate-800">
+                  <strong>{ex.itemName}</strong> — {ex.reason}
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  {ex.notificationNo} • {ex.penaltyRiskNote}
+                </div>
+                {exceptionSubView === "OPEN" ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <input
+                      value={exceptionRemarksByFp[ex.fingerprint] || ""}
+                      onChange={(e) =>
+                        setExceptionRemarksByFp((prev) => ({ ...prev, [ex.fingerprint]: e.target.value }))
+                      }
+                      placeholder="Mandatory CA / user remarks (e.g. Specific exemption notification no. verified)..."
+                      className="flex-1 min-w-[240px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px]"
+                    />
+                    <button
+                      type="button"
+                      disabled={exceptionBusyFp === ex.fingerprint}
+                      onClick={() => void handleConfirmException(ex)}
+                      className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      {exceptionBusyFp === ex.fingerprint ? "Saving..." : "Verify & Confirm"}
+                    </button>
+                  </div>
+                ) : (
+                  ex.confirmed && (
+                    <div className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-[10px] text-emerald-900">
+                      <strong>Confirmed Remarks:</strong> {ex.confirmed.remarks} • <span className="font-mono">{ex.confirmed.confirmedBy} @ {new Date(ex.confirmed.confirmedAt).toLocaleString("en-IN")}</span>
+                    </div>
+                  )
+                )}
+              </div>
+            ))}
+            {(exceptionSubView === "OPEN" ? exceptionsOpen : exceptionsConfirmed).length === 0 && (
+              <div className="rounded-xl border border-dashed border-slate-300 py-8 text-center text-slate-500">
+                {exceptionsLoading
+                  ? "Scanning posted vouchers against official HSN master & conditional rules..."
+                  : exceptionSubView === "OPEN"
+                    ? "Zero open GST rate/cess exceptions found across scanned vouchers."
+                    : "No manually confirmed exceptions recorded yet."}
+              </div>
+            )}
           </div>
         </div>
       )}

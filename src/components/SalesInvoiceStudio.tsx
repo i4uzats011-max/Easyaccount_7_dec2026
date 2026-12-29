@@ -2572,6 +2572,15 @@ export function SalesInvoiceStudio({
   const [newItemRateSource, setNewItemRateSource] = useState<"Specify Details Here" | "As per Company/Stock Group">("Specify Details Here");
   const [newItemTaxability, setNewItemTaxability] = useState<"Taxable" | "Exempt" | "Nil Rated" | "Non-GST">("Taxable");
   const [newItemGstRate, setNewItemGstRate] = useState("18");
+  const [newItemRuleMode, setNewItemRuleMode] = useState<"FLAT" | "VALUE_THRESHOLD" | "WEIGHT_CESS" | "AD_VALOREM_CESS">("FLAT");
+  const [newItemRuleThreshAmt, setNewItemRuleThreshAmt] = useState("1000");
+  const [newItemRuleThreshUnit, setNewItemRuleThreshUnit] = useState("PCS");
+  const [newItemRuleRateBelow, setNewItemRuleRateBelow] = useState("5");
+  const [newItemRuleRateAbove, setNewItemRuleRateAbove] = useState("12");
+  const [newItemRuleCessPct, setNewItemRuleCessPct] = useState("0");
+  const [newItemRuleCessPerUnit, setNewItemRuleCessPerUnit] = useState("0");
+  const [newItemRuleCessUnit, setNewItemRuleCessUnit] = useState("MT");
+  const [newItemRuleNote, setNewItemRuleNote] = useState("");
   const [newItemUnit, setNewItemUnit] = useState("pcs");
   const [newItemUqc, setNewItemUqc] = useState("PCS-PIECES");
   const [newItemCustomUnit, setNewItemCustomUnit] = useState("");
@@ -4134,6 +4143,39 @@ export function SalesInvoiceStudio({
     setOrigItemGstRate(it.gst_rate !== null && it.gst_rate !== undefined && String(it.gst_rate).trim() !== "" ? String(Number(it.gst_rate)) : "0");
     setNewItemHsnDesc(it.description || "");
     setNewItemGstRate(it.gst_rate !== null && it.gst_rate !== undefined && String(it.gst_rate).trim() !== "" ? String(Number(it.gst_rate)) : "0");
+    // Restore saved conditional GST structure from latest gst_rate_history entry (if any)
+    try {
+      const gh = JSON.parse(it.gst_rate_history || "[]") as Array<{
+        gstRuleConfig?: {
+          mode?: "FLAT" | "VALUE_THRESHOLD" | "WEIGHT_CESS" | "AD_VALOREM_CESS";
+          thresholdAmount?: number;
+          thresholdUnit?: string;
+          rateBelowOrEq?: number;
+          rateAbove?: number;
+          cessPct?: number;
+          cessPerUnit?: number;
+          cessUnit?: string;
+          note?: string;
+        };
+      }>;
+      const latestRule = [...gh].reverse().find((e) => e.gstRuleConfig)?.gstRuleConfig;
+      if (latestRule?.mode) {
+        setNewItemRuleMode(latestRule.mode);
+        setNewItemRuleThreshAmt(String(latestRule.thresholdAmount ?? 1000));
+        setNewItemRuleThreshUnit(latestRule.thresholdUnit || "PCS");
+        setNewItemRuleRateBelow(String(latestRule.rateBelowOrEq ?? 5));
+        setNewItemRuleRateAbove(String(latestRule.rateAbove ?? 12));
+        setNewItemRuleCessPct(String(latestRule.cessPct ?? 0));
+        setNewItemRuleCessPerUnit(String(latestRule.cessPerUnit ?? 0));
+        setNewItemRuleCessUnit(latestRule.cessUnit || "MT");
+        setNewItemRuleNote(latestRule.note || "");
+      } else {
+        setNewItemRuleMode("FLAT");
+        setNewItemRuleNote("");
+      }
+    } catch {
+      setNewItemRuleMode("FLAT");
+    }
     setNewItemUnit(it.unit || "pcs");
     setNewItemCustomUnit("");
     const existingAlts = getItemAltSpecs(it.name, it.unit || "pcs")
@@ -4838,6 +4880,30 @@ export function SalesInvoiceStudio({
       const firstRelatedAlt = cleanedAlts.find((u) => u.hasRelation && Number(u.ratio) > 0);
       const extraUnitSymbols = cleanedAlts.map((u) => u.unit.trim().toUpperCase().slice(0, 16));
       const convNumerator = firstRelatedAlt ? Math.max(0.0001, Number(firstRelatedAlt.ratio) || 1) : 1;
+      const gstRuleConfigPayload =
+        newItemRuleMode === "FLAT"
+          ? undefined
+          : {
+              mode: newItemRuleMode,
+              ...(newItemRuleMode === "VALUE_THRESHOLD"
+                ? {
+                    thresholdAmount: Math.max(0, Number(newItemRuleThreshAmt) || 0),
+                    thresholdUnit: (newItemRuleThreshUnit || "PCS").toUpperCase(),
+                    rateBelowOrEq: Math.max(0, Number(newItemRuleRateBelow) || 0),
+                    rateAbove: Math.max(0, Number(newItemRuleRateAbove) || 0),
+                  }
+                : {}),
+              ...(newItemRuleMode === "WEIGHT_CESS"
+                ? {
+                    cessPerUnit: Math.max(0, Number(newItemRuleCessPerUnit) || 0),
+                    cessUnit: (newItemRuleCessUnit || "MT").toUpperCase(),
+                  }
+                : {}),
+              ...(newItemRuleMode === "AD_VALOREM_CESS"
+                ? { cessPct: Math.max(0, Number(newItemRuleCessPct) || 0) }
+                : {}),
+              ...(newItemRuleNote.trim() ? { note: newItemRuleNote.trim() } : {}),
+            };
       const res = await fetch("/api/accounting/inventory", {
         method: isAlterItem ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
@@ -4854,6 +4920,7 @@ export function SalesInvoiceStudio({
                   newItemGstApplicable === "Applicable" && newItemTaxability === "Taxable"
                     ? newItemGstRate.trim() === "" ? 18 : Math.max(0, Number(newItemGstRate) || 0)
                     : 0,
+                ...(gstRuleConfigPayload ? { gstRuleConfig: gstRuleConfigPayload } : {}),
                 extraUnits: extraUnitSymbols,
                 conversionNumerator: convNumerator,
                 conversionDenominator: 1,
@@ -4877,6 +4944,7 @@ export function SalesInvoiceStudio({
                   newItemGstApplicable === "Applicable" && newItemTaxability === "Taxable"
                     ? newItemGstRate.trim() === "" ? 18 : Math.max(0, Number(newItemGstRate) || 0)
                     : 0,
+                ...(gstRuleConfigPayload ? { gstRuleConfig: gstRuleConfigPayload } : {}),
                 unit: chosenUnit,
                 extraUnits: extraUnitSymbols,
                 conversionNumerator: convNumerator,
@@ -17852,6 +17920,45 @@ export function SalesInvoiceStudio({
                             <div className="text-[9px] font-mono text-slate-500">
                               {itemModalHsnInfo.notificationNo} • {itemModalHsnInfo.rateSource}
                             </div>
+                            {itemModalHsnInfo.conditionalRule?.hasConditionalRule && (
+                              <div className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] text-amber-950 flex flex-wrap items-center justify-between gap-1">
+                                <span><strong>Rule:</strong> {itemModalHsnInfo.conditionalRule.label}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const cr = itemModalHsnInfo.conditionalRule!;
+                                    if (cr.ruleType?.startsWith("VALUE_THRESHOLD")) {
+                                      setNewItemRuleMode("VALUE_THRESHOLD");
+                                      setNewItemRuleThreshAmt(cr.ruleType === "VALUE_THRESHOLD_PER_DAY" ? "7500" : "1000");
+                                      setNewItemRuleThreshUnit(cr.ruleType === "VALUE_THRESHOLD_PER_DAY" ? "DAY" : cr.ruleType === "VALUE_THRESHOLD_PER_PAIR" ? "PAIR" : "PCS");
+                                      setNewItemRuleRateBelow(cr.ruleType === "VALUE_THRESHOLD_PER_DAY" ? "12" : "5");
+                                      setNewItemRuleRateAbove(cr.ruleType === "VALUE_THRESHOLD_PER_DAY" ? "18" : "12");
+                                    } else if (cr.ruleType === "WEIGHT_BASED_CESS") {
+                                      setNewItemRuleMode("WEIGHT_CESS");
+                                      setNewItemRuleCessPerUnit(String(cr.cessPerUnit || 400));
+                                      setNewItemRuleCessUnit(cr.cessUnit || "MT");
+                                    } else if (cr.ruleType === "AD_VALOREM_CESS") {
+                                      setNewItemRuleMode("AD_VALOREM_CESS");
+                                      setNewItemRuleCessPct(String(cr.cessPct || 12));
+                                    }
+                                    setNewItemRuleNote(cr.notificationNo || "");
+                                  }}
+                                  className="rounded border border-amber-500 bg-white px-1.5 py-0.5 text-[9px] font-bold hover:bg-amber-100"
+                                >
+                                  Apply Rule
+                                </button>
+                              </div>
+                            )}
+                            {itemModalHsnInfo.rateHistory.length > 0 && (
+                              <div className="rounded border border-slate-200 bg-white/90 px-2 py-1 font-mono text-[9px] text-slate-700">
+                                <span className="font-sans font-bold text-slate-500 mr-1">Rate Timeline:</span>
+                                {itemModalHsnInfo.rateHistory.map((rh, ri) => (
+                                  <span key={ri} className="mr-2">
+                                    <strong>{rh.effectiveFrom}</strong>: {rh.gstRate}%{ri < itemModalHsnInfo.rateHistory.length - 1 ? " →" : ""}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                             {modalMismatch && (
                               <div className="flex items-center justify-between gap-2 pt-0.5 text-red-800 font-bold">
                                 <span>⚠ RED ALERT: Overriding official HSN rate ({itemModalHsnInfo.gstRate}% → {modalRateNum}%)</span>
@@ -17931,6 +18038,43 @@ export function SalesInvoiceStudio({
                           <option value="28">28% GST</option>
                           <option value="40">40% GST (GST 2.0)</option>
                         </select>
+                      </div>
+                      <div className="pt-1 border-t border-slate-200 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-[10px] font-bold text-slate-700">
+                            Conditional Structure (Rate / Unit / Cess)
+                          </label>
+                          <select
+                            value={newItemRuleMode}
+                            onChange={(e) => setNewItemRuleMode(e.target.value as typeof newItemRuleMode)}
+                            className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold"
+                          >
+                            <option value="FLAT">Flat GST %</option>
+                            <option value="VALUE_THRESHOLD">Value Slab (≤ ₹X → A% / else B%)</option>
+                            <option value="WEIGHT_CESS">Weight/Unit Cess (₹/MT or PCS)</option>
+                            <option value="AD_VALOREM_CESS">Ad-Valorem Cess (+%)</option>
+                          </select>
+                        </div>
+                        {newItemRuleMode === "VALUE_THRESHOLD" && (
+                          <div className="grid grid-cols-4 gap-1 text-[10px] font-mono">
+                            <input type="number" value={newItemRuleThreshAmt} onChange={(e) => setNewItemRuleThreshAmt(e.target.value)} placeholder="₹ Limit" title="Threshold ₹" className="rounded border border-slate-300 bg-white px-1.5 py-1" />
+                            <input value={newItemRuleThreshUnit} onChange={(e) => setNewItemRuleThreshUnit(e.target.value.toUpperCase())} placeholder="Unit" title="PCS / PAIR / DAY" className="rounded border border-slate-300 bg-white px-1.5 py-1" />
+                            <input type="number" step="0.25" value={newItemRuleRateBelow} onChange={(e) => setNewItemRuleRateBelow(e.target.value)} placeholder="≤%" title="GST % if rate <= limit" className="rounded border border-slate-300 bg-white px-1.5 py-1" />
+                            <input type="number" step="0.25" value={newItemRuleRateAbove} onChange={(e) => setNewItemRuleRateAbove(e.target.value)} placeholder=">%" title="GST % if rate > limit" className="rounded border border-slate-300 bg-white px-1.5 py-1" />
+                          </div>
+                        )}
+                        {newItemRuleMode === "WEIGHT_CESS" && (
+                          <div className="grid grid-cols-2 gap-1 text-[10px] font-mono">
+                            <input type="number" step="1" value={newItemRuleCessPerUnit} onChange={(e) => setNewItemRuleCessPerUnit(e.target.value)} placeholder="₹ Cess / unit" className="rounded border border-slate-300 bg-white px-1.5 py-1" />
+                            <input value={newItemRuleCessUnit} onChange={(e) => setNewItemRuleCessUnit(e.target.value.toUpperCase())} placeholder="MT / KGS / PCS" className="rounded border border-slate-300 bg-white px-1.5 py-1" />
+                          </div>
+                        )}
+                        {newItemRuleMode === "AD_VALOREM_CESS" && (
+                          <input type="number" step="0.5" value={newItemRuleCessPct} onChange={(e) => setNewItemRuleCessPct(e.target.value)} placeholder="Compensation Cess %" className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[10px] font-mono" />
+                        )}
+                        {newItemRuleMode !== "FLAT" && (
+                          <input value={newItemRuleNote} onChange={(e) => setNewItemRuleNote(e.target.value)} placeholder="Notification / Rule remark (e.g. 01/2017-CT(R))" className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[10px]" />
+                        )}
                       </div>
                     </div>
 

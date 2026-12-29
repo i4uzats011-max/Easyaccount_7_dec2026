@@ -56,6 +56,19 @@ const createItemSchema = z.object({
     .optional(),
   reorderLevel: z.number().min(0).default(5),
   effectiveFrom: z.string().regex(/^(\d{4}-\d{2}-\d{2})?$/).optional().default(""),
+  gstRuleConfig: z
+    .object({
+      mode: z.enum(["FLAT", "VALUE_THRESHOLD", "WEIGHT_CESS", "AD_VALOREM_CESS"]),
+      thresholdAmount: z.number().nonnegative().optional(),
+      thresholdUnit: z.string().max(16).optional(),
+      rateBelowOrEq: z.number().min(0).max(40).optional(),
+      rateAbove: z.number().min(0).max(40).optional(),
+      cessPct: z.number().min(0).max(200).optional(),
+      cessPerUnit: z.number().nonnegative().optional(),
+      cessUnit: z.string().max(16).optional(),
+      note: z.string().max(240).optional(),
+    })
+    .optional(),
 });
 
 const postMovementSchema = z.object({
@@ -812,7 +825,11 @@ export async function POST(request: Request) {
             : "[]",
           gst_rate: d.gstRate.toFixed(2),
           gst_rate_history: JSON.stringify([
-            { effectiveFrom: initialEffectiveFrom, gstRate: d.gstRate },
+            {
+              effectiveFrom: initialEffectiveFrom,
+              gstRate: d.gstRate,
+              ...(d.gstRuleConfig ? { gstRuleConfig: d.gstRuleConfig } : {}),
+            },
           ]),
           description: d.description,
           image_url: d.imageUrl,
@@ -1106,6 +1123,17 @@ export async function PATCH(request: Request) {
     }>;
     reorderLevel?: number;
     effectiveFrom?: string;
+    gstRuleConfig?: {
+      mode: "FLAT" | "VALUE_THRESHOLD" | "WEIGHT_CESS" | "AD_VALOREM_CESS";
+      thresholdAmount?: number;
+      thresholdUnit?: string;
+      rateBelowOrEq?: number;
+      rateAbove?: number;
+      cessPct?: number;
+      cessPerUnit?: number;
+      cessUnit?: string;
+      note?: string;
+    };
   } | null;
   if (!body?.tenantId || !UUID_RE.test(body.tenantId) || !body.itemId || !UUID_RE.test(body.itemId)) {
     return NextResponse.json({ error: "Valid tenantId and itemId UUIDs required" }, { status: 400 });
@@ -1303,7 +1331,7 @@ export async function PATCH(request: Request) {
     }
     const prevRate = Number(item.gst_rate || 0);
     updates.gst_rate = nextRate.toFixed(2);
-    let gstHistory: Array<{ effectiveFrom: string; gstRate: number }> = [];
+    let gstHistory: Array<{ effectiveFrom: string; gstRate: number; gstRuleConfig?: Record<string, unknown> }> = [];
     try {
       gstHistory = JSON.parse(item.gst_rate_history || "[]");
     } catch {
@@ -1312,9 +1340,13 @@ export async function PATCH(request: Request) {
     if (gstHistory.length === 0) {
       gstHistory.push({ effectiveFrom: baseEffective, gstRate: prevRate });
     }
-    if (Math.abs(nextRate - prevRate) > 0.001 || gstHistory.length === 0) {
+    if (Math.abs(nextRate - prevRate) > 0.001 || gstHistory.length === 0 || body.gstRuleConfig) {
       gstHistory = gstHistory.filter((h) => h.effectiveFrom !== resolvedEffective);
-      gstHistory.push({ effectiveFrom: resolvedEffective, gstRate: nextRate });
+      gstHistory.push({
+        effectiveFrom: resolvedEffective,
+        gstRate: nextRate,
+        ...(body.gstRuleConfig ? { gstRuleConfig: body.gstRuleConfig as Record<string, unknown> } : {}),
+      });
       gstHistory.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
       updates.gst_rate_history = JSON.stringify(gstHistory);
     }
