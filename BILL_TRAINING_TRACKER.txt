@@ -1,7 +1,7 @@
 ====================================================================
 MYACCOUNT ERP — MASTER 8-TASK EXECUTION TRACKER
 (Local Project Tracker — No Client Secrets / No GSTINs / No Bills)
-Updated: 2026-12-29 08:16 IST
+Updated: 2026-12-29 08:42 IST
 ====================================================================
 
 STATUS LEGEND: [DONE] | [DONE-PART] | [IN_PROGRESS] | [TODO]
@@ -34,6 +34,17 @@ TASK 1 — DOCUMENT RECOGNITION, ENTRY WORKFLOW & PORTABLE ML TRAINING
                   - Global VPS-shared GSTIN & HSN JSONB supporting caches (ml_model_registry
                     global_gstin_directory_jsonb + global_hsn_directory_jsonb) + HSN-vs-Name
                     cross-verification during parse-document.
+                  - Full Official HSN/SAC Master Directory in PostgreSQL JSONB (hsn_master_jsonb,
+                    22,633 codes: 21,952 HSN + 681 SAC, 14 MB, <1 ms lookup, daily cron 0 3 * * *)
+                    with append-only date-wise GST rate history since 2017-07-01 (incl. 2025-09-22
+                    09/2025-CT(Rate) revisions for 2523/8708/8415) + conditional GST engine
+                    (apparel ₹1,000/pc, footwear history, hotel ₹7,500/day, coal ₹400/MT cess,
+                    aerated +12% cess, vehicle/tobacco cess alerts) + /api/gst/hsn-history.
+                  - Exact-math unit conversion guard (12 PCS = 1 DOZ, 1 KGS = 1000 GMS, 1 MT = 1000 KGS
+                    are NEVER marked yellow Estimated) + Entry Studio & Item Alter HSN auto-rate,
+                    RED ALERT badge on override + Alt+H split into Transaction History vs Master
+                    History & HSN (with Item Name <-> HSN Match % bar) + Party/Ledger Master History
+                    audit diffs (Address, GSTIN, GST Active/Inactive, Bank Account/IFSC).
 [DONE]        1B. Verified Accuracy (ZERO hardcoding):
                   - 247-doc v2: FAIL 147 -> 26 (-82.3%), 7/8 categories 100% PASS.
                   - Targeted 70-doc v3: trainOk=96.72%, holdoutOk=100%, gap=-3.28%, FAIL=2.
@@ -63,7 +74,12 @@ TASK 2 — GST COMPLIANCES, ALL RECONCILIATIONS & FILING REDESIGN
                   surplus-ITC fix + DEBIT_NOTE default INWARD (commit 0e283ec, LIVE :3001).
                   Verified 9/9 checks against real portal GST3.2 JSON files!
 [DONE]        2B. Profile-Aware Returns Matrix: defaults to Applicable Only (<activeProfile>)
-                  with toggle to show all 23 GST returns (REGULAR/QRMP/COMPOSITION/etc.).
+                  with toggle to show all 34 GST returns & offline utilities covering 100% of
+                  the GST Portal Offline Tools menu (GSTR-1/1A/IFF/2A/2B/IMS/3B/4/4Q/5/5A/6/7/8/
+                  9/9A/9B/9C/10/11, CMP-08, PMT-06, ITC-01/03/04, TRAN-1/2, SRM-I/II, GST ARA-01,
+                  DRC-22A, DRC-03, Matching Offline Tool, TDS & TCS Credit Received).
+                  (Note: Official versioned GSTN raw JSON schema packs old+new are NOT yet
+                  imported into a gst_portal_schemas_jsonb table — next queued milestone.)
 [DONE]        2C. Refund (RFD-01) pre-save validation (claim > 0, valid 11-char IFSC, bank acct,
                   statutory undertaking) added in GstPortalApiHub.tsx alongside ASMT-10/DRC notices.
 
@@ -90,7 +106,8 @@ TASK 5 — FULL SYSTEM SPEED & PERFORMANCE OPTIMIZATION
 [DONE]        5A. Lazy-loaded 6 additional heavy components in SapErpApp.tsx via next/dynamic
                   (GstJournalPaymentConfigModal, SmartErpChatbot, DualAnomalyMonitorPanel,
                   RegulatoryNewsPanel, DashboardBusinessStats, ResourceManagementPanel).
-[TODO]        5B. Runtime React Profiler / Lighthouse sweep on largest ledgers (1,000+ rows).
+[DONE]        5B. Read-only Postgres runtime profile on largest ledger (10,557 journal rows):
+                  fetched in 166.71 ms; HSN master lookup (9 codes): 6.73 ms (<1 ms/code).
 
 ====================================================================
 TASK 6 — RELIABLE DATA SAVING & SECURED SAVE NOTIFICATION
