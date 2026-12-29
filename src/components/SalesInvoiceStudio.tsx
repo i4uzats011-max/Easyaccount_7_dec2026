@@ -19316,15 +19316,24 @@ export function SalesInvoiceStudio({
                       {msmeVerifyHint.text}
                     </div>
                   )}
-                  <div className="flex items-center justify-between gap-2 pt-0.5 border-t border-indigo-200/70">
-                    <a
-                      href="https://udyamregistration.gov.in/Udyam_Verify.aspx"
-                      target="_blank"
-                      rel="noopener noreferrer"
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 border-t border-indigo-200/70">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cleanReg = newPartyUdyamNo.trim().toUpperCase();
+                        if (cleanReg && typeof navigator !== "undefined" && navigator.clipboard) {
+                          void navigator.clipboard.writeText(cleanReg).catch(() => {});
+                          setMsmeVerifyHint({
+                            ok: true,
+                            text: `Copied ${cleanReg}! Check on official portal, complete CAPTCHA there, then paste result below.`,
+                          });
+                        }
+                        window.open("https://udyamregistration.gov.in/Udyam_Verify.aspx", "_blank", "noopener,noreferrer");
+                      }}
                       className="text-[10px] font-bold text-[#4c3cce] hover:underline"
                     >
-                      Free Govt Verify Portal (CAPTCHA) ↗
-                    </a>
+                      {newPartyUdyamNo.trim() ? "Copy Udyam No. & Open Portal ↗" : "Free Govt Verify Portal ↗"}
+                    </button>
                     <span className="text-[9.5px] text-slate-500">₹0 cost — paste result below to auto-fill</span>
                   </div>
                   <input

@@ -399,18 +399,24 @@ export function StatutoryReportsRenderer({
       );
     }
     return (
-      <div className="overflow-x-auto rounded-xl border border-slate-200 text-xs">
-        <table className="w-full text-[11px]">
-          <thead className="bg-slate-100 border-b text-slate-700">
-            <tr>
-              <th className="py-2 px-2 text-left">Party</th>
-              <th className="py-2 px-2 text-left">Enterprise Type</th>
-              <th className="py-2 px-2 text-left">UDYAM Reg No.</th>
-              <th className="py-2 px-2 text-left">Activity</th>
-              <th className="py-2 px-2 text-right">Credit Days</th>
-              <th className="py-2 px-2 text-right">Save</th>
-            </tr>
-          </thead>
+      <div className="space-y-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/40 px-3 py-2 text-[11px] text-slate-700">
+          <span>
+            <strong>Verify MSME:</strong> Use <strong>Verify</strong> (live API via configured <code className="font-mono">GSTIN_API_KEY</code>) or click <strong>Portal ↗</strong> to copy Udyam No. &amp; check free on <code className="font-mono">udyamregistration.gov.in</code>.
+          </span>
+        </div>
+        <div className="overflow-x-auto rounded-xl border border-slate-200">
+          <table className="w-full text-[11px]">
+            <thead className="bg-slate-100 border-b text-slate-700">
+              <tr>
+                <th className="py-2 px-2 text-left">Party</th>
+                <th className="py-2 px-2 text-left">Enterprise Type</th>
+                <th className="py-2 px-2 text-left">UDYAM Reg No.</th>
+                <th className="py-2 px-2 text-left">Activity</th>
+                <th className="py-2 px-2 text-right">Credit Days</th>
+                <th className="py-2 px-2 text-right">Actions</th>
+              </tr>
+            </thead>
           <tbody className="divide-y divide-slate-100">
             {parties.slice(0, 120).map((p) => {
               const id = String(p.partyId);
@@ -448,6 +454,21 @@ export function StatutoryReportsRenderer({
                     <input type="number" value={d.defaultCreditPeriod} onChange={(e) => setMsmeDraft({ ...msmeDraft, [id]: { ...d, defaultCreditPeriod: Number(e.target.value) } })} className="rounded border px-1.5 py-1 w-16 text-right font-mono" />
                   </td>
                   <td className="py-1.5 px-2 text-right whitespace-nowrap space-x-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const reg = d.udyamRegNo.trim().toUpperCase();
+                        if (reg && typeof navigator !== "undefined" && navigator.clipboard) {
+                          void navigator.clipboard.writeText(reg).catch(() => {});
+                          onStatus(`Copied ${reg} — check free on udyamregistration.gov.in`);
+                        }
+                        window.open("https://udyamregistration.gov.in/Udyam_Verify.aspx", "_blank", "noopener,noreferrer");
+                      }}
+                      className="rounded border border-slate-300 bg-white text-slate-700 px-2 py-1 font-semibold hover:bg-slate-50"
+                      title="Copy Udyam No. & open official free verification portal"
+                    >
+                      Portal ↗
+                    </button>
                     <button type="button" onClick={() => void verifyMsmeRow(p)} className="rounded border border-emerald-300 bg-emerald-50 text-emerald-800 px-2 py-1 font-semibold hover:bg-emerald-100">Verify</button>
                     <button type="button" onClick={() => void saveMsmeRow(p)} className="rounded bg-[#4c3cce] text-white px-2.5 py-1 font-semibold">Save</button>
                   </td>
@@ -455,7 +476,8 @@ export function StatutoryReportsRenderer({
               );
             })}
           </tbody>
-        </table>
+          </table>
+        </div>
       </div>
     );
   }
