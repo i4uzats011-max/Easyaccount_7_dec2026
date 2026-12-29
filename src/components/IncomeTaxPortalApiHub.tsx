@@ -29,7 +29,7 @@ import {
   type ItReturnTrackerRecord,
 } from "@/lib/income-tax-portal-hub";
 
-type SubTab = "notices" | "challans" | "returns" | "apis";
+type SubTab = "notices" | "challans" | "returns" | "schemas" | "apis";
 
 function fmt(n: number) {
   return (Number(n) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -103,6 +103,43 @@ export function IncomeTaxPortalApiHub({
   const [chTax, setChTax] = useState("");
   const [chInt, setChInt] = useState("");
   const [chPen, setChPen] = useState("");
+
+  // Versioned ITD Forms & Schemas (PostgreSQL JSONB — Old + New, Standalone Suite Ready)
+  type ItdSchemaRow = {
+    schema_key: string;
+    form_code: string;
+    category: string;
+    suite_group: string;
+    standalone_eligible: boolean;
+    version: string;
+    status: "ACTIVE" | "LEGACY";
+    effective_from: string;
+    effective_to: string;
+    title: string;
+    source: string;
+    schema_jsonb: { applicableTo?: string; keyFields?: string[]; sections?: string[]; notes?: string };
+  };
+  const [itdSchemas, setItdSchemas] = useState<ItdSchemaRow[]>([]);
+  const [itdSchemasLoading, setItdSchemasLoading] = useState(false);
+  const [itdStatusFilter, setItdStatusFilter] = useState<"ALL" | "ACTIVE" | "LEGACY">("ALL");
+  const [itdCatFilter, setItdCatFilter] = useState<string>("ALL");
+
+  const loadItdSchemas = useCallback(async () => {
+    setItdSchemasLoading(true);
+    try {
+      const res = await fetch("/api/incometax/schemas");
+      const json = await res.json();
+      if (res.ok && Array.isArray(json.schemas)) setItdSchemas(json.schemas);
+    } catch {
+      // keep previous state
+    } finally {
+      setItdSchemasLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (subTab === "schemas" && itdSchemas.length === 0) void loadItdSchemas();
+  }, [subTab, itdSchemas.length, loadItdSchemas]);
   const [chBsr, setChBsr] = useState("");
   const [chCin, setChCin] = useState("");
 
@@ -302,6 +339,7 @@ export function IncomeTaxPortalApiHub({
               ["notices", `Notices & ML Replies (${store.notices.length})`, FileWarning],
               ["challans", `Challans 280/281 & AIS/26AS (${store.challans.length})`, Banknote],
               ["returns", `ITR / 3CD / Refunds (${store.returns.length})`, Landmark],
+              ["schemas", `All ITD Forms & Schemas (${itdSchemas.length || 51})`, ShieldCheck],
               ["apis", "API Capability Matrix", ShieldCheck],
             ] as const
           ).map(([id, lbl, Icon]) => (
@@ -539,6 +577,138 @@ export function IncomeTaxPortalApiHub({
           </table>
         </div>
       )}
+
+      {/* ==================== ALL ITD FORMS & VERSIONED SCHEMAS (JSONB — STANDALONE READY) ==================== */}
+      {subTab === "schemas" && (() => {
+        const filtered = itdSchemas.filter((s) => {
+          if (itdStatusFilter !== "ALL" && s.status !== itdStatusFilter) return false;
+          if (itdCatFilter !== "ALL" && s.category !== itdCatFilter) return false;
+          return true;
+        });
+        return (
+          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-bold text-slate-900 text-sm">
+                  All Income Tax Returns, Audits, TDS/TCS &amp; Statutory Forms (PostgreSQL JSONB — Old + New Retained)
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  Tagged with <strong>Standalone Ready</strong> &amp; suite groups (<code>ITR_SUITE</code>, <code>TDS_SUITE</code>, <code>AUDIT_SUITE</code>, <code>COMMON</code>) for future non-ERP Compliance Profiles. Tagged <strong>PORTAL_BLUEPRINT</strong>; official signed ITD JSON schemas append via Master Admin POST /api/incometax/schemas.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadItdSchemas()}
+                disabled={itdSchemasLoading}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700"
+              >
+                <RefreshCw className={`h-3 w-3 ${itdSchemasLoading ? "animate-spin" : ""}`} /> Refresh
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-2 items-center">
+              {(["ALL", "ACTIVE", "LEGACY"] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setItdStatusFilter(st)}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-bold border ${
+                    itdStatusFilter === st
+                      ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                      : "bg-slate-50 text-slate-700 border-slate-200"
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+              <select
+                value={itdCatFilter}
+                onChange={(e) => setItdCatFilter(e.target.value)}
+                aria-label="Filter ITD form category"
+                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold"
+              >
+                <option value="ALL">All Categories</option>
+                <option value="ITR">ITR (1–7, ITR-U)</option>
+                <option value="TAX_AUDIT">Tax Audit (3CA/3CB/3CEB/29B/10B)</option>
+                <option value="TDS_TCS">TDS/TCS (24Q/26Q/27Q/27EQ/26QB-QE)</option>
+                <option value="STATUTORY_FORM">Statutory (10-IEA/10-IC/10E/15CA-CB/67)</option>
+                <option value="STATEMENT">Statements (26AS/AIS/TIS/10BD/SFT)</option>
+                <option value="CHALLAN">Challans (280 / 281)</option>
+                <option value="APPEAL">Appeals (Form 35 / 36)</option>
+              </select>
+              <span className="ml-auto font-mono text-[11px] text-slate-500">
+                Showing {filtered.length} of {itdSchemas.length} versioned ITD forms
+              </span>
+            </div>
+            <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full text-[11px]">
+                <thead className="bg-slate-100 border-b text-slate-700 text-left">
+                  <tr>
+                    <th className="py-2 px-2.5">Form</th>
+                    <th className="py-2 px-2.5">Suite / Ver.</th>
+                    <th className="py-2 px-2.5">Period</th>
+                    <th className="py-2 px-2.5">Status</th>
+                    <th className="py-2 px-2.5">Title, Applicability &amp; Sections</th>
+                    <th className="py-2 px-2.5 text-right">JSON</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filtered.map((s) => (
+                    <tr key={s.schema_key} className="hover:bg-slate-50 align-top">
+                      <td className="py-2 px-2.5 font-mono font-bold text-[#4c3cce] whitespace-nowrap">{s.form_code}</td>
+                      <td className="py-2 px-2.5 whitespace-nowrap">
+                        <div className="font-mono text-[10px] font-bold text-slate-700">{s.suite_group}</div>
+                        <div className="font-mono text-[9px] text-slate-500">{s.version}</div>
+                      </td>
+                      <td className="py-2 px-2.5 font-mono text-[10px] text-slate-600 whitespace-nowrap">
+                        {s.effective_from} → {s.effective_to || "Present"}
+                      </td>
+                      <td className="py-2 px-2.5 whitespace-nowrap">
+                        <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                          s.status === "ACTIVE" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
+                        }`}>
+                          {s.status}
+                        </span>
+                      </td>
+                      <td className="py-2 px-2.5">
+                        <div className="font-semibold text-slate-900">{s.title}</div>
+                        {s.schema_jsonb?.applicableTo && (
+                          <div className="text-[10px] text-indigo-700">{s.schema_jsonb.applicableTo}</div>
+                        )}
+                        <div className="text-[10px] text-slate-500 mt-0.5">{s.schema_jsonb?.notes}</div>
+                        {Array.isArray(s.schema_jsonb?.sections) && s.schema_jsonb.sections.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {s.schema_jsonb.sections.slice(0, 6).map((sec) => (
+                              <span key={sec} className="rounded bg-slate-100 border border-slate-200 px-1 py-0.5 font-mono text-[9px] text-slate-700">
+                                {sec}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2 px-2.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => downloadJson(`${s.schema_key.replace(/[:/\s]+/g, "_")}.json`, s)}
+                          className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-100"
+                        >
+                          <Download className="h-3 w-3" /> JSON
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {filtered.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-slate-400">
+                        {itdSchemasLoading ? "Loading versioned ITD forms & schemas from PostgreSQL JSONB..." : "No forms match selected filter."}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ML IT Notice Reply Modal */}
       {replyTarget && (
