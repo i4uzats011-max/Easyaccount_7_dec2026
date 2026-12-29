@@ -169,6 +169,7 @@ import {
   resolveProportionateAltQty,
 } from "@/lib/unit-conversion";
 import { computePrepaidExpenseSplit } from "@/lib/prepaid-expense";
+import { TRADE_COUNTRIES, normalizeCountryOption } from "@/lib/countries";
 import { predictNextInvoiceSeriesNumber, predictNextPartyBillNumber } from "@/lib/invoice-series-agent";
 
 export type { InvoiceFormatId };
@@ -10577,7 +10578,7 @@ export function SalesInvoiceStudio({
         className={`grid grid-cols-1 gap-4 items-start relative ${
           !isJournal && !isStockJournal && invoiceUiMode === "VISUAL"
             ? ""
-            : "xl:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_410px] xl:min-h-[calc(100dvh-132px)]"
+            : "xl:grid-cols-[minmax(0,1fr)_300px] 2xl:grid-cols-[minmax(0,1fr)_350px] xl:min-h-[calc(100dvh-132px)]"
         }`}
       >
         <div
@@ -13753,20 +13754,20 @@ export function SalesInvoiceStudio({
               <table className="w-full text-[11px]">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-semibold text-slate-600">
-                    <th className="py-2 px-1 text-center w-6">#</th>
-                    <th className="py-2 px-1 text-left min-w-[160px]">ITEMS / SERVICES</th>
-                    {isGstActive && <th className="py-2 px-1 text-center w-16">HSN</th>}
-                    {isGstActive && <th className="py-2 px-1 text-center w-10">GST%</th>}
+                    <th className="py-2 px-1 text-center w-7">#</th>
+                    <th className="py-2 px-1.5 text-left min-w-[230px]">ITEMS / SERVICES (Full Name)</th>
+                    {isGstActive && <th className="py-2 px-1 text-center w-[88px]">HSN</th>}
+                    {isGstActive && <th className="py-2 px-1 text-center w-11">GST%</th>}
                     <th className="hidden 2xl:table-cell py-2 px-1 text-right text-rose-700 w-10" title={isSales ? "Last Selling Price" : "Last Purchase Cost"}>
                       {isSales ? "LSP" : "LPC"}
                     </th>
                     <th className="hidden 2xl:table-cell py-2 px-1 text-right text-rose-700 w-11" title="Current Landed Rate in Primary Currency">
                       CR ({primaryCurrency.symbol})
                     </th>
-                    <th className="py-2 px-1 text-right w-20">QTY &amp; UNIT</th>
-                    <th className="py-2 px-1 text-right w-20">RATE ({activeCurrency.symbol})</th>
-                    <th className="py-2 px-1 text-right w-20">AMT ({activeCurrency.symbol})</th>
-                    <th className="py-2 px-0.5 w-6"></th>
+                    <th className="py-2 px-1.5 text-right min-w-[134px] w-[144px]">QTY &amp; UNIT</th>
+                    <th className="py-2 px-1 text-right w-[104px]">RATE ({activeCurrency.symbol})</th>
+                    <th className="py-2 px-1 text-right w-[116px]">AMT ({activeCurrency.symbol})</th>
+                    <th className="py-2 px-0.5 w-8"></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -13783,228 +13784,275 @@ export function SalesInvoiceStudio({
                       <td className="py-2.5 px-1 text-center text-[11px] font-semibold text-slate-400">
                         {index + 1}
                       </td>
-                      <td className="py-2 px-1 relative min-w-[160px]">
-                        <div className="flex items-start gap-1 relative">
-                          <div className="relative flex-1 min-w-[130px]">
-                            <textarea
-                              rows={2}
-                              value={r.description}
-                              onFocus={(e) => {
-                                setActiveItemPickerRowId(r.id);
-                                setInlineItemDropdownRowId(r.id);
-                                setRightPanelMode("ITEMS");
-                                setIsRightPanelFocused(true);
-                                setRightPanelHighlightIdx(0);
-                                syncRightPanelAlign(e.currentTarget);
-                              }}
-                              onBlur={() => {
-                                setTimeout(
-                                  () => {
-                                    setInlineItemDropdownRowId((cur) => (cur === r.id ? null : cur));
-                                    setIsRightPanelFocused(false);
-                                  },
-                                  180
-                                );
-                              }}
-                              onChange={(e) => {
-                                const nextDesc = e.target.value;
-                                const patch: Partial<InvoiceItemRow> = { description: nextDesc };
-                                if (!r.manualHsn) {
-                                  const preds = nextDesc.trim() ? predictHsnLocally(nextDesc, 3) : [];
-                                  const top = preds[0];
-                                  if (top && top.confidence >= 0.35) {
-                                    patch.hsnCode = extractCleanHsCode(top.hsn);
-                                    patch.gstRate = String(top.gstRate);
-                                  } else if (!nextDesc.trim() && salesHeadMlHsn?.hsCode) {
-                                    patch.hsnCode = salesHeadMlHsn.hsCode;
-                                    patch.gstRate = salesHeadMlHsn.gstRate;
-                                  }
+                      <td className="py-2 px-1.5 relative min-w-[230px]">
+                        {(() => {
+                          const descNorm = r.description.trim().toLowerCase();
+                          const matchedRowItem = descNorm
+                            ? inventoryItems.find((it) => {
+                                if (it.name.trim().toLowerCase() !== descNorm) return false;
+                                try {
+                                  const arr = JSON.parse(it.extra_units || "[]");
+                                  const ex = Array.isArray(arr) ? arr.map((u) => String(u ?? "").replace(/[\u0000-\u001F\u007F]+/g, "").trim()).filter((u) => u && !/NOT APPLICABLE/i.test(u)) : [];
+                                  return areUnitsCompatible(r.unit, it.unit, ex).compatible;
+                                } catch {
+                                  return normalizeUnitSymbol(it.unit) === normalizeUnitSymbol(r.unit);
                                 }
-                                updateRow(r.id, patch);
-                                setActiveItemPickerRowId(r.id);
-                                setInlineItemDropdownRowId(r.id);
-                                setRightPanelMode("ITEMS");
-                                setRightPanelHighlightIdx(0);
-                                syncRightPanelAlign(e.currentTarget);
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === "Escape") {
-                                  setInlineItemDropdownRowId(null);
-                                  return;
-                                }
-                                const rowHits = filterAndRankStockItemsFuzzy(r.description);
-                                if (e.key === "ArrowDown") {
-                                  e.preventDefault();
-                                  setInlineItemDropdownRowId(r.id);
-                                  setRightPanelMode("ITEMS");
-                                  setRightPanelHighlightIdx((i) =>
-                                    rowHits.length ? (i + 1) % rowHits.length : 0
-                                  );
-                                } else if (e.key === "ArrowUp") {
-                                  e.preventDefault();
-                                  setInlineItemDropdownRowId(r.id);
-                                  setRightPanelMode("ITEMS");
-                                  setRightPanelHighlightIdx((i) =>
-                                    rowHits.length ? (i - 1 + rowHits.length) % rowHits.length : 0
-                                  );
-                                } else if (e.key === "Enter" && !e.shiftKey) {
-                                  const picked =
-                                    rowHits[
-                                      Math.min(rightPanelHighlightIdx, Math.max(0, rowHits.length - 1))
-                                    ] ?? null;
-                                  const alreadySameItem =
-                                    Boolean(r.description.trim()) &&
-                                    Boolean(picked) &&
-                                    r.description.trim().toLowerCase() === picked!.name.trim().toLowerCase();
-                                  const hasExistingData =
-                                    Boolean(r.description.trim()) &&
-                                    (Number(r.rate || 0) > 0 || Boolean(alteringVoucher));
-                                  if (!inlineItemDropdownRowId || alreadySameItem || hasExistingData) {
-                                    // Preserve existing/edited rate & qty; Tally Enter nav advances naturally (Godown defaults to Main Location)
-                                    setInlineItemDropdownRowId(null);
-                                  } else if (r.description.trim() && picked) {
-                                    e.preventDefault();
-                                    applyStockItemToRow(r.id, picked, true);
-                                    setInlineItemDropdownRowId(null);
-                                  } else {
-                                    setInlineItemDropdownRowId(null);
-                                  }
-                                }
-                              }}
-                              placeholder="Search Item, HSN, GST%, Price or Cost (↑/↓ + Enter)..."
-                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-900 focus:border-[#4c3cce] focus:outline-none focus:ring-2 focus:ring-[#4c3cce]/15 resize-y leading-snug"
-                            />
-                            {inlineItemDropdownRowId === r.id && (() => {
-                              const inlineHits = filterAndRankStockItemsFuzzy(r.description).slice(0, 12);
-                              if (inlineHits.length === 0 && !r.description.trim()) return null;
-                              return (
-                                <div className="absolute left-0 top-full mt-1 z-40 w-[340px] sm:w-[460px] max-h-72 overflow-y-auto overscroll-contain rounded-xl border-2 border-[#4c3cce]/70 bg-white shadow-2xl divide-y divide-slate-100 text-xs">
-                                  <div className="px-2.5 py-1.5 bg-[#1c1f2e] text-white flex items-center justify-between text-[10px] font-bold sticky top-0 z-10">
-                                    <span>Row #{index + 1} • List of Stock Items ({inlineHits.length})</span>
-                                    <button
-                                      type="button"
-                                      onMouseDown={(ev) => {
-                                        ev.preventDefault();
-                                        setInlineItemDropdownRowId(null);
-                                        openCreateStockItemModal(r);
-                                      }}
-                                      className="text-amber-300 hover:underline"
-                                    >
-                                      + New Item
-                                    </button>
-                                  </div>
-                                  {inlineHits.map((it, idx) => {
-                                    const isHi = idx === Math.min(rightPanelHighlightIdx, Math.max(0, inlineHits.length - 1));
-                                    const m = getItemDisplayMetrics(it);
-                                    return (
-                                      <button
-                                        key={it.id}
-                                        type="button"
-                                        onMouseDown={(ev) => {
-                                          ev.preventDefault();
-                                          applyStockItemToRow(r.id, it);
-                                          setInlineItemDropdownRowId(null);
-                                        }}
-                                        onMouseEnter={() => setRightPanelHighlightIdx(idx)}
-                                        className={`w-full px-3 py-2 text-left transition ${
-                                          isHi ? "bg-[#4c3cce] text-white border-l-4 border-l-amber-400" : "hover:bg-indigo-50 text-slate-900"
-                                        }`}
-                                      >
-                                        <div className="flex items-start justify-between gap-2">
-                                          <div className="min-w-0 flex-1">
-                                            <div className="font-semibold truncate">{it.name}</div>
-                                            <div className={`text-[10px] font-mono truncate ${isHi ? "text-indigo-100" : "text-slate-600"}`}>
-                                              HSN: <strong>{it.hsn_code || "—"}</strong> • GST: <strong>{m.gstRate}%</strong> • {it.sku}
-                                            </div>
-                                          </div>
-                                          <div className="shrink-0 text-right font-mono leading-tight">
-                                            <div className={`font-bold text-[11px] ${isHi ? "text-emerald-200" : "text-emerald-700"}`}>
-                                              {m.primaryQty.toLocaleString("en-IN", { maximumFractionDigits: 3 })} {m.primaryUnit}
-                                            </div>
-                                            {m.altQtyText && (
-                                              <div className={`text-[9.5px] ${isHi ? "text-amber-200" : "text-indigo-700"}`}>
-                                                {m.altQtyText}
-                                              </div>
-                                            )}
-                                          </div>
-                                        </div>
-                                        <div className={`mt-1 grid grid-cols-4 gap-1 rounded px-1.5 py-0.5 text-[9.5px] font-mono ${isHi ? "bg-white/15 text-white" : "bg-slate-50 text-slate-700 border border-slate-200/80"}`}>
-                                          <span className="truncate">Avg P: <strong>{m.avgSaleRate > 0 ? `₹${m.avgSaleRate.toLocaleString("en-IN")}` : "—"}</strong></span>
-                                          <span className="truncate">LP P: <strong>{m.lastPurchPrice > 0 ? `₹${m.lastPurchPrice.toLocaleString("en-IN")}` : "—"}</strong></span>
-                                          <span className="truncate">Avg C: <strong>{m.avgCost > 0 ? `₹${m.avgCost.toFixed(2)}` : "—"}</strong></span>
-                                          <span className="truncate">LP C: <strong>{m.lastPurchCost > 0 ? `₹${m.lastPurchCost.toLocaleString("en-IN")}` : "—"}</strong></span>
-                                        </div>
-                                      </button>
-                                    );
-                                  })}
-                                  {inlineHits.length === 0 && (
-                                    <button
-                                      type="button"
-                                      onMouseDown={(ev) => {
-                                        ev.preventDefault();
-                                        setInlineItemDropdownRowId(null);
-                                        openCreateStockItemModal(r);
-                                      }}
-                                      className="w-full px-3 py-2.5 text-left font-semibold text-[#4c3cce] hover:bg-indigo-50"
-                                    >
-                                      + Create New Stock Item &ldquo;{r.description.trim()}&rdquo;
-                                    </button>
+                              }) ?? inventoryItems.find((it) => it.name.trim().toLowerCase() === descNorm)
+                            : undefined;
+                          const matchedExtras = (() => {
+                            if (!matchedRowItem?.extra_units) return [] as string[];
+                            try {
+                              const arr = JSON.parse(matchedRowItem.extra_units);
+                              return Array.isArray(arr) ? arr.map((u) => String(u ?? "").replace(/[\u0000-\u001F\u007F]+/g, "").trim()).filter((u) => u && !/NOT APPLICABLE/i.test(u)) : [];
+                            } catch {
+                              return [];
+                            }
+                          })();
+                          const rowUnitConflict =
+                            Boolean(matchedRowItem) &&
+                            !areUnitsCompatible(r.unit, matchedRowItem!.unit, matchedExtras).compatible;
+                          const autoRows = Math.max(1, Math.min(6, Math.ceil((r.description || "").length / 30) || 1));
+                          const extraClean = (r.extraDescription || "").replace(/^BOE\/GST Desc:\s*/i, "").trim();
+                          const extraSameAsName = Boolean(extraClean) && extraClean.toLowerCase() === r.description.trim().toLowerCase();
+                          return (
+                            <>
+                              {(isImportExportContext || rowUnitConflict || (matchedRowItem && extraClean && !extraSameAsName)) && r.description.trim() && (
+                                <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[9.5px] font-bold">
+                                  <span className="uppercase tracking-wider text-slate-500">Item Name (Books):</span>
+                                  {rowUnitConflict && matchedRowItem ? (
+                                    <span className="rounded bg-rose-100 border border-rose-300 px-1.5 py-0 text-rose-800">
+                                      ⚠ Unit Locked: Master is {matchedRowItem.unit}, line is {r.unit}
+                                    </span>
+                                  ) : matchedRowItem ? (
+                                    <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0 text-emerald-800">
+                                      ✓ Stock Master ({matchedRowItem.unit})
+                                    </span>
+                                  ) : (
+                                    <span className="rounded bg-sky-50 border border-sky-200 px-1.5 py-0 text-sky-800">
+                                      + New Item ({r.unit})
+                                    </span>
                                   )}
                                 </div>
-                              );
-                            })()}
-                          </div>
-                          {isGstActive && (
-                            <button
-                              type="button"
-                              onClick={() => suggestHsnForRow(r)}
-                              title="ML Suggest HSN & GST Rate"
-                              className="shrink-0 rounded-lg border border-slate-200 bg-slate-50 p-2 text-[#4c3cce] hover:bg-indigo-50"
-                            >
-                              <Wand2 className="h-4 w-4" />
-                            </button>
-                          )}
-                        </div>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700 font-medium">
-                            {r.godown || "Main Location"}
-                          </span>
-                          {isGstActive && (
-                            <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[#4c3cce] font-medium">
-                              {isSales ? "Tax Ledger" : "Credit Ledger"}:{" "}
-                              {taxLedgers.find((t) => t.id === (r.taxLedgerId || resolvedGstLedgerId))?.name ||
-                                (isSales ? "Output GST" : "Input GST")}
-                            </span>
-                          )}
-                          <label
-                            className={`inline-flex items-center gap-1 cursor-pointer rounded border px-1.5 py-0.5 font-semibold transition ${
-                              r.showExtraDesc
-                                ? "border-indigo-300 bg-indigo-50 text-[#4c3cce]"
-                                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              tabIndex={-1}
-                              checked={Boolean(r.showExtraDesc)}
-                              onChange={(e) => updateRow(r.id, { showExtraDesc: e.target.checked })}
-                              className="accent-[#4c3cce]"
-                            />
-                            + Description
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => setAllocRowId(r.id)}
-                            className="font-semibold text-[#4c3cce] hover:underline"
-                          >
-                            Edit Qty / Godowns / GST →
-                          </button>
-                          {(() => {
-                            const matched = inventoryItems.find(
-                              (it) => it.name.trim().toLowerCase() === r.description.trim().toLowerCase()
-                            );
-                            return (
-                              <>
+                              )}
+                              <div className="flex items-start gap-1 relative">
+                                <div className="relative flex-1 min-w-[190px]">
+                                  <textarea
+                                    rows={autoRows}
+                                    value={r.description}
+                                    onFocus={(e) => {
+                                      setActiveItemPickerRowId(r.id);
+                                      setInlineItemDropdownRowId(r.id);
+                                      setRightPanelMode("ITEMS");
+                                      setIsRightPanelFocused(true);
+                                      setRightPanelHighlightIdx(0);
+                                      syncRightPanelAlign(e.currentTarget);
+                                    }}
+                                    onBlur={() => {
+                                      setTimeout(
+                                        () => {
+                                          setInlineItemDropdownRowId((cur) => (cur === r.id ? null : cur));
+                                          setIsRightPanelFocused(false);
+                                        },
+                                        180
+                                      );
+                                    }}
+                                    onChange={(e) => {
+                                      const nextDesc = e.target.value;
+                                      const patch: Partial<InvoiceItemRow> = { description: nextDesc };
+                                      if (!r.manualHsn) {
+                                        const preds = nextDesc.trim() ? predictHsnLocally(nextDesc, 3) : [];
+                                        const top = preds[0];
+                                        if (top && top.confidence >= 0.35) {
+                                          patch.hsnCode = extractCleanHsCode(top.hsn);
+                                          patch.gstRate = String(top.gstRate);
+                                        } else if (!nextDesc.trim() && salesHeadMlHsn?.hsCode) {
+                                          patch.hsnCode = salesHeadMlHsn.hsCode;
+                                          patch.gstRate = salesHeadMlHsn.gstRate;
+                                        }
+                                      }
+                                      updateRow(r.id, patch);
+                                      setActiveItemPickerRowId(r.id);
+                                      setInlineItemDropdownRowId(r.id);
+                                      setRightPanelMode("ITEMS");
+                                      setRightPanelHighlightIdx(0);
+                                      syncRightPanelAlign(e.currentTarget);
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Escape") {
+                                        setInlineItemDropdownRowId(null);
+                                        return;
+                                      }
+                                      const rowHits = filterAndRankStockItemsFuzzy(r.description);
+                                      if (e.key === "ArrowDown") {
+                                        e.preventDefault();
+                                        setInlineItemDropdownRowId(r.id);
+                                        setRightPanelMode("ITEMS");
+                                        setRightPanelHighlightIdx((i) =>
+                                          rowHits.length ? (i + 1) % rowHits.length : 0
+                                        );
+                                      } else if (e.key === "ArrowUp") {
+                                        e.preventDefault();
+                                        setInlineItemDropdownRowId(r.id);
+                                        setRightPanelMode("ITEMS");
+                                        setRightPanelHighlightIdx((i) =>
+                                          rowHits.length ? (i - 1 + rowHits.length) % rowHits.length : 0
+                                        );
+                                      } else if (e.key === "Enter" && !e.shiftKey) {
+                                        const picked =
+                                          rowHits[
+                                            Math.min(rightPanelHighlightIdx, Math.max(0, rowHits.length - 1))
+                                          ] ?? null;
+                                        const alreadySameItem =
+                                          Boolean(r.description.trim()) &&
+                                          Boolean(picked) &&
+                                          r.description.trim().toLowerCase() === picked!.name.trim().toLowerCase();
+                                        const hasExistingData =
+                                          Boolean(r.description.trim()) &&
+                                          (Number(r.rate || 0) > 0 || Boolean(alteringVoucher));
+                                        if (!inlineItemDropdownRowId || alreadySameItem || hasExistingData) {
+                                          // Preserve existing/edited rate & qty; Tally Enter nav advances naturally (Godown defaults to Main Location)
+                                          setInlineItemDropdownRowId(null);
+                                        } else if (r.description.trim() && picked) {
+                                          e.preventDefault();
+                                          applyStockItemToRow(r.id, picked, true);
+                                          setInlineItemDropdownRowId(null);
+                                        } else {
+                                          setInlineItemDropdownRowId(null);
+                                        }
+                                      }
+                                    }}
+                                    placeholder="Search Item, HSN, GST%, Price or Cost (↑/↓ + Enter)..."
+                                    className={`w-full min-h-[36px] rounded-lg border bg-white px-2.5 py-1.5 text-[13px] font-semibold text-slate-900 focus:border-[#4c3cce] focus:outline-none focus:ring-2 focus:ring-[#4c3cce]/15 resize-y leading-snug whitespace-pre-wrap break-words [field-sizing:content] ${
+                                      rowUnitConflict ? "border-rose-400 bg-rose-50/30" : "border-slate-300"
+                                    }`}
+                                  />
+                                  {inlineItemDropdownRowId === r.id && (() => {
+                                    const inlineHits = filterAndRankStockItemsFuzzy(r.description).slice(0, 12);
+                                    if (inlineHits.length === 0 && !r.description.trim()) return null;
+                                    return (
+                                      <div className="absolute left-0 top-full mt-1 z-40 w-[380px] sm:w-[500px] max-h-72 overflow-y-auto overscroll-contain rounded-xl border-2 border-[#4c3cce]/70 bg-white shadow-2xl divide-y divide-slate-100 text-xs">
+                                        <div className="px-2.5 py-1.5 bg-[#1c1f2e] text-white flex items-center justify-between text-[10px] font-bold sticky top-0 z-10">
+                                          <span>Row #{index + 1} • List of Stock Items ({inlineHits.length})</span>
+                                          <button
+                                            type="button"
+                                            onMouseDown={(ev) => {
+                                              ev.preventDefault();
+                                              setInlineItemDropdownRowId(null);
+                                              openCreateStockItemModal(r);
+                                            }}
+                                            className="text-amber-300 hover:underline"
+                                          >
+                                            + New Item
+                                          </button>
+                                        </div>
+                                        {inlineHits.map((it, idx) => {
+                                          const isHi = idx === Math.min(rightPanelHighlightIdx, Math.max(0, inlineHits.length - 1));
+                                          const m = getItemDisplayMetrics(it);
+                                          return (
+                                            <button
+                                              key={it.id}
+                                              type="button"
+                                              onMouseDown={(ev) => {
+                                                ev.preventDefault();
+                                                applyStockItemToRow(r.id, it);
+                                                setInlineItemDropdownRowId(null);
+                                              }}
+                                              onMouseEnter={() => setRightPanelHighlightIdx(idx)}
+                                              className={`w-full px-3 py-2 text-left transition ${
+                                                isHi ? "bg-[#4c3cce] text-white border-l-4 border-l-amber-400" : "hover:bg-indigo-50 text-slate-900"
+                                              }`}
+                                            >
+                                              <div className="flex items-start justify-between gap-2">
+                                                <div className="min-w-0 flex-1">
+                                                  <div className="font-semibold whitespace-normal break-words leading-snug">{it.name}</div>
+                                                  <div className={`text-[10px] font-mono flex flex-wrap gap-x-1.5 ${isHi ? "text-indigo-100" : "text-slate-600"}`}>
+                                                    <span>HSN: <strong>{it.hsn_code || "—"}</strong></span>
+                                                    <span>• GST: <strong>{m.gstRate}%</strong></span>
+                                                    <span>• Unit: <strong>{m.primaryUnit}</strong></span>
+                                                    <span>• {it.sku}</span>
+                                                  </div>
+                                                </div>
+                                                <div className="shrink-0 text-right font-mono leading-tight">
+                                                  <div className={`font-bold text-[11px] ${isHi ? "text-emerald-200" : "text-emerald-700"}`}>
+                                                    {m.primaryQty.toLocaleString("en-IN", { maximumFractionDigits: 3 })} {m.primaryUnit}
+                                                  </div>
+                                                  {m.altQtyText && (
+                                                    <div className={`text-[9.5px] ${isHi ? "text-amber-200" : "text-indigo-700"}`}>
+                                                      {m.altQtyText}
+                                                    </div>
+                                                  )}
+                                                </div>
+                                              </div>
+                                              <div className={`mt-1 grid grid-cols-4 gap-1 rounded px-1.5 py-0.5 text-[9.5px] font-mono ${isHi ? "bg-white/15 text-white" : "bg-slate-50 text-slate-700 border border-slate-200/80"}`}>
+                                                <span className="truncate">Avg P: <strong>{m.avgSaleRate > 0 ? `₹${m.avgSaleRate.toLocaleString("en-IN")}` : "—"}</strong></span>
+                                                <span className="truncate">LP P: <strong>{m.lastPurchPrice > 0 ? `₹${m.lastPurchPrice.toLocaleString("en-IN")}` : "—"}</strong></span>
+                                                <span className="truncate">Avg C: <strong>{m.avgCost > 0 ? `₹${m.avgCost.toFixed(2)}` : "—"}</strong></span>
+                                                <span className="truncate">LP C: <strong>{m.lastPurchCost > 0 ? `₹${m.lastPurchCost.toLocaleString("en-IN")}` : "—"}</strong></span>
+                                              </div>
+                                            </button>
+                                          );
+                                        })}
+                                        {inlineHits.length === 0 && (
+                                          <button
+                                            type="button"
+                                            onMouseDown={(ev) => {
+                                              ev.preventDefault();
+                                              setInlineItemDropdownRowId(null);
+                                              openCreateStockItemModal(r);
+                                            }}
+                                            className="w-full px-3 py-2.5 text-left font-semibold text-[#4c3cce] hover:bg-indigo-50"
+                                          >
+                                            + Create New Stock Item &ldquo;{r.description.trim()}&rdquo;
+                                          </button>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
+                                </div>
+                                {isGstActive && (
+                                  <button
+                                    type="button"
+                                    onClick={() => suggestHsnForRow(r)}
+                                    title="ML Suggest HSN & GST Rate"
+                                    className="shrink-0 rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-[#4c3cce] hover:bg-indigo-50"
+                                  >
+                                    <Wand2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] text-slate-500">
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700 font-medium">
+                                  {r.godown || "Main Location"}
+                                </span>
+                                {isGstActive && (
+                                  <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[#4c3cce] font-medium">
+                                    {taxLedgers.find((t) => t.id === (r.taxLedgerId || resolvedGstLedgerId))?.name ||
+                                      (isSales ? "Output GST" : "Input GST")}
+                                  </span>
+                                )}
+                                <label
+                                  className={`inline-flex items-center gap-1 cursor-pointer rounded border px-1.5 py-0.5 font-semibold transition ${
+                                    r.showExtraDesc
+                                      ? "border-indigo-300 bg-indigo-50 text-[#4c3cce]"
+                                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    tabIndex={-1}
+                                    checked={Boolean(r.showExtraDesc)}
+                                    onChange={(e) => updateRow(r.id, { showExtraDesc: e.target.checked })}
+                                    className="accent-[#4c3cce]"
+                                  />
+                                  Desc
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => setAllocRowId(r.id)}
+                                  className="font-semibold text-[#4c3cce] hover:underline"
+                                >
+                                  Qty/Godown/GST →
+                                </button>
                                 {r.description.trim() && (
                                   <button
                                     type="button"
@@ -14012,31 +14060,49 @@ export function SalesInvoiceStudio({
                                     title="Shortcut: Alt+H (View Sales, Purchase, Max/Min Rate & HSN/GST History)"
                                     className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-semibold text-[#4c3cce] hover:bg-indigo-100"
                                   >
-                                    History <kbd className="font-mono text-[9px]">Alt+H</kbd>
+                                    History
                                   </button>
                                 )}
-                                {matched && (
+                                {matchedRowItem && (
                                   <button
                                     type="button"
-                                    onClick={() => openEditStockItemModal(matched)}
+                                    onClick={() => openEditStockItemModal(matchedRowItem)}
                                     className="rounded border border-slate-300 bg-white px-1.5 py-0.5 font-semibold text-slate-700 hover:bg-indigo-50 hover:text-[#4c3cce]"
                                   >
                                     Edit Item
                                   </button>
                                 )}
-                              </>
-                            );
-                          })()}
-                        </div>
-                        {r.showExtraDesc && (
-                          <textarea
-                            rows={2}
-                            value={r.extraDescription ?? ""}
-                            onChange={(e) => updateRow(r.id, { extraDescription: e.target.value })}
-                            placeholder="Write item description / serial no. / specification (shown on bill & PDF)..."
-                            className="mt-1.5 w-full rounded-lg border border-indigo-200 bg-indigo-50/30 px-2.5 py-1.5 text-xs text-slate-800 focus:border-[#4c3cce] focus:outline-none"
-                          />
-                        )}
+                              </div>
+                              {r.showExtraDesc && (
+                                extraSameAsName ? (
+                                  <div className="mt-1 flex items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] text-slate-600">
+                                    <span>✓ BOE/GST Desc matches Item Name</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => updateRow(r.id, { extraDescription: `BOE/GST Desc: ${extraClean} ` })}
+                                      className="font-semibold text-[#4c3cce] hover:underline"
+                                    >
+                                      Customize
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="mt-1">
+                                    <div className="text-[9.5px] font-bold uppercase tracking-wider text-indigo-700 mb-0.5">
+                                      Original Bill / BOE / GST Description:
+                                    </div>
+                                    <textarea
+                                      rows={Math.max(1, Math.min(5, Math.ceil((r.extraDescription || "").length / 36) || 1))}
+                                      value={r.extraDescription ?? ""}
+                                      onChange={(e) => updateRow(r.id, { extraDescription: e.target.value })}
+                                      placeholder="Write item description / serial no. / BOE text (shown on bill & PDF)..."
+                                      className="w-full min-h-[30px] rounded-lg border border-indigo-200 bg-indigo-50/30 px-2 py-1 text-xs text-slate-800 whitespace-pre-wrap break-words [field-sizing:content] focus:border-[#4c3cce] focus:outline-none"
+                                    />
+                                  </div>
+                                )
+                              )}
+                            </>
+                          );
+                        })()}
                       </td>
 
                       {isGstActive && (() => {
@@ -14248,12 +14314,12 @@ export function SalesInvoiceStudio({
                                     });
                                   }}
                                   aria-label="Row Quantity"
-                                  className="w-14 rounded border border-slate-300 bg-white px-1 py-1 text-right font-mono text-[11px] font-bold text-slate-900 focus:border-[#4c3cce] focus:outline-none"
+                                  className="w-[76px] min-w-[68px] rounded border border-slate-300 bg-white px-1.5 py-1 text-right font-mono text-xs tabular-nums font-bold text-slate-900 focus:border-[#4c3cce] focus:outline-none"
                                 />
                                 <button
                                   type="button"
                                   onClick={() => setAllocRowId(r.id)}
-                                  className="text-xs uppercase text-slate-600 font-bold hover:text-[#4c3cce]"
+                                  className="min-w-[34px] text-left text-[11px] uppercase text-slate-700 font-bold hover:text-[#4c3cce]"
                                   title="Click to edit Alternate Unit & Godowns"
                                 >
                                   {r.unit}
@@ -14321,14 +14387,14 @@ export function SalesInvoiceStudio({
                                           ? `Exact Math Conversion (1 ${r.unit} = ${stdAltFactor} ${altUnitDisplay})`
                                           : `Actual (${r.altSourceLabel || "On Bill"})`
                                     }
-                                    className={`w-12 rounded border px-1 py-0.5 text-right font-mono text-[10px] font-bold focus:outline-none ${
+                                    className={`w-[68px] min-w-[60px] rounded border px-1.5 py-0.5 text-right font-mono text-[11px] tabular-nums font-bold focus:outline-none ${
                                       isAltEstimated
                                         ? "border-amber-400 bg-amber-100 text-amber-950 focus:border-amber-600"
                                         : "border-slate-300 bg-white text-slate-900 focus:border-[#4c3cce]"
                                     }`}
                                   />
                                   <span
-                                    className={`text-[10px] font-bold uppercase ${
+                                    className={`min-w-[28px] text-left text-[10px] font-bold uppercase ${
                                       isAltEstimated ? "text-amber-800" : "text-slate-700"
                                     }`}
                                   >
@@ -15973,7 +16039,7 @@ export function SalesInvoiceStudio({
                           >
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0 flex-1">
-                                <div className={`font-bold text-[11.5px] leading-snug truncate ${isHi ? "text-white" : "text-slate-900"}`}>
+                                <div className={`font-bold text-[11.5px] leading-snug whitespace-normal break-words ${isHi ? "text-white" : "text-slate-900"}`}>
                                   {it.name}
                                 </div>
                                 <div className={`text-[10px] font-mono mt-0.5 flex flex-wrap items-center gap-x-1.5 ${isHi ? "text-indigo-100" : "text-slate-600"}`}>
@@ -18004,6 +18070,12 @@ export function SalesInvoiceStudio({
                           setNewPartyGstStatus("");
                           setPartyGstinHint(null);
                         }
+                        if (regVal !== "Overseas" && newPartyCountry.trim().toLowerCase() !== "india") {
+                          setNewPartyCountry("India");
+                        }
+                        if (regVal === "Overseas" && newPartyCountry.trim().toLowerCase() === "india") {
+                          setNewPartyCountry("China");
+                        }
                       }}
                       className={`rounded-lg px-2.5 py-1 font-semibold border transition ${
                         newPartyGstRegType === regVal
@@ -18017,17 +18089,70 @@ export function SalesInvoiceStudio({
                 </div>
               </div>
 
-              {newPartyGstRegType === "Overseas" && (
-                <div className="flex items-center gap-2 pt-1">
-                  <span className="font-semibold text-slate-700">Country of Residence:</span>
-                  <input
-                    value={newPartyCountry}
-                    onChange={(e) => setNewPartyCountry(e.target.value)}
-                    placeholder="e.g. USA, UAE, Germany"
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium"
-                  />
-                </div>
-              )}
+              {(() => {
+                const normCountry = normalizeCountryOption(newPartyCountry);
+                const isPresetCountry = TRADE_COUNTRIES.includes(normCountry);
+                return (
+                  <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-indigo-200/60">
+                    <label className="font-bold text-slate-800 text-[11px] whitespace-nowrap">
+                      Country of Residence:
+                    </label>
+                    <select
+                      aria-label="Country of Residence"
+                      value={isPresetCountry ? normCountry : "__OTHER__"}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === "__OTHER__") {
+                          if (isPresetCountry) setNewPartyCountry("");
+                          setNewPartyGstRegType("Overseas");
+                          setNewPartyGstin("");
+                          setNewPartyGstStatus("");
+                          setPartyGstinHint(null);
+                          return;
+                        }
+                        setNewPartyCountry(val);
+                        if (val.toLowerCase() !== "india") {
+                          setNewPartyGstRegType("Overseas");
+                          setNewPartyGstin("");
+                          setNewPartyGstStatus("");
+                          setPartyGstinHint(null);
+                          if (!newPartyState.trim()) setNewPartyState("Other Country");
+                        } else if (newPartyGstRegType === "Overseas") {
+                          setNewPartyGstRegType("Unregistered");
+                          if (newPartyState.trim().toLowerCase() === "other country") setNewPartyState("");
+                        }
+                      }}
+                      className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-900"
+                    >
+                      {TRADE_COUNTRIES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                      <option value="__OTHER__">Other Country (Type Custom)...</option>
+                    </select>
+                    {(!isPresetCountry || newPartyCountry === "") && (
+                      <input
+                        value={newPartyCountry}
+                        onChange={(e) => {
+                          setNewPartyCountry(e.target.value);
+                          if (e.target.value.trim() && e.target.value.trim().toLowerCase() !== "india") {
+                            setNewPartyGstRegType("Overseas");
+                            setNewPartyGstin("");
+                          }
+                        }}
+                        placeholder="Type country name (e.g. Switzerland)"
+                        className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-xs font-medium min-w-[200px]"
+                      />
+                    )}
+                    {newPartyCountry.trim() && newPartyCountry.trim().toLowerCase() !== "india" && (
+                      <span className="rounded bg-amber-100 border border-amber-300 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                        Foreign / Overseas Party (No Indian GSTIN required)
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
 
               {(newPartyGstRegType === "Regular" || newPartyGstRegType === "Composition" || newPartyGstRegType === "SEZ") && (
                 <div className="space-y-2 pt-1 border-t border-indigo-200/70">
@@ -23102,7 +23227,7 @@ export function SalesInvoiceStudio({
                                 onClick={() => applyMasterToDraft(it)}
                                 className="flex-1 text-left min-w-0 space-y-0.5"
                               >
-                                <div className="text-[11.5px] font-bold text-slate-900 truncate">{it.name}</div>
+                                <div className="text-[11.5px] font-bold text-slate-900 whitespace-normal break-words leading-snug">{it.name}</div>
                                 <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] font-mono text-slate-600">
                                   <span>HSN: {it.hsn_code || "—"}</span>
                                   <span>GST: {Number(it.gst_rate || 0)}%</span>

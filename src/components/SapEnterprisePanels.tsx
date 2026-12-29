@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { csvSafeCell } from "@/lib/csv-safe";
+import { TRADE_COUNTRIES, normalizeCountryOption } from "@/lib/countries";
 import { AlertTriangle, BookOpen, Download, ExternalLink, Factory, FileSpreadsheet, History, Lock, Package, Plus, RefreshCw, Shield, Sparkles, Trash2, Truck, Unlock, Users } from "lucide-react";
 import type {
   Entity,
@@ -1387,6 +1388,7 @@ export function PartiesAgingPanel({
   const [gstRegType, setGstRegType] = useState<
     "Unregistered" | "Regular" | "Composition" | "Overseas"
   >("Unregistered");
+  const [countryOfResidence, setCountryOfResidence] = useState("India");
   const [gstin, setGstin] = useState("");
   const [address, setAddress] = useState("");
   const [partyState, setPartyState] = useState("");
@@ -1429,6 +1431,7 @@ export function PartiesAgingPanel({
     setPan(p.pan ?? "");
     const reg = (p.gst_registration_type || (p.gstin ? "Regular" : "Unregistered")) as typeof gstRegType;
     setGstRegType(["Unregistered", "Regular", "Composition", "Overseas"].includes(reg) ? reg : "Unregistered");
+    setCountryOfResidence(p.country_of_residence || "India");
     setGstin(p.gstin ?? "");
     setAddress(p.address ?? "");
     setPartyState(p.state ?? "");
@@ -1463,6 +1466,7 @@ export function PartiesAgingPanel({
           email,
           pan,
           gstRegistrationType: gstRegType,
+          countryOfResidence: countryOfResidence.trim() || "India",
           gstin: gstRegType === "Regular" || gstRegType === "Composition" ? gstin : "",
           address,
           state: partyState,
@@ -1487,6 +1491,7 @@ export function PartiesAgingPanel({
       setAddress("");
       setPartyState("");
       setPartyPincode("");
+      setCountryOfResidence("India");
       setNextDueDate("");
       onNotify(`${isEdit ? "Updated" : "Saved"} Master "${json.party.name}" (${json.party.party_type})`);
       dispatch(setRecentSavedIds({ partyId: json.party.id }));
@@ -1634,6 +1639,8 @@ export function PartiesAgingPanel({
                 const v = e.target.value as typeof gstRegType;
                 setGstRegType(v);
                 if (v === "Unregistered" || v === "Overseas") setGstin("");
+                if (v === "Overseas" && countryOfResidence.trim().toLowerCase() === "india") setCountryOfResidence("China");
+                if (v !== "Overseas" && countryOfResidence.trim().toLowerCase() !== "india") setCountryOfResidence("India");
               }}
               className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
             >
@@ -1642,6 +1649,58 @@ export function PartiesAgingPanel({
               <option value="Composition">GST Composition Dealer</option>
               <option value="Overseas">Overseas / Non-Resident Party</option>
             </select>
+            {(() => {
+              const normC = normalizeCountryOption(countryOfResidence);
+              const isPreset = TRADE_COUNTRIES.includes(normC);
+              return (
+                <>
+                  <select
+                    aria-label="Country of Residence"
+                    value={isPreset ? normC : "__OTHER__"}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (v === "__OTHER__") {
+                        if (isPreset) setCountryOfResidence("");
+                        setGstRegType("Overseas");
+                        setGstin("");
+                        return;
+                      }
+                      setCountryOfResidence(v);
+                      if (v.toLowerCase() !== "india") {
+                        setGstRegType("Overseas");
+                        setGstin("");
+                        if (!partyState.trim()) setPartyState("Other Country");
+                      } else if (gstRegType === "Overseas") {
+                        setGstRegType("Unregistered");
+                        if (partyState.trim().toLowerCase() === "other country") setPartyState("");
+                      }
+                    }}
+                    className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"
+                  >
+                    {TRADE_COUNTRIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                    <option value="__OTHER__">Other Country (Custom)...</option>
+                  </select>
+                  {(!isPreset || countryOfResidence === "") && (
+                    <input
+                      value={countryOfResidence}
+                      onChange={(e) => {
+                        setCountryOfResidence(e.target.value);
+                        if (e.target.value.trim() && e.target.value.trim().toLowerCase() !== "india") {
+                          setGstRegType("Overseas");
+                          setGstin("");
+                        }
+                      }}
+                      placeholder="Enter Country Name"
+                      className="rounded-lg border border-amber-500/40 bg-slate-950 px-3 py-2 text-white"
+                    />
+                  )}
+                </>
+              );
+            })()}
             {(gstRegType === "Regular" || gstRegType === "Composition") ? (
               <div className="flex items-center gap-1">
                 <input

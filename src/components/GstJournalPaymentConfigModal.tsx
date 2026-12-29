@@ -20,6 +20,7 @@ import type { GlAccount, PartyProfile } from "@/db/schema";
 import { filterTaxLedgersForMode, getDutyEligibleLedgers, pickBestTaxLedgerId } from "@/lib/tax-ledger-selector";
 import { lookupHsnByCode } from "@/lib/hsn-catalog";
 import { extractPanFromGstin, GST_STATE_CODES, getGstStateName } from "@/lib/gstin-utils";
+import { TRADE_COUNTRIES, normalizeCountryOption } from "@/lib/countries";
 import { GstSmartInput } from "./GstSmartInput";
 import {
   applyPartyToGstConfig,
@@ -867,7 +868,7 @@ export function GstJournalPaymentConfigModal({
                         const nextReg = e.target.value as PartyGstRegistrationType;
                         setNewPartyRegType(nextReg);
                         if (!isGstinApplicableForRegType(nextReg)) setNewPartyGstin("");
-                        if (nextReg === "Overseas") setNewPartyCountry("Foreign");
+                        if (nextReg === "Overseas") setNewPartyCountry((prev) => (prev && prev.toLowerCase() !== "india" ? prev : "China"));
                         else setNewPartyCountry("India");
                       }}
                       className="w-full rounded-lg border border-indigo-300 bg-white px-2 py-1.5 text-[11px] font-semibold"
@@ -941,14 +942,53 @@ export function GstJournalPaymentConfigModal({
                       </div>
                     </div>
                   )}
-                  {newPartyRegType === "Overseas" && (
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-0.5 text-[10px]">Country</label>
+                    <select
+                      aria-label="Country"
+                      value={TRADE_COUNTRIES.includes(normalizeCountryOption(newPartyCountry)) ? normalizeCountryOption(newPartyCountry) : "__OTHER__"}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        if (v === "__OTHER__") {
+                          setNewPartyCountry("");
+                          setNewPartyRegType("Overseas");
+                          setNewPartyGstin("");
+                          return;
+                        }
+                        setNewPartyCountry(v);
+                        if (v.toLowerCase() !== "india") {
+                          setNewPartyRegType("Overseas");
+                          setNewPartyGstin("");
+                          if (!newPartyState.trim()) setNewPartyState("Other Country");
+                        } else if (newPartyRegType === "Overseas") {
+                          setNewPartyRegType("Unregistered");
+                          if (newPartyState.trim().toLowerCase() === "other country") setNewPartyState("");
+                        }
+                      }}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-medium"
+                    >
+                      {TRADE_COUNTRIES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                      <option value="__OTHER__">Other (Custom)...</option>
+                    </select>
+                  </div>
+                  {(!TRADE_COUNTRIES.includes(normalizeCountryOption(newPartyCountry)) || newPartyCountry === "") && (
                     <div>
-                      <label className="block font-semibold text-slate-700 mb-0.5 text-[10px]">Country</label>
+                      <label className="block font-semibold text-slate-700 mb-0.5 text-[10px]">Custom Country</label>
                       <input
                         value={newPartyCountry}
-                        onChange={(e) => setNewPartyCountry(e.target.value)}
-                        placeholder="e.g. China, USA, UAE"
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px]"
+                        onChange={(e) => {
+                          setNewPartyCountry(e.target.value);
+                          if (e.target.value.trim() && e.target.value.trim().toLowerCase() !== "india") {
+                            setNewPartyRegType("Overseas");
+                            setNewPartyGstin("");
+                          }
+                        }}
+                        placeholder="Type country name"
+                        className="w-full rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-[11px]"
                       />
                     </div>
                   )}
