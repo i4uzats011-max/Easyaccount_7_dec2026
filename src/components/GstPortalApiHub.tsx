@@ -220,6 +220,55 @@ export function GstPortalApiHub({
   const [exceptionRemarksByFp, setExceptionRemarksByFp] = useState<Record<string, string>>({});
   const [exceptionBusyFp, setExceptionBusyFp] = useState<string | null>(null);
 
+  // All-Periods GST JSON (Multi-Period Books + Portal Snapshots)
+  const [allPeriodsType, setAllPeriodsType] = useState<"ALL" | "GSTR1" | "GSTR3B">("ALL");
+  const [allPeriodsLoading, setAllPeriodsLoading] = useState(false);
+  const [allPeriodsData, setAllPeriodsData] = useState<{
+    periodCount: number;
+    range: { firstFp: string; lastFp: string; firstYm: string; lastYm: string } | null;
+    note: string;
+    periods: Array<{
+      ym: string;
+      fp: string;
+      source: string;
+      salesCount: number;
+      salesCancelledCount: number;
+      purchaseCount: number;
+      outTaxable: number;
+      outIgst: number;
+      outCgst: number;
+      outSgst: number;
+      inTaxable: number;
+      inIgst: number;
+      inCgst: number;
+      inSgst: number;
+      gstr1Json?: unknown;
+      gstr3bJson?: unknown;
+    }>;
+  } | null>(null);
+
+  const fetchAllPeriodsGstJson = useCallback(async () => {
+    if (!tenantId || !entity?.id) {
+      onStatus("Select a specific company first to fetch all-period GST JSON.");
+      return;
+    }
+    setAllPeriodsLoading(true);
+    try {
+      const res = await fetch(
+        `/api/gst/all-periods-json?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(entity.id)}&returnType=${allPeriodsType}`,
+        { cache: "no-store" }
+      );
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(String(j.error || `HTTP ${res.status}`));
+      setAllPeriodsData(j);
+      onStatus(`Fetched ${j.periodCount || 0} GST period(s) (${j.range ? `${j.range.firstFp} → ${j.range.lastFp}` : "No entries"}) ✓`);
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : "Failed to fetch all-period GST JSON");
+    } finally {
+      setAllPeriodsLoading(false);
+    }
+  }, [tenantId, entity?.id, allPeriodsType, onStatus]);
+
   const loadSchemas = useCallback(async () => {
     setSchemasLoading(true);
     try {
@@ -767,6 +816,97 @@ export function GstPortalApiHub({
       {/* ==================== TAB 1: ALL 6 ELECTRONIC LEDGERS ==================== */}
       {hubTab === "ledgers" && (
         <div className="space-y-4">
+          {/* Multi-Period / All-Period GST JSON Fetcher & Downloader */}
+          <div className="bg-indigo-50/60 border border-indigo-200 rounded-xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-extrabold text-indigo-950">Fetch All-Period GST JSON (Multiple Periods from Start → Latest)</div>
+                <div className="text-[10px] text-indigo-800">
+                  Pulls GSTR-1 (incl. Table 13 cancelled counts) &amp; GSTR-3B JSON across every active month from live PostgreSQL books + any synced Portal snapshots.
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  value={allPeriodsType}
+                  onChange={(e) => setAllPeriodsType(e.target.value as "ALL" | "GSTR1" | "GSTR3B")}
+                  className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-indigo-900"
+                >
+                  <option value="ALL">GSTR-1 + GSTR-3B</option>
+                  <option value="GSTR1">GSTR-1 Only</option>
+                  <option value="GSTR3B">GSTR-3B Only</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={allPeriodsLoading || !entity?.id}
+                  onClick={() => void fetchAllPeriodsGstJson()}
+                  className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] disabled:opacity-50 px-3 py-1.5 text-[11px] font-bold text-white"
+                >
+                  {allPeriodsLoading ? "Fetching..." : "Fetch All Periods JSON"}
+                </button>
+                {entity?.id && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      window.open(
+                        `/api/gst/all-periods-json?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(entity.id)}&returnType=${allPeriodsType}&download=1`,
+                        "_blank"
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-[11px] font-bold text-white"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Download All (.json)
+                  </button>
+                )}
+              </div>
+            </div>
+            {allPeriodsData && (
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-mono text-indigo-900">
+                  Loaded <strong>{allPeriodsData.periodCount}</strong> period(s)
+                  {allPeriodsData.range ? ` (${allPeriodsData.range.firstFp} → ${allPeriodsData.range.lastFp})` : ""} • {allPeriodsData.note}
+                </div>
+                {allPeriodsData.periods.length > 0 && (
+                  <div className="max-h-56 overflow-y-auto rounded-lg border border-indigo-200 bg-white">
+                    <table className="w-full text-[10px]">
+                      <thead className="bg-slate-100 border-b border-slate-200 sticky top-0 text-slate-700">
+                        <tr>
+                          <th className="py-1.5 px-2 text-left font-mono">Period (FP)</th>
+                          <th className="py-1.5 px-2 text-left">Source</th>
+                          <th className="py-1.5 px-2 text-right font-mono">Sales / Canc</th>
+                          <th className="py-1.5 px-2 text-right font-mono">Out Taxable</th>
+                          <th className="py-1.5 px-2 text-right font-mono">Out GST</th>
+                          <th className="py-1.5 px-2 text-right font-mono">In ITC</th>
+                          <th className="py-1.5 px-2 text-center">JSON</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {allPeriodsData.periods.map((p) => (
+                          <tr key={p.fp} className="hover:bg-indigo-50/50">
+                            <td className="py-1 px-2 font-mono font-bold text-slate-900">{p.fp} ({p.ym})</td>
+                            <td className="py-1 px-2 text-[9px] text-indigo-700 font-semibold">{p.source}</td>
+                            <td className="py-1 px-2 text-right font-mono">{p.salesCount} / <span className="text-rose-700">{p.salesCancelledCount}</span></td>
+                            <td className="py-1 px-2 text-right font-mono">₹{fmt(p.outTaxable)}</td>
+                            <td className="py-1 px-2 text-right font-mono">₹{fmt(p.outIgst + p.outCgst + p.outSgst)}</td>
+                            <td className="py-1 px-2 text-right font-mono text-emerald-700">₹{fmt(p.inIgst + p.inCgst + p.inSgst)}</td>
+                            <td className="py-1 px-2 text-center">
+                              <button
+                                type="button"
+                                onClick={() => downloadJson(`GST_${entity?.company_code || "CO"}_${p.fp}.json`, p)}
+                                className="rounded bg-indigo-50 border border-indigo-200 hover:bg-[#4c3cce] hover:text-white px-1.5 py-0.5 font-bold text-[#4c3cce]"
+                              >
+                                JSON
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {/* 1. Credit Ledger PMT-02 */}
             <div className="bg-white border border-emerald-200 rounded-xl p-4 shadow-sm space-y-2">

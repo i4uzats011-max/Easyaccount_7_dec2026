@@ -128,6 +128,8 @@ export function DisplayMoreReportsPanel({
   embeddedInMainTree = false,
   onNavigateTab,
   onOpenInStudio,
+  onMakeEntryFromLedger,
+  onOpenSubCoReco,
 }: {
   tenantId: string;
   entities: Entity[];
@@ -139,6 +141,8 @@ export function DisplayMoreReportsPanel({
   embeddedInMainTree?: boolean;
   onNavigateTab?: (tab: "master_ledger" | "bank" | "gst" | "statutory" | "entities") => void;
   onOpenInStudio?: (voucherId: string) => void;
+  onMakeEntryFromLedger?: (opts: { voucherType: string; entityId?: string; entityCode?: string; ledgerId?: string; ledgerName?: string; narration?: string }) => void;
+  onOpenSubCoReco?: () => void;
 }) {
   const [activeId, setActiveId] = useState<string>(initialReportId || "reports_home");
   const [drillTarget, setDrillTarget] = useState<DrilldownTarget | null>(null);
@@ -856,6 +860,8 @@ export function DisplayMoreReportsPanel({
                 setApiModeOverride(null);
                 setVoucherTypeOverride(null);
               }}
+              onMakeEntryFromLedger={onMakeEntryFromLedger}
+              onOpenSubCoReco={onOpenSubCoReco}
             />
           ) : (
           <>

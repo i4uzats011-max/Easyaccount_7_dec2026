@@ -38,6 +38,7 @@ export function QuickBankEntryModal({
   entities,
   defaultEntityId,
   accounts,
+  preset,
   onSaved,
   onReload,
 }: {
@@ -47,6 +48,7 @@ export function QuickBankEntryModal({
   entities: Entity[];
   defaultEntityId: string;
   accounts: GlAccount[];
+  preset?: { entryMode?: BankEntryMode; entityId?: string; counterpartyAccountId?: string; narration?: string } | null;
   onSaved: (message: string) => void;
   onReload: () => Promise<void>;
 }) {
@@ -68,15 +70,20 @@ export function QuickBankEntryModal({
 
   useEffect(() => {
     if (!open) return;
+    const presetEnt = preset?.entityId && entities.some((e) => e.id === preset.entityId) ? preset.entityId : "";
     const initialEnt =
-      defaultEntityId && defaultEntityId !== "ALL" && entities.some((e) => e.id === defaultEntityId)
+      presetEnt ||
+      (defaultEntityId && defaultEntityId !== "ALL" && entities.some((e) => e.id === defaultEntityId)
         ? defaultEntityId
-        : entities.find((e) => e.entity_role === "SUBSIDIARY")?.id || entities[0]?.id || "";
+        : entities.find((e) => e.entity_role === "SUBSIDIARY")?.id || entities[0]?.id || "");
     setEntityId(initialEnt);
+    if (preset?.entryMode) setEntryMode(preset.entryMode);
+    if (preset?.counterpartyAccountId) setCounterpartyAccountId(preset.counterpartyAccountId);
+    if (preset?.narration) setNarration(preset.narration);
     setPostingDate(todayIst());
     setErrMsg(null);
     setLastSavedMsg(null);
-  }, [open, defaultEntityId, entities]);
+  }, [open, defaultEntityId, entities, preset]);
 
   const entityAccounts = useMemo(
     () => accounts.filter((a) => !a.entity_id || a.entity_id === entityId),

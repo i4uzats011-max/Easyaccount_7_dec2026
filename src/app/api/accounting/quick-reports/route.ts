@@ -468,6 +468,7 @@ export async function GET(request: Request) {
         subGroup: string;
         parentGroupName: string;
         isBankAccount: boolean;
+        entityId: string;
         entityCode: string;
         entityName: string;
         entityRole: string;
@@ -512,6 +513,7 @@ export async function GET(request: Request) {
         subGroup: r.subGroup,
         parentGroupName: r.parentGroupName,
         isBankAccount: r.isBankAccount,
+        entityId: r.entityId,
         entityCode: r.entityCode,
         entityName: r.entityName,
         entityRole: r.entityRole,
@@ -622,6 +624,7 @@ export async function GET(request: Request) {
             subGroup: primary.subGroup,
             parentGroupName: primary.parentGroupName,
             isBankAccount: list.some((x) => x.isBankAccount),
+            entityId: primary.entityId,
             entityCode: entityCodes.length > 1 ? `${entityCodes.length} Co.` : entityCodes[0] || "",
             entityName: Array.from(new Set(list.map((x) => x.entityName).filter(Boolean))).join(", "),
             entityRole: list.some((x) => x.entityRole === "SUBSIDIARY") ? "SUBSIDIARY" : primary.entityRole,
@@ -892,6 +895,7 @@ export async function GET(request: Request) {
           SELECT a.id, a.name, a.gl_code, a.account_group, a.sub_group,
                  COALESCE(NULLIF(a.parent_group_name,''), a.sub_group, a.account_group) AS parent_group_name,
                  ${signedOpeningExpr("a")} AS master_opening_net,
+                 a.entity_id,
                  e.company_code AS entity_code, e.name AS entity_name,
                  COALESCE((
                    SELECT MAX(UPPER(TRIM(p.gstin)))
@@ -1179,6 +1183,7 @@ export async function GET(request: Request) {
           glCode: String(acc.gl_code || ""),
           gstin: String(accRows.find((r) => r.gstin)?.gstin || ""),
           parentGroupName: String(acc.parent_group_name || ""),
+          entityId: String(acc.entity_id || ""),
           entityCode: isCombined ? `${entityCodes.length} Co.` : String(acc.entity_code || ""),
           entityName: entityCodes.join(", "),
         },

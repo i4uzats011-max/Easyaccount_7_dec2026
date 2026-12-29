@@ -145,6 +145,7 @@ import {
 const SalesInvoiceStudio = dynamic(() => import("./SalesInvoiceStudio").then((m) => m.SalesInvoiceStudio), { ssr: false, loading: TabLoadingCard });
 const SmartErpChatbot = dynamic(() => import("./SmartErpChatbot").then((m) => m.SmartErpChatbot), { ssr: false });
 const QuickBankEntryModal = dynamic(() => import("./QuickBankEntryModal").then((m) => m.QuickBankEntryModal), { ssr: false });
+const InterCompanyRecoModal = dynamic(() => import("./InterCompanyRecoModal").then((m) => m.InterCompanyRecoModal), { ssr: false });
 const DualAnomalyMonitorPanel = dynamic(() => import("./DualAnomalyMonitorPanel").then((m) => m.DualAnomalyMonitorPanel), { ssr: false, loading: TabLoadingCard });
 const RegulatoryNewsPanel = dynamic(() => import("./RegulatoryNewsPanel").then((m) => m.RegulatoryNewsPanel), { ssr: false, loading: TabLoadingCard });
 const DashboardBusinessStats = dynamic(() => import("./DashboardBusinessStats").then((m) => m.DashboardBusinessStats), { ssr: false, loading: TabLoadingCard });
@@ -434,6 +435,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [showQuickBankModal, setShowQuickBankModal] = useState(false);
+  const [bankEntryPreset, setBankEntryPreset] = useState<{ entryMode?: "PAYMENT" | "RECEIPT" | "CONTRA"; entityId?: string; counterpartyAccountId?: string; narration?: string } | null>(null);
+  const [showSubCoRecoModal, setShowSubCoRecoModal] = useState(false);
   const [busy, setBusy] = useState(false);
 
   // Auto-dismiss entry-saved confirmation toast after 9s (user can also dismiss anytime)
@@ -3062,7 +3065,15 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             </button>
             <button
               type="button"
-              onClick={() => setShowQuickBankModal(true)}
+              onClick={() => setShowSubCoRecoModal(true)}
+              className="hidden md:inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100"
+              title="Match & Reconcile All Subsidiary Inter-Company Ledgers"
+            >
+              ⇄ Sub-Co Reco
+            </button>
+            <button
+              type="button"
+              onClick={() => { setBankEntryPreset(null); setShowQuickBankModal(true); }}
               className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
               title="Easy Bank Entry — Payment / Receipt / Contra"
             >
@@ -5758,6 +5769,33 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     setReportToDate(t);
                   }}
                   onNavigateTab={(t) => setActiveTab(t)}
+                  onOpenSubCoReco={() => setShowSubCoRecoModal(true)}
+                  onMakeEntryFromLedger={(opts) => {
+                    const vt = opts.voucherType.toUpperCase();
+                    if (vt === "PAYMENT" || vt === "RECEIPT" || vt === "CONTRA" || vt === "BANK") {
+                      setBankEntryPreset({
+                        entryMode: vt === "RECEIPT" ? "RECEIPT" : vt === "CONTRA" ? "CONTRA" : "PAYMENT",
+                        entityId: opts.entityId,
+                        counterpartyAccountId: opts.ledgerId,
+                        narration: opts.narration,
+                      });
+                      setShowQuickBankModal(true);
+                      return;
+                    }
+                    setAlteringVoucher(null);
+                    if (opts.entityId) setVoucherEntityId(opts.entityId);
+                    if (opts.ledgerId) {
+                      if (vt === "SALES" || vt === "CREDIT_NOTE") setDebitAccountId(opts.ledgerId);
+                      else if (vt === "PURCHASE" || vt === "DEBIT_NOTE") setCreditAccountId(opts.ledgerId);
+                      else setDebitAccountId(opts.ledgerId);
+                    }
+                    if (opts.ledgerName) setPartyName(opts.ledgerName);
+                    if (opts.narration) setNarration(opts.narration);
+                    if (vt === "SALES" || vt === "PURCHASE" || vt === "JOURNAL" || vt === "CREDIT_NOTE" || vt === "DEBIT_NOTE") {
+                      setVoucherType(vt);
+                    }
+                    setActiveTab("vouchers");
+                  }}
                   onOpenInStudio={(vid) => {
                     const hit = (data.workspace?.vouchers ?? []).find((v) => v.id === vid);
                     if (hit) {
@@ -8000,13 +8038,31 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       {showQuickBankModal && (
         <QuickBankEntryModal
           open={showQuickBankModal}
-          onClose={() => setShowQuickBankModal(false)}
+          onClose={() => { setShowQuickBankModal(false); setBankEntryPreset(null); }}
           tenantId={data.activeTenant.id}
           entities={entities}
           defaultEntityId={selectedEntityId}
           accounts={data.workspace?.chartOfAccounts ?? []}
+          preset={bankEntryPreset}
           onSaved={(msg) => setStatusBanner(msg)}
           onReload={reloadWorkspace}
+        />
+      )}
+
+      {showSubCoRecoModal && (
+        <InterCompanyRecoModal
+          open={showSubCoRecoModal}
+          onClose={() => setShowSubCoRecoModal(false)}
+          tenantId={data.activeTenant.id}
+          onPassEntry={(opts) => {
+            setAlteringVoucher(null);
+            setVoucherEntityId(opts.entityId);
+            if (opts.ledgerId) setDebitAccountId(opts.ledgerId);
+            if (opts.ledgerName) setPartyName(opts.ledgerName);
+            if (opts.narration) setNarration(opts.narration);
+            setVoucherType(opts.voucherType);
+            setActiveTab("vouchers");
+          }}
         />
       )}
 

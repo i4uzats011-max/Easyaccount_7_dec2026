@@ -68,6 +68,7 @@ interface LedgerRow {
   subGroup: string;
   parentGroupName: string;
   isBankAccount: boolean;
+  entityId?: string;
   entityCode: string;
   entityName?: string;
   entityRole?: string;
@@ -219,6 +220,8 @@ export function QuickReportsHome({
   onOpenLegacyReport,
   onOpenVoucher,
   onOpenStockQuery,
+  onMakeEntryFromLedger,
+  onOpenSubCoReco,
 }: {
   mode: QuickReportMode;
   tenantId: string;
@@ -230,6 +233,8 @@ export function QuickReportsHome({
   onOpenLegacyReport: (reportId: string) => void;
   onOpenVoucher: (voucherId: string, mode?: "view" | "alter") => void;
   onOpenStockQuery: (itemId: string, itemName: string) => void;
+  onMakeEntryFromLedger?: (opts: { voucherType: string; entityId?: string; entityCode?: string; ledgerId?: string; ledgerName?: string; narration?: string }) => void;
+  onOpenSubCoReco?: () => void;
 }) {
   const entityParam = entityScopeIds.length > 0 ? entityScopeIds.join(",") : "";
 
@@ -340,7 +345,7 @@ export function QuickReportsHome({
   const [stmtData, setStmtData] = useState<{
     isCombined?: boolean;
     availableRange?: { minDate: string; maxDate: string; totalCount: number } | null;
-    ledger: { id: string; name: string; glCode: string; gstin?: string; parentGroupName: string; entityCode: string; entityName?: string };
+    ledger: { id: string; name: string; glCode: string; gstin?: string; parentGroupName: string; entityId?: string; entityCode: string; entityName?: string };
     summary: { openingNet: number; periodDr: number; periodCr: number; closingNet: number; fxLineCount?: number };
     monthlySummary?: LedgerMonthSummaryRow[];
     totalCount: number;
@@ -1032,7 +1037,17 @@ export function QuickReportsHome({
                 Period {fromDate} → {toDate}. Click any ledger row to open its paginated SQL statement.
               </p>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onOpenSubCoReco && (
+                <button
+                  type="button"
+                  onClick={onOpenSubCoReco}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-400 bg-amber-50 px-2.5 py-1.5 font-bold text-amber-900 hover:bg-amber-100"
+                  title="Match & Reconcile All Subsidiary Inter-Company Ledgers"
+                >
+                  ⇄ Sub-Co Reco
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => { setGstAbcMsg(null); setGstAbcOpen(true); }}
@@ -1294,6 +1309,39 @@ export function QuickReportsHome({
                           : "0.00"}
                       </td>
                       <td className="py-1.5 px-2 text-center whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                        {onMakeEntryFromLedger && (
+                          <select
+                            defaultValue=""
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => {
+                              const vt = e.target.value;
+                              e.target.value = "";
+                              if (!vt) return;
+                              const firstId = r.isUnifiedGstin && r.members?.length ? r.members[0].id : r.id;
+                              onMakeEntryFromLedger({
+                                voucherType: vt,
+                                entityId: r.entityId,
+                                entityCode: r.entityCode,
+                                ledgerId: firstId,
+                                ledgerName: r.name,
+                              });
+                            }}
+                            aria-label={`Make entry for ${r.name}`}
+                            className="rounded-md border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-1.5 py-1 text-[10px] font-bold text-emerald-900 cursor-pointer"
+                            title="Make any type of entry directly from this ledger"
+                          >
+                            <option value="">+ Entry</option>
+                            <option value="SALES">Sales</option>
+                            <option value="PURCHASE">Purchase</option>
+                            <option value="PAYMENT">Payment (Bank)</option>
+                            <option value="RECEIPT">Receipt (Bank)</option>
+                            <option value="CONTRA">Contra (Transfer)</option>
+                            <option value="JOURNAL">Journal</option>
+                            <option value="CREDIT_NOTE">Credit Note</option>
+                            <option value="DEBIT_NOTE">Debit Note</option>
+                          </select>
+                        )}
                         <button
                           type="button"
                           onClick={(e) => {
@@ -1309,6 +1357,7 @@ export function QuickReportsHome({
                         >
                           <History className="h-3 w-3" /> Alt+H
                         </button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -1898,6 +1947,35 @@ export function QuickReportsHome({
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                {onMakeEntryFromLedger && stmtData && (
+                  <select
+                    defaultValue=""
+                    onChange={(e) => {
+                      const vt = e.target.value;
+                      e.target.value = "";
+                      if (!vt) return;
+                      onMakeEntryFromLedger({
+                        voucherType: vt,
+                        entityId: stmtData.ledger.entityId,
+                        entityCode: stmtData.ledger.entityCode,
+                        ledgerId: stmtLedgerId.split(",")[0],
+                        ledgerName: stmtData.ledger.name,
+                      });
+                    }}
+                    aria-label="Make entry from ledger statement"
+                    className="rounded-lg bg-emerald-500 hover:bg-emerald-400 px-2 py-1 text-[11px] font-bold text-slate-950 cursor-pointer"
+                  >
+                    <option value="">+ Make Entry ▾</option>
+                    <option value="SALES">Sales Invoice</option>
+                    <option value="PURCHASE">Purchase Bill</option>
+                    <option value="PAYMENT">Payment (Bank)</option>
+                    <option value="RECEIPT">Receipt (Bank)</option>
+                    <option value="CONTRA">Contra (Transfer)</option>
+                    <option value="JOURNAL">Journal Entry</option>
+                    <option value="CREDIT_NOTE">Credit Note</option>
+                    <option value="DEBIT_NOTE">Debit Note</option>
+                  </select>
+                )}
                 <button
                   type="button"
                   onClick={() => {
