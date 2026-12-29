@@ -12572,7 +12572,7 @@ export function SalesInvoiceStudio({
                     >
                       ₹ {primaryCurrency.code} (Default)
                     </button>
-                    {features.multiCurrencyEnabled ? (
+                    {features.multiCurrencyEnabled || isImportExportContext ? (
                       <button
                         type="button"
                         onClick={() => {
@@ -12587,7 +12587,7 @@ export function SalesInvoiceStudio({
                             : "bg-white text-[#4c3cce] border-indigo-300 hover:bg-indigo-100"
                         }`}
                       >
-                        🌐 Double Currency ($ USD / € EUR)
+                        🌐 Double Currency ($ USD / € EUR / ¥ CNY)
                       </button>
                     ) : (
                       <button

@@ -103,6 +103,9 @@ interface LedgerStmtRow {
   entityCode?: string;
   particulars?: string;
   narration: string;
+  currencyCode?: string;
+  exchangeRate?: number;
+  forexAmount?: number;
   debit: number;
   credit: number;
   runningBalance: number;
@@ -249,6 +252,7 @@ export function QuickReportsHome({
   const [ledFocusIdx, setLedFocusIdx] = useState(0);
   const [stmtPageSize, setStmtPageSize] = useState(100);
   const [stmtAllDates, setStmtAllDates] = useState(true);
+  const [stmtFxOnly, setStmtFxOnly] = useState(false);
   // Alt+H Ledger History Modal state (Party-Wise, Voucher-Wise, Master Audit)
   const [histTarget, setHistTarget] = useState<{ ids: string; name: string; entityName?: string; groupName?: string } | null>(null);
   const [histTab, setHistTab] = useState<"party" | "voucher" | "audit">("party");
@@ -263,7 +267,7 @@ export function QuickReportsHome({
     partyTotalCount: number;
     parties: Array<{ partyName: string; partyGstin: string; voucherCount: number; firstDate: string; lastDate: string; totalDr: number; totalCr: number; netDrCr: number }>;
     voucherTotalCount: number;
-    vouchers: Array<{ voucherId: string; postingDate: string; voucherNumber: string; voucherType: string; status: string; partyName: string; partyGstin: string; entityCode: string; entityName: string; debit: number; credit: number; narration: string }>;
+    vouchers: Array<{ voucherId: string; postingDate: string; voucherNumber: string; voucherType: string; status: string; partyName: string; partyGstin: string; entityCode: string; entityName: string; currencyCode?: string; exchangeRate?: number; forexAmount?: number; debit: number; credit: number; narration: string }>;
   } | null>(null);
   const [histAuditEntries, setHistAuditEntries] = useState<Array<{ id?: string; timestamp?: string; actorEmail?: string; action?: string; summary?: string; before?: Record<string, unknown>; after?: Record<string, unknown> }>>([]);
   const [histAuditLoading, setHistAuditLoading] = useState(false);
@@ -337,7 +341,7 @@ export function QuickReportsHome({
     isCombined?: boolean;
     availableRange?: { minDate: string; maxDate: string; totalCount: number } | null;
     ledger: { id: string; name: string; glCode: string; gstin?: string; parentGroupName: string; entityCode: string; entityName?: string };
-    summary: { openingNet: number; periodDr: number; periodCr: number; closingNet: number };
+    summary: { openingNet: number; periodDr: number; periodCr: number; closingNet: number; fxLineCount?: number };
     monthlySummary?: LedgerMonthSummaryRow[];
     totalCount: number;
     rows: LedgerStmtRow[];
@@ -532,6 +536,7 @@ export function QuickReportsHome({
           from: stmtFrom,
           to: stmtTo,
           ...(stmtAllDates ? { allDates: true } : {}),
+          ...(stmtFxOnly ? { fxOnly: true } : {}),
           detailed: stmtDetailed,
           voucherType: stmtVType,
           search: debStmtSearch,
@@ -563,7 +568,7 @@ export function QuickReportsHome({
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [stmtLedgerId, stmtPage, stmtFrom, stmtTo, stmtDetailed, stmtVType, debStmtSearch, tenantId, buildQs, refreshTick]);
+  }, [stmtLedgerId, stmtPage, stmtPageSize, stmtFrom, stmtTo, stmtAllDates, stmtFxOnly, stmtDetailed, stmtVType, debStmtSearch, tenantId, buildQs, refreshTick]);
 
   // GST A+B+C Infrastructure preview + live auto-select test
   useEffect(() => {
@@ -1964,6 +1969,7 @@ export function QuickReportsHome({
                       from: stmtFrom,
                       to: stmtTo,
                       ...(stmtAllDates ? { allDates: true } : {}),
+                      ...(stmtFxOnly ? { fxOnly: true } : {}),
                       voucherType: stmtVType,
                       search: debStmtSearch,
                     })
@@ -1982,6 +1988,7 @@ export function QuickReportsHome({
                       from: stmtFrom,
                       to: stmtTo,
                       ...(stmtAllDates ? { allDates: true } : {}),
+                      ...(stmtFxOnly ? { fxOnly: true } : {}),
                       voucherType: stmtVType,
                       search: debStmtSearch,
                     })
@@ -2099,6 +2106,18 @@ export function QuickReportsHome({
                   {vt === "ALL" ? "All Types" : vt.replace("_", " ")}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => { setStmtFxOnly((v) => !v); setStmtPage(1); }}
+                className={`rounded-full border px-2 py-0.5 font-bold transition ${
+                  stmtFxOnly
+                    ? "bg-amber-500 text-slate-950 border-amber-500"
+                    : "bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100"
+                }`}
+                title="Show only foreign-currency (USD / EUR / GBP / CNY / AED) entries"
+              >
+                🌐 FX Only{stmtData?.summary.fxLineCount ? ` (${stmtData.summary.fxLineCount})` : ""}
+              </button>
               <div className="relative ml-auto min-w-[200px] flex-1 max-w-[280px]">
                 <Search className="h-3 w-3 text-slate-400 absolute left-2 top-1.5" />
                 <input
@@ -2348,8 +2367,22 @@ export function QuickReportsHome({
                               </td>
                               <td className="py-1.5 px-2 whitespace-nowrap font-medium text-slate-700">{ln.voucherType}</td>
                               <td className="py-1.5 px-2 whitespace-nowrap font-mono text-slate-500">{ln.voucherNumber}</td>
-                              <td className="py-1.5 px-2 text-right font-mono text-indigo-800 whitespace-nowrap">{ln.debit > 0 ? fmtInr(ln.debit) : ""}</td>
-                              <td className="py-1.5 px-2 text-right font-mono text-sky-800 whitespace-nowrap">{ln.credit > 0 ? fmtInr(ln.credit) : ""}</td>
+                              <td className="py-1.5 px-2 text-right font-mono text-indigo-800 whitespace-nowrap">
+                                <div>{ln.debit > 0 ? fmtInr(ln.debit) : ""}</div>
+                                {ln.debit > 0 && ln.currencyCode && ln.currencyCode !== "INR" && (
+                                  <div className="text-[9px] text-amber-800 font-bold bg-amber-50 border border-amber-200 rounded px-1 inline-block mt-0.5">
+                                    {ln.currencyCode} {Math.abs(ln.forexAmount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} @ ₹{Number(ln.exchangeRate || 1).toFixed(2)}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-mono text-sky-800 whitespace-nowrap">
+                                <div>{ln.credit > 0 ? fmtInr(ln.credit) : ""}</div>
+                                {ln.credit > 0 && ln.currencyCode && ln.currencyCode !== "INR" && (
+                                  <div className="text-[9px] text-amber-800 font-bold bg-amber-50 border border-amber-200 rounded px-1 inline-block mt-0.5">
+                                    {ln.currencyCode} {Math.abs(ln.forexAmount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} @ ₹{Number(ln.exchangeRate || 1).toFixed(2)}
+                                  </div>
+                                )}
+                              </td>
                               {stmtShowRunning && (
                                 <td className="py-1.5 px-2.5 text-right font-mono font-bold whitespace-nowrap">
                                   {fmtInr(ln.runningBalance)} {ln.runningBalance >= 0 ? "Dr" : "Cr"}
@@ -2566,8 +2599,22 @@ export function QuickReportsHome({
                                 </span>
                               </td>
                               <td className="py-1.5 px-2 font-semibold text-slate-800 max-w-[200px] truncate">{v.partyName || "—"}</td>
-                              <td className="py-1.5 px-2 text-right font-mono text-indigo-800 whitespace-nowrap">{v.debit > 0 ? fmtInr(v.debit) : "—"}</td>
-                              <td className="py-1.5 px-2 text-right font-mono text-sky-800 whitespace-nowrap">{v.credit > 0 ? fmtInr(v.credit) : "—"}</td>
+                              <td className="py-1.5 px-2 text-right font-mono text-indigo-800 whitespace-nowrap">
+                                <div>{v.debit > 0 ? fmtInr(v.debit) : "—"}</div>
+                                {v.debit > 0 && v.currencyCode && v.currencyCode !== "INR" && (
+                                  <div className="text-[9px] text-amber-800 font-bold">
+                                    {v.currencyCode} {Math.abs(v.forexAmount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} @ ₹{Number(v.exchangeRate || 1).toFixed(2)}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-mono text-sky-800 whitespace-nowrap">
+                                <div>{v.credit > 0 ? fmtInr(v.credit) : "—"}</div>
+                                {v.credit > 0 && v.currencyCode && v.currencyCode !== "INR" && (
+                                  <div className="text-[9px] text-amber-800 font-bold">
+                                    {v.currencyCode} {Math.abs(v.forexAmount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} @ ₹{Number(v.exchangeRate || 1).toFixed(2)}
+                                  </div>
+                                )}
+                              </td>
                               <td className="py-1.5 px-2 text-slate-500 max-w-[220px] truncate">{v.narration}</td>
                             </tr>
                           ))

@@ -1462,6 +1462,25 @@ export async function POST(request: Request) {
       );
     }
 
+    // Auto-enable Multi-Currency & Import/Export flags on company profile when any foreign-currency or import/export voucher is saved
+    if ((d.currencyCode.trim().toUpperCase() || "INR") !== "INR" || d.exchangeRate !== 1 || d.isImport || Boolean(d.billOfEntryNo)) {
+      let fObj: Record<string, unknown> = {};
+      try {
+        const parsedFlags = JSON.parse(entity.feature_flags || "{}");
+        if (parsedFlags && typeof parsedFlags === "object" && !Array.isArray(parsedFlags)) fObj = parsedFlags as Record<string, unknown>;
+      } catch {
+        fObj = {};
+      }
+      if (!fObj.multiCurrencyEnabled || !fObj.importExport) {
+        if ((d.currencyCode.trim().toUpperCase() || "INR") !== "INR" || d.exchangeRate !== 1) fObj.multiCurrencyEnabled = true;
+        if (d.isImport || Boolean(d.billOfEntryNo) || (d.currencyCode.trim().toUpperCase() || "INR") !== "INR") fObj.importExport = true;
+        await tx
+          .update(entities)
+          .set({ feature_flags: JSON.stringify(fObj) })
+          .where(and(eq(entities.id, d.entityId), eq(entities.tenant_id, d.tenantId)));
+      }
+    }
+
     if (d.inventoryLines.length > 0) {
       const runningStock = new Map<string, { qty: number; avg: number }>();
       for (const [id, it] of linkedItemsMap.entries()) {
