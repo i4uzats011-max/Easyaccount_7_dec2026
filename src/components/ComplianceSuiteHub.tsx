@@ -48,7 +48,6 @@ import {
   type SftCandidateRow,
   type VatReturnRecord,
 } from "@/lib/compliance-suite";
-import { SuiteAppLauncher } from "./SuiteAppLauncher";
 import {
   AuditVerifierChkPanel,
   CloudSpacePanel,
@@ -59,6 +58,7 @@ import {
   type StorageStats,
 } from "./SuiteExtraModules";
 import { TaxPracticeWorkbench } from "./TaxPracticeWorkbench";
+import { PracticeHomeShell, type PracticeSetupConfig } from "./PracticeHomeShell";
 import type { AssesseeClientRecord, EProceedingRecord } from "@/lib/tax-workbench";
 
 export type SuiteTab = "home" | "clients" | "roc" | "cma" | "sft" | "xbrl" | "tasks" | "letters" | "dms" | "chk" | "vat" | "serve" | "space";
@@ -127,6 +127,16 @@ export function ComplianceSuiteHub({
   const [serviceTaxReturns, setServiceTaxReturns] = useState<ServiceTaxRecord[]>([]);
   const [assessees, setAssessees] = useState<AssesseeClientRecord[]>([]);
   const [eProceedings, setEProceedings] = useState<EProceedingRecord[]>([]);
+  const [practiceSetup, setPracticeSetup] = useState<PracticeSetupConfig>({
+    defaultYear: "AY_2026_27",
+    auditorFirm: "",
+    auditorMemNo: "",
+    auditorFrn: "",
+    trpName: "",
+    trpId: "",
+    officeEmail: "",
+    officePhone: "",
+  });
   const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
   const [auditChecks, setAuditChecks] = useState<AuditChecksSummary | null>(null);
   const [sftRows, setSftRows] = useState<SftCandidateRow[]>([]);
@@ -231,6 +241,7 @@ export function ComplianceSuiteHub({
         setServiceTaxReturns(Array.isArray(json.store.serviceTaxReturns) ? json.store.serviceTaxReturns : []);
         setAssessees(Array.isArray(json.store.assessees) ? json.store.assessees : []);
         setEProceedings(Array.isArray(json.store.eProceedings) ? json.store.eProceedings : []);
+        if (json.store.practiceSetup) setPracticeSetup(json.store.practiceSetup);
         if (json.storageStats) setStorageStats(json.storageStats);
         if (json.auditChecks) setAuditChecks(json.auditChecks);
         setSftRows(Array.isArray(json.sft?.rows) ? json.sft.rows : []);
@@ -627,34 +638,39 @@ export function ComplianceSuiteHub({
       {/* ==================== HOME & AUTHENTICATED DATA TRANSFER ==================== */}
       {subTab === "home" && (
         <div className="space-y-4">
-          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-bold text-slate-900">All 17 Integrated Apps — Launch Inside ERP or Standalone Suite</div>
-              <span className="text-[10px] text-slate-500">ON = Ready • N/A = Not applicable for company profile • OLD = Legacy pre-GST</span>
-            </div>
-            <SuiteAppLauncher
-              applicability={applicability}
-              onSelectTile={(tile: LauncherTileKey) => {
-                if (tile === "roc" || tile === "cma" || tile === "sft" || tile === "xbrl" || tile === "dms" || tile === "chk" || tile === "vat" || tile === "serve" || tile === "space") {
-                  setSubTab(tile);
-                } else if (tile === "tax" || tile === "as26") {
-                  onNavigateModule("itr");
-                } else if (tile === "tds") {
-                  onNavigateModule("tds");
-                } else if (tile === "gst") {
-                  onNavigateModule("gst");
-                } else if (tile === "bal") {
-                  onNavigateModule("audit");
-                } else if (tile === "pay") {
-                  onNavigateModule("payroll");
-                } else if (tile === "brs") {
-                  onNavigateModule("bank");
-                } else {
-                  onNavigateModule("erp");
-                }
-              }}
-            />
-          </div>
+          <PracticeHomeShell
+            tenantId={tenantId}
+            applicability={applicability}
+            assesseesCount={assessees.length}
+            tasks={tasks}
+            practiceSetup={practiceSetup}
+            busy={busy}
+            setBusy={setBusy}
+            onSelectTile={(tile: LauncherTileKey) => {
+              if (tile === "roc" || tile === "cma" || tile === "sft" || tile === "xbrl" || tile === "dms" || tile === "chk" || tile === "vat" || tile === "serve" || tile === "space") {
+                setSubTab(tile);
+              } else if (tile === "tax" || tile === "as26") {
+                onNavigateModule("itr");
+              } else if (tile === "tds") {
+                onNavigateModule("tds");
+              } else if (tile === "gst") {
+                onNavigateModule("gst");
+              } else if (tile === "bal") {
+                onNavigateModule("audit");
+              } else if (tile === "pay") {
+                onNavigateModule("payroll");
+              } else if (tile === "brs") {
+                onNavigateModule("bank");
+              } else {
+                onNavigateModule("erp");
+              }
+            }}
+            onOpenTab={(t) => setSubTab(t)}
+            onNavigateModule={onNavigateModule}
+            onSetupSaved={setPracticeSetup}
+            onStatus={onStatus}
+            onError={onError}
+          />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {enabledCatalog.map((svc) => {

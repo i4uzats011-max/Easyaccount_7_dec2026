@@ -43,7 +43,29 @@ interface ComplianceSuiteStore {
   serviceTaxReturns: ServiceTaxRecord[];
   assessees: AssesseeClientRecord[];
   eProceedings: EProceedingRecord[];
+  practiceSetup: {
+    defaultYear: string;
+    auditorFirm: string;
+    auditorMemNo: string;
+    auditorFrn: string;
+    trpName: string;
+    trpId: string;
+    officeEmail: string;
+    officePhone: string;
+    updatedAt?: string;
+  };
 }
+
+const DEFAULT_PRACTICE_SETUP = {
+  defaultYear: "AY_2026_27",
+  auditorFirm: "",
+  auditorMemNo: "",
+  auditorFrn: "",
+  trpName: "",
+  trpId: "",
+  officeEmail: "",
+  officePhone: "",
+};
 
 function emptyStore(): ComplianceSuiteStore {
   return {
@@ -57,6 +79,7 @@ function emptyStore(): ComplianceSuiteStore {
     serviceTaxReturns: [],
     assessees: [],
     eProceedings: [],
+    practiceSetup: DEFAULT_PRACTICE_SETUP,
   };
 }
 
@@ -73,6 +96,9 @@ function normalizeStore(raw: Partial<ComplianceSuiteStore> | null | undefined): 
     serviceTaxReturns: Array.isArray(r.serviceTaxReturns) ? r.serviceTaxReturns : [],
     assessees: Array.isArray(r.assessees) ? r.assessees : [],
     eProceedings: Array.isArray(r.eProceedings) ? r.eProceedings : [],
+    practiceSetup: r.practiceSetup && typeof r.practiceSetup === "object"
+      ? { ...DEFAULT_PRACTICE_SETUP, ...r.practiceSetup }
+      : DEFAULT_PRACTICE_SETUP,
   };
 }
 
@@ -394,6 +420,18 @@ const actionSchema = z.discriminatedUnion("action", [
     action: z.literal("delete_eproceeding"),
     tenantId: z.string().uuid(),
     id: z.string().min(2).max(80),
+  }),
+  z.object({
+    action: z.literal("save_practice_setup"),
+    tenantId: z.string().uuid(),
+    defaultYear: z.string().max(24).default("AY_2026_27"),
+    auditorFirm: z.string().max(120).optional().default(""),
+    auditorMemNo: z.string().max(40).optional().default(""),
+    auditorFrn: z.string().max(40).optional().default(""),
+    trpName: z.string().max(120).optional().default(""),
+    trpId: z.string().max(40).optional().default(""),
+    officeEmail: z.string().max(120).optional().default(""),
+    officePhone: z.string().max(30).optional().default(""),
   }),
   z.object({
     action: z.literal("authenticated_transfer"),
@@ -742,6 +780,24 @@ export async function POST(request: Request) {
     const next = await mutateStoreLocked(d.tenantId, (cur) => ({
       ...cur,
       eProceedings: cur.eProceedings.filter((x) => x.id !== d.id),
+    }));
+    return NextResponse.json({ ok: true, store: next });
+  }
+
+  if (d.action === "save_practice_setup") {
+    const next = await mutateStoreLocked(d.tenantId, (cur) => ({
+      ...cur,
+      practiceSetup: {
+        defaultYear: d.defaultYear,
+        auditorFirm: d.auditorFirm.trim(),
+        auditorMemNo: d.auditorMemNo.trim().toUpperCase(),
+        auditorFrn: d.auditorFrn.trim().toUpperCase(),
+        trpName: d.trpName.trim(),
+        trpId: d.trpId.trim().toUpperCase(),
+        officeEmail: d.officeEmail.trim(),
+        officePhone: d.officePhone.trim(),
+        updatedAt: new Date().toISOString(),
+      },
     }));
     return NextResponse.json({ ok: true, store: next });
   }
