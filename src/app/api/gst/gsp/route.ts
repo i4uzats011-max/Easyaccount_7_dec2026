@@ -829,7 +829,7 @@ export async function POST(request: Request) {
 
     case "gstr2a_fetch_all": {
       const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
-      const tables = ["b2b", "cdn", "isd", "impg"];
+      const tables = ["b2b", "b2ba", "cdn", "isd", "impg", "impgsez"];
       const results = await Promise.all(
         tables.map((t) =>
           callGstinApi(

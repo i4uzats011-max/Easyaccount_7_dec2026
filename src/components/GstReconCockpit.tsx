@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRightLeft,
+  Calendar,
   CheckCircle2,
   CloudDownload,
   FileCheck2,
@@ -19,6 +20,8 @@ import {
   Upload,
   Wrench,
 } from "lucide-react";
+import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
+import { VoucherAlterationModal } from "./VoucherAlterationModal";
 import type {
   GstReconItemRow,
   GstReconSummaryReport,
@@ -159,8 +162,19 @@ export function GstReconCockpit({
   const [showApiPathGuide, setShowApiPathGuide] = useState(false);
   const [bulkSyncing, setBulkSyncing] = useState(false);
   const [bulkProgressText, setBulkProgressText] = useState("");
+  const [bulkProgressPct, setBulkProgressPct] = useState(0);
+  const [bulkSubLabel, setBulkSubLabel] = useState("");
   const [bulkResults, setBulkResults] = useState<Array<{ period: string; action: string; ok: boolean; note: string }>>([]);
   const stopSyncRef = useRef(false);
+  // TallyPrime video view toggles: Party-wise (2-row Black/Blue) vs Voucher-wise (grouped categories)
+  const [registerViewMode, setRegisterViewMode] = useState<"voucher" | "party">("voucher");
+  const [uncertainSubFilter, setUncertainSubFilter] = useState<"ALL" | "GSTIN" | "POS" | "BOE" | "MASTER" | "TAX">("ALL");
+  const [statusModalRow, setStatusModalRow] = useState<GstReconItemRow | null>(null);
+  const [effDateModalRow, setEffDateModalRow] = useState<GstReconItemRow | null>(null);
+  const [effDateInput, setEffDateInput] = useState("");
+  const [alterVoucherId, setAlterVoucherId] = useState<string | null>(null);
+  const [rowBusyId, setRowBusyId] = useState<string | null>(null);
+  const [syncingVchStatuses, setSyncingVchStatuses] = useState(false);
 
   const plannedPeriods = useMemo(
     () => expandMmYyyyRange(exchangeFromPeriod, exchangeToPeriod, 36),
@@ -223,7 +237,9 @@ export function GstReconCockpit({
             break;
           }
           step += 1;
-          setBulkProgressText(`Fetching ${step}/${totalSteps}: ${p} — ${item.label} (${testMode ? "Sandbox" : "Live GSP"})...`);
+          setBulkProgressPct(Math.round((step / totalSteps) * 90));
+          setBulkProgressText(`${returnType === "GSTR9_9C" ? "GST" : item.label} — ${p} (${step}/${totalSteps})`);
+          setBulkSubLabel(item.act === "gstr2a_fetch_all" ? "B2B • B2BA • CDN • ISD • IMPG • IMPGSEZ" : item.act === "gstr1_fetch" ? "B2B Outward" : testMode ? "Sandbox Test Mode" : "Live GSTN Portal");
           const res = (await onCallGsp(item.act, { retPeriod: p, fy: fyStr, ...(item.extra || {}) })) as Record<string, unknown> | null | undefined;
           if (!res) {
             setBulkResults((prev) => [...prev, { period: p, action: item.label, ok: false, note: "Failed / OTP or API key needed" }]);
@@ -259,8 +275,12 @@ export function GstReconCockpit({
         }
         if (haltedReason) break;
       }
+      setBulkProgressText("Updating the GST status in the vouchers...");
+      setBulkSubLabel("Syncing matched/mismatched status badges back into ERP books");
+      setBulkProgressPct(95);
       await fetchReport();
       await onRefreshWorkspace();
+      setBulkProgressPct(100);
       if (haltedReason) {
         onStatus(`${haltedReason} Completed ${okCount}/${totalSteps} call(s), cached ${cachedCount} portal row(s).`);
       } else {
@@ -269,8 +289,107 @@ export function GstReconCockpit({
     } finally {
       setBulkSyncing(false);
       setBulkProgressText("");
+      setBulkSubLabel("");
+      setBulkProgressPct(0);
     }
   }
+
+  async function syncAllVoucherStatuses() {
+    if (!report || syncingVchStatuses) return;
+    const updates = report.rows
+      .filter((r) => Boolean(r.voucherId) && ["RECONCILED", "MISMATCHED", "PERIOD_MISMATCH", "BOOKS_ONLY"].includes(r.bucket))
+      .map((r) => ({ voucherId: r.voucherId!, status: r.bucket }));
+    if (updates.length === 0) {
+      onStatus("No reconciled/mismatched voucher statuses to update yet.");
+      return;
+    }
+    setSyncingVchStatuses(true);
+    try {
+      const res = await fetch("/api/gst/reconciliation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "sync_voucher_statuses", tenantId, entityId, updates }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || "Status sync failed");
+      onStatus(`Updated GST status on ${j.updatedCount ?? updates.length} voucher(s) — Ledgers & Registers now show live GST Reconciled ✓ badges!`);
+      await onRefreshWorkspace();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Status sync error");
+    } finally {
+      setSyncingVchStatuses(false);
+    }
+  }
+
+  async function handleSetEffectiveDate() {
+    if (!effDateModalRow?.voucherId || !/^\d{4}-\d{2}-\d{2}$/.test(effDateInput)) return;
+    setRowBusyId(effDateModalRow.voucherId);
+    try {
+      const res = await fetch("/api/gst/reconciliation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "set_effective_date", tenantId, entityId, voucherId: effDateModalRow.voucherId, effectiveDate: effDateInput }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || "Failed to update Effective Date");
+      onStatus(`Effective Date for ${effDateModalRow.voucherNumber} updated to ${effDateInput} ✓`);
+      setEffDateModalRow(null);
+      await fetchReport();
+      await onRefreshWorkspace();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Update failed");
+    } finally {
+      setRowBusyId(null);
+    }
+  }
+
+  async function handleSetGstStatus(row: GstReconItemRow, nextStatus: string) {
+    if (!row.voucherId) return;
+    setRowBusyId(row.voucherId);
+    try {
+      const res = await fetch("/api/gst/reconciliation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "set_gst_status", tenantId, entityId, voucherId: row.voucherId, gstReconStatus: nextStatus }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || "Failed to update GST status");
+      onStatus(`GST Status for ${row.voucherNumber} set to ${nextStatus} ✓`);
+      setStatusModalRow(null);
+      await fetchReport();
+      await onRefreshWorkspace();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Status update failed");
+    } finally {
+      setRowBusyId(null);
+    }
+  }
+
+  async function handleVoucherCancelOrDel(row: GstReconItemRow, action: VoucherRowAction) {
+    if (!row.voucherId) return;
+    setRowBusyId(row.voucherId);
+    try {
+      const res = await cancelOrDeleteVoucher({ tenantId, voucherId: row.voucherId, voucherNumber: row.voucherNumber, action });
+      if (res.ok) {
+        onStatus(res.message);
+        await fetchReport();
+        await onRefreshWorkspace();
+      } else if (!res.aborted) {
+        onError(res.error);
+      }
+    } finally {
+      setRowBusyId(null);
+    }
+  }
+
+  const classifyUncertain = (r: GstReconItemRow): "GSTIN" | "POS" | "BOE" | "MASTER" | "TAX" => {
+    const txt = `${r.reason || ""}`.toLowerCase();
+    if (r.bucket === "MASTER_CONFLICT" || /master|mismatch between/i.test(txt)) return "MASTER";
+    if (/boe|bill of entry|port/i.test(txt)) return "BOE";
+    if (/gstin|registration/i.test(txt)) return "GSTIN";
+    if (/place of supply|pos|state|taxability/i.test(txt)) return "POS";
+    return "TAX";
+  };
   const [editingUncertainRow, setEditingUncertainRow] = useState<GstReconItemRow | null>(null);
   const [fixGstin, setFixGstin] = useState("");
   const [fixPos, setFixPos] = useState("");
@@ -341,15 +460,76 @@ export function GstReconCockpit({
     if (!report) return [];
     return report.rows.filter((r) => {
       if (bucketFilter !== "ALL" && r.bucket !== bucketFilter) return false;
+      if (bucketFilter === "UNCERTAIN" && uncertainSubFilter !== "ALL" && classifyUncertain(r) !== uncertainSubFilter) return false;
       if (sectionFilter !== "ALL" && r.section !== sectionFilter) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
-        const hay = `${r.voucherNumber} ${r.invoiceNumber} ${r.partyName} ${r.partyGstin} ${r.boeNo}`.toLowerCase();
+        const hay = `${r.voucherNumber} ${r.invoiceNumber} ${r.partyName} ${r.partyGstin} ${r.boeNo} ${r.portCode}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [report, bucketFilter, sectionFilter, searchQuery]);
+  }, [report, bucketFilter, uncertainSubFilter, sectionFilter, searchQuery]);
+
+  // TallyPrime-style Party-wise 2-row summary (Black = Books, Blue Italic = Portal)
+  const partyRows = useMemo(() => {
+    const map = new Map<string, {
+      key: string;
+      gstin: string;
+      partyName: string;
+      booksCount: number;
+      booksTaxable: number;
+      booksIgst: number;
+      booksCgst: number;
+      booksSgst: number;
+      booksTax: number;
+      portalCount: number;
+      portalTaxable: number;
+      portalIgst: number;
+      portalCgst: number;
+      portalSgst: number;
+      portalTax: number;
+    }>();
+    for (const r of filteredRows) {
+      const k = (r.partyGstin || r.partyName || "UNREGISTERED").toUpperCase();
+      const cur = map.get(k) ?? {
+        key: k,
+        gstin: r.partyGstin || "—",
+        partyName: r.partyName || "Unregistered Party",
+        booksCount: 0, booksTaxable: 0, booksIgst: 0, booksCgst: 0, booksSgst: 0, booksTax: 0,
+        portalCount: 0, portalTaxable: 0, portalIgst: 0, portalCgst: 0, portalSgst: 0, portalTax: 0,
+      };
+      if (r.source === "BOOKS" || r.source === "BOTH") {
+        cur.booksCount += 1;
+        cur.booksTaxable += r.booksTaxable;
+        cur.booksIgst += r.booksIgst;
+        cur.booksCgst += r.booksCgst;
+        cur.booksSgst += r.booksSgst;
+        cur.booksTax += r.booksTax;
+      }
+      if (r.source === "PORTAL" || r.source === "BOTH") {
+        cur.portalCount += 1;
+        cur.portalTaxable += r.portalTaxable;
+        cur.portalIgst += r.portalIgst;
+        cur.portalCgst += r.portalCgst;
+        cur.portalSgst += r.portalSgst;
+        cur.portalTax += r.portalTax;
+      }
+      map.set(k, cur);
+    }
+    return Array.from(map.values()).sort((a, b) => (b.booksTax + b.portalTax) - (a.booksTax + a.portalTax));
+  }, [filteredRows]);
+
+  const uncertainTree = useMemo(() => {
+    const out = { GSTIN: 0, POS: 0, BOE: 0, TAX: 0, MASTER: 0 };
+    if (!report) return out;
+    for (const r of report.rows) {
+      if (r.bucket === "UNCERTAIN" || r.bucket === "MASTER_CONFLICT") {
+        out[classifyUncertain(r)] += 1;
+      }
+    }
+    return out;
+  }, [report]);
 
   async function handleUploadPortalJson(file: File) {
     setLoading(true);
@@ -1054,116 +1234,384 @@ export function GstReconCockpit({
             </div>
           )}
 
-          {/* Invoice-by-Invoice Diff & Drilldown Table */}
+          {/* Categorized Uncertain Transactions Tree (TallyPrime frame_480s style) */}
+          {(bucketFilter === "UNCERTAIN" || bucketFilter === "MASTER_CONFLICT") && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-3 space-y-2 text-xs">
+              <div className="font-bold text-amber-950">Uncertain Transactions (Corrections needed) — Click a category to narrow down:</div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px]">
+                <div className="rounded-lg bg-white border border-amber-200 p-2 space-y-1">
+                  <div className="font-bold text-slate-700">Invalid or Missing Information</div>
+                  {([
+                    ["GSTIN", "GST Registration Details of the Party are invalid or missing", uncertainTree.GSTIN],
+                    ["POS", "Taxability Type / Place of Supply is invalid or not specified", uncertainTree.POS],
+                    ["BOE", "Import Bill of Entry (BOE) / Port Code is missing", uncertainTree.BOE],
+                    ["TAX", "Applicable Tax Ledger / Other Info missing", uncertainTree.TAX],
+                  ] as const).map(([k, lbl, cnt]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => { setBucketFilter("UNCERTAIN"); setUncertainSubFilter((prev) => (prev === k ? "ALL" : k)); }}
+                      className={`w-full flex items-center justify-between rounded px-2 py-1 text-left ${uncertainSubFilter === k ? "bg-amber-200 font-bold text-amber-950" : "hover:bg-amber-50"}`}
+                    >
+                      <span>{lbl}</span>
+                      <span className="font-mono font-bold">{cnt}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="rounded-lg bg-white border border-amber-200 p-2 space-y-1">
+                  <div className="font-bold text-slate-700">Mismatch Between Masters &amp; Transactions</div>
+                  <button
+                    type="button"
+                    onClick={() => { setBucketFilter("MASTER_CONFLICT"); setUncertainSubFilter("ALL"); }}
+                    className={`w-full flex items-center justify-between rounded px-2 py-1 text-left ${bucketFilter === "MASTER_CONFLICT" ? "bg-fuchsia-100 font-bold text-fuchsia-950" : "hover:bg-amber-50"}`}
+                  >
+                    <span>Mismatch between Expected Tax / Party Master &amp; Voucher</span>
+                    <span className="font-mono font-bold">{uncertainTree.MASTER}</span>
+                  </button>
+                  {uncertainSubFilter !== "ALL" && (
+                    <button type="button" onClick={() => setUncertainSubFilter("ALL")} className="text-[10px] font-bold text-[#4c3cce] hover:underline px-2 pt-1">
+                      Show All Uncertain Categories
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TallyPrime F5 View Toggle (Party-wise 2-Row Black/Blue ↔ Grouped Voucher-wise) + Actions */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search Invoice No, Voucher No, Party, GSTIN, or BOE..."
-              className="w-full sm:w-80 rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
-            />
-            <span className="text-[11px] text-slate-500">
-              Showing {Math.min(100, filteredRows.length)} of {filteredRows.length} matching records
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5 text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setRegisterViewMode("party")}
+                  className={`rounded-md px-2.5 py-1 ${registerViewMode === "party" ? "bg-[#4c3cce] text-white" : "text-slate-700"}`}
+                >
+                  Party-wise (Books / Portal)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRegisterViewMode("voucher")}
+                  className={`rounded-md px-2.5 py-1 ${registerViewMode === "voucher" ? "bg-[#4c3cce] text-white" : "text-slate-700"}`}
+                >
+                  Voucher-wise (Grouped)
+                </button>
+              </div>
+              <input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search Invoice No, Voucher No, Party, GSTIN, BOE, Port..."
+                className="w-full sm:w-64 rounded-lg border border-slate-300 px-3 py-1 text-xs"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof window !== "undefined") {
+                    window.dispatchEvent(new CustomEvent("erp:open-new-entry", { detail: { voucherType: returnType === "GSTR1" || returnType === "GSTR1A" ? "SALES" : "PURCHASE", entityId } }));
+                  }
+                }}
+                className="rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 font-bold text-emerald-900"
+              >
+                + Add Voucher (A)
+              </button>
+              <button
+                type="button"
+                disabled={syncingVchStatuses}
+                onClick={() => void syncAllVoucherStatuses()}
+                className="rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 font-bold text-[#4c3cce] disabled:opacity-40"
+                title="Write matched/mismatched status badges back onto ERP vouchers (like TallyPrime 'Updating GST status in vouchers')"
+              >
+                {syncingVchStatuses ? "Updating..." : "Sync Status to Vouchers"}
+              </button>
+              <span className="text-slate-500">
+                {registerViewMode === "party" ? `${partyRows.length} parties` : `${Math.min(120, filteredRows.length)} / ${filteredRows.length} vch`}
+              </span>
+            </div>
           </div>
 
-          <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-96">
+          {registerViewMode === "party" ? (
+            <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-[28rem]">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] sticky top-0 border-b border-slate-200">
+                  <tr>
+                    <th className="px-3 py-2">GSTIN (Black = Books · <span className="text-sky-700 italic">Blue = Portal</span>)</th>
+                    <th className="px-3 py-2">Party Name</th>
+                    <th className="px-2 py-2 text-right">Vch Cnt</th>
+                    <th className="px-2.5 py-2 text-right">Taxable ₹</th>
+                    <th className="px-2.5 py-2 text-right">IGST ₹</th>
+                    <th className="px-2.5 py-2 text-right">CGST ₹</th>
+                    <th className="px-2.5 py-2 text-right">SGST ₹</th>
+                    <th className="px-3 py-2 text-right">Total Tax ₹</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {partyRows.length === 0 ? (
+                    <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-400">No parties match this filter.</td></tr>
+                  ) : partyRows.map((p) => (
+                    <tr
+                      key={p.key}
+                      onClick={() => { setSearchQuery(p.gstin !== "—" ? p.gstin : p.partyName); setRegisterViewMode("voucher"); }}
+                      className="cursor-pointer hover:bg-indigo-50/50 align-top"
+                      title="Click to open this party's voucher-wise reconciliation"
+                    >
+                      <td className="px-3 py-1.5 font-mono text-[11px]">
+                        <div className="font-bold text-slate-900">{p.gstin}</div>
+                        <div className="text-sky-700 italic text-[10px]">Portal</div>
+                      </td>
+                      <td className="px-3 py-1.5">
+                        <div className="font-semibold text-slate-900">{p.partyName}</div>
+                        <div className="text-[10px] text-sky-700 italic">Click to inspect vouchers →</div>
+                      </td>
+                      <td className="px-2 py-1.5 text-right font-mono">
+                        <div className="text-slate-900">{p.booksCount}</div>
+                        <div className="text-sky-700 italic">{p.portalCount}</div>
+                      </td>
+                      <td className="px-2.5 py-1.5 text-right font-mono">
+                        <div className="text-slate-900">₹{fmtInr(p.booksTaxable)}</div>
+                        <div className="text-sky-700 italic">₹{fmtInr(p.portalTaxable)}</div>
+                      </td>
+                      <td className="px-2.5 py-1.5 text-right font-mono">
+                        <div className="text-slate-900">{p.booksIgst > 0 ? `₹${fmtInr(p.booksIgst)}` : "—"}</div>
+                        <div className="text-sky-700 italic">{p.portalIgst > 0 ? `₹${fmtInr(p.portalIgst)}` : "—"}</div>
+                      </td>
+                      <td className="px-2.5 py-1.5 text-right font-mono">
+                        <div className="text-slate-900">{p.booksCgst > 0 ? `₹${fmtInr(p.booksCgst)}` : "—"}</div>
+                        <div className="text-sky-700 italic">{p.portalCgst > 0 ? `₹${fmtInr(p.portalCgst)}` : "—"}</div>
+                      </td>
+                      <td className="px-2.5 py-1.5 text-right font-mono">
+                        <div className="text-slate-900">{p.booksSgst > 0 ? `₹${fmtInr(p.booksSgst)}` : "—"}</div>
+                        <div className="text-sky-700 italic">{p.portalSgst > 0 ? `₹${fmtInr(p.portalSgst)}` : "—"}</div>
+                      </td>
+                      <td className="px-3 py-1.5 text-right font-mono font-bold">
+                        <div className="text-slate-900">₹{fmtInr(p.booksTax)}</div>
+                        <div className="text-sky-700 italic">₹{fmtInr(p.portalTax)}</div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot className="bg-slate-100 border-t-2 border-slate-300 font-mono font-bold">
+                  <tr>
+                    <td colSpan={2} className="px-3 py-2 font-sans">
+                      <div className="text-slate-900">Total (Books)</div>
+                      <div className="text-sky-700 italic">Total (Portal)</div>
+                    </td>
+                    <td className="px-2 py-2 text-right"><div>{report.totals.booksCount}</div><div className="text-sky-700 italic">{report.totals.portalCount}</div></td>
+                    <td className="px-2.5 py-2 text-right"><div>₹{fmtInr(report.totals.booksTaxable)}</div><div className="text-sky-700 italic">₹{fmtInr(report.totals.portalTaxable)}</div></td>
+                    <td colSpan={3} />
+                    <td className="px-3 py-2 text-right"><div>₹{fmtInr(report.totals.booksTax)}</div><div className="text-sky-700 italic">₹{fmtInr(report.totals.portalTax)}</div></td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          ) : (
+          <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-[28rem]">
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] sticky top-0 border-b border-slate-200">
                 <tr>
-                  <th className="px-3 py-2">Status</th>
-                  <th className="px-3 py-2">Sec</th>
-                  <th className="px-3 py-2">Voucher / Inv No.</th>
-                  <th className="px-3 py-2">Date</th>
-                  <th className="px-3 py-2">Party &amp; GSTIN</th>
-                  <th className="px-3 py-2 text-right">Books Tax ₹</th>
-                  <th className="px-3 py-2 text-right">Portal Tax ₹</th>
-                  <th className="px-3 py-2 text-right">Variance ₹</th>
-                  <th className="px-3 py-2">Action / Note</th>
+                  <th className="px-2.5 py-2">Date / Period</th>
+                  <th className="px-2.5 py-2">Particulars &amp; GSTIN</th>
+                  <th className="px-2 py-2">Section / Port</th>
+                  <th className="px-2 py-2">Vch / Doc / BOE No.</th>
+                  <th className="px-2 py-2 text-right">Taxable ₹</th>
+                  <th className="px-2 py-2 text-right">Tax (Books / <span className="text-sky-700 italic">Portal</span>)</th>
+                  <th className="px-2 py-2 text-right">Diff ₹</th>
+                  <th className="px-2.5 py-2 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredRows.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="px-4 py-8 text-center text-slate-400">
-                      No vouchers match the active triage / section filter.
+                    <td colSpan={8} className="px-4 py-8 text-center text-slate-400">
+                      No vouchers match the active filter.
                     </td>
                   </tr>
                 ) : (
-                  filteredRows.slice(0, 100).map((row) => {
-                    const meta = BUCKET_META[row.bucket];
-                    return (
-                      <tr key={row.id} className="hover:bg-slate-50">
-                        <td className="px-3 py-2 whitespace-nowrap">
-                          <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${meta.badgeClass}`}>
-                            {row.bucket === "RECONCILED" && <CheckCircle2 className="h-2.5 w-2.5" />}
-                            {row.bucket === "UNCERTAIN" && <AlertTriangle className="h-2.5 w-2.5" />}
-                            {row.bucket === "MISMATCHED" && <ShieldAlert className="h-2.5 w-2.5" />}
-                            {row.bucket === "PORTAL_ONLY" && <Sparkles className="h-2.5 w-2.5" />}
-                            {meta.label}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2 font-mono text-[11px] font-semibold text-[#4c3cce]">
-                          {row.section}
-                          {row.boeNo && <div className="text-[9px] text-sky-700">BOE: {row.boeNo}</div>}
-                        </td>
-                        <td className="px-3 py-2 font-mono">
-                          <div className="font-bold text-slate-900">{row.invoiceNumber || row.voucherNumber}</div>
-                          {row.invoiceNumber !== row.voucherNumber && (
-                            <div className="text-[10px] text-slate-500">{row.voucherNumber}</div>
-                          )}
-                        </td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-slate-600">{row.invoiceDate}</td>
-                        <td className="px-3 py-2">
-                          <div className="font-medium text-slate-900">{row.partyName}</div>
-                          <div className="font-mono text-[10px] text-slate-500">{row.partyGstin || "—"}</div>
-                        </td>
-                        <td className="px-3 py-2 text-right font-mono">₹{fmtInr(row.booksTax)}</td>
-                        <td className="px-3 py-2 text-right font-mono text-[#4c3cce]">₹{fmtInr(row.portalTax)}</td>
-                        <td
-                          className={`px-3 py-2 text-right font-mono font-bold ${
-                            Math.abs(row.varianceTax) <= 1 ? "text-emerald-700" : "text-rose-700"
-                          }`}
-                        >
-                          ₹{fmtInr(row.varianceTax)}
-                        </td>
-                        <td className="px-3 py-2 text-[11px]">
-                          {(row.bucket === "UNCERTAIN" || row.bucket === "MASTER_CONFLICT") && row.voucherId ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingUncertainRow(row);
-                                setFixGstin(row.partyGstin);
-                                setFixPos(row.placeOfSupply);
-                                setFixBoeNo(row.boeNo);
-                                setFixPortCode(row.portCode);
-                              }}
-                              className="inline-flex items-center gap-1 rounded bg-orange-600 px-2 py-1 text-[10px] font-bold text-white"
-                            >
-                              <Wrench className="h-2.5 w-2.5" /> Fix Now
-                            </button>
-                          ) : row.bucket === "PORTAL_ONLY" && row.portalRecordId ? (
-                            <button
-                              type="button"
-                              onClick={() => void handlePortalAcceptAndBook(row, true)}
-                              className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white"
-                            >
-                              <FileCheck2 className="h-2.5 w-2.5" /> Accept &amp; Book
-                            </button>
-                          ) : (
-                            <span className="text-slate-500">{row.reason}</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
+                  (() => {
+                    const GROUPS: Array<{ bucket: ReconBucket; heading: string; cls: string }> = [
+                      { bucket: "BOOKS_ONLY", heading: "Available Only in Books", cls: "bg-amber-50 text-amber-950" },
+                      { bucket: "PORTAL_ONLY", heading: "Available Only on Portal", cls: "bg-sky-50 text-sky-950" },
+                      { bucket: "MISMATCHED", heading: "Mismatched (Books vs Portal Values)", cls: "bg-rose-50 text-rose-950" },
+                      { bucket: "PERIOD_MISMATCH", heading: "Mismatch in Return Period", cls: "bg-purple-50 text-purple-950" },
+                      { bucket: "UNCERTAIN", heading: "Uncertain Transactions (Corrections needed)", cls: "bg-orange-50 text-orange-950" },
+                      { bucket: "MASTER_CONFLICT", heading: "Master / Tax Conflicts", cls: "bg-fuchsia-50 text-fuchsia-950" },
+                      { bucket: "RECONCILED", heading: "Reconciled (Matched ✓)", cls: "bg-emerald-50 text-emerald-950" },
+                    ];
+                    const visible = filteredRows.slice(0, 120);
+                    return GROUPS.flatMap((g) => {
+                      const items = visible.filter((r) => r.bucket === g.bucket);
+                      if (items.length === 0) return [];
+                      return [
+                        <tr key={`grp-${g.bucket}`} className={`${g.cls} font-bold border-y border-slate-200`}>
+                          <td colSpan={8} className="px-3 py-1.5 text-[11px]">
+                            {g.heading} <span className="font-mono opacity-75">({items.length})</span>
+                          </td>
+                        </tr>,
+                        ...items.map((row) => (
+                          <tr key={row.id} className="hover:bg-indigo-50/40 align-top">
+                            <td className="px-2.5 py-1.5 font-mono text-[11px] whitespace-nowrap">
+                              <div className="text-slate-900">{row.invoiceDate || "—"}</div>
+                              {row.source === "BOTH" && (
+                                <div className="text-sky-700 italic text-[10px]">{row.portalPeriod || row.postingPeriod}</div>
+                              )}
+                            </td>
+                            <td className="px-2.5 py-1.5">
+                              <div className="font-semibold text-slate-900">{row.partyName || "—"}</div>
+                              <div className="font-mono text-[10px] text-slate-500">{row.partyGstin || "—"}</div>
+                              {row.reason && row.bucket !== "RECONCILED" && (
+                                <div className="text-[10px] text-amber-800">{row.reason}</div>
+                              )}
+                            </td>
+                            <td className="px-2 py-1.5 font-mono text-[10px]">
+                              <div className="font-bold text-[#4c3cce]">{row.section}</div>
+                              {row.portCode && <div className="text-sky-700">{row.portCode}</div>}
+                            </td>
+                            <td className="px-2 py-1.5 font-mono text-[11px] whitespace-nowrap">
+                              <div className="font-bold text-slate-900">{row.voucherNumber || row.invoiceNumber}</div>
+                              <div className="text-[10px] text-sky-700 italic">
+                                {row.boeNo ? `BOE: ${row.boeNo}` : row.invoiceNumber && row.invoiceNumber !== row.voucherNumber ? row.invoiceNumber : ""}
+                              </div>
+                            </td>
+                            <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap">
+                              <div className="text-slate-900">{row.source !== "PORTAL" ? `₹${fmtInr(row.booksTaxable)}` : "—"}</div>
+                              {row.source !== "BOOKS" && <div className="text-sky-700 italic text-[10.5px]">₹{fmtInr(row.portalTaxable)}</div>}
+                            </td>
+                            <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap">
+                              <div className="text-slate-900">{row.source !== "PORTAL" ? `₹${fmtInr(row.booksTax)}` : "—"}</div>
+                              {row.source !== "BOOKS" && <div className="text-sky-700 italic text-[10.5px]">₹{fmtInr(row.portalTax)}</div>}
+                            </td>
+                            <td className={`px-2 py-1.5 text-right font-mono font-bold whitespace-nowrap ${Math.abs(row.varianceTax) <= 1 ? "text-emerald-700" : "text-rose-700"}`}>
+                              {row.source === "BOTH" ? `₹${fmtInr(row.varianceTax)}` : "—"}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
+                              <div className="inline-flex flex-wrap justify-end items-center gap-1">
+                                {(row.bucket === "UNCERTAIN" || row.bucket === "MASTER_CONFLICT") && row.voucherId && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingUncertainRow(row);
+                                      setFixGstin(row.partyGstin);
+                                      setFixPos(row.placeOfSupply);
+                                      setFixBoeNo(row.boeNo);
+                                      setFixPortCode(row.portCode);
+                                    }}
+                                    className="inline-flex items-center gap-0.5 rounded bg-orange-600 px-1.5 py-0.5 text-[10px] font-bold text-white"
+                                  >
+                                    <Wrench className="h-2.5 w-2.5" /> Fix
+                                  </button>
+                                )}
+                                {row.bucket === "PORTAL_ONLY" && row.portalRecordId && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handlePortalAcceptAndBook(row, true)}
+                                    className="inline-flex items-center gap-0.5 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white"
+                                  >
+                                    <FileCheck2 className="h-2.5 w-2.5" /> Accept &amp; Book
+                                  </button>
+                                )}
+                                {row.voucherId && (
+                                  <>
+                                    <button type="button" onClick={() => setAlterVoucherId(row.voucherId!)} className="rounded border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce]">Alter</button>
+                                    <button type="button" onClick={() => { setEffDateModalRow(row); setEffDateInput(row.invoiceDate || ""); }} className="rounded border border-sky-300 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-900" title="Set Effective Date for Return (L)">Eff Date</button>
+                                    <button type="button" onClick={() => setStatusModalRow(row)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-700" title="Set GST Status (S)">Status</button>
+                                    <button type="button" disabled={rowBusyId === row.voucherId} onClick={() => void handleVoucherCancelOrDel(row, "cancel")} className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 disabled:opacity-40">Cancel</button>
+                                    <button type="button" disabled={rowBusyId === row.voucherId} onClick={() => void handleVoucherCancelOrDel(row, "delete")} className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-800 disabled:opacity-40">Del</button>
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        )),
+                      ];
+                    });
+                  })()
                 )}
               </tbody>
             </table>
           </div>
+          )}
         </div>
         );
       })()}
+
+      {/* TallyPrime-style Centered Downloading & Reconciling Progress Modal */}
+      {bulkSyncing && (
+        <div role="dialog" aria-modal="true" aria-label="Downloading and Reconciling GST data" className="fixed inset-0 z-[98] flex items-center justify-center bg-slate-950/50 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-indigo-200 bg-white p-6 shadow-2xl text-center space-y-3">
+            <h3 className="text-base font-extrabold italic text-slate-900">Downloading and Reconciling data</h3>
+            <div className="text-xs font-semibold text-slate-700">{bulkProgressText || "Preparing for Exchange..."}</div>
+            <div className="text-3xl font-black font-mono text-[#1e3a8a]">{bulkProgressPct}%</div>
+            <div className="w-full h-3 rounded-full bg-slate-200 overflow-hidden">
+              <div className="h-full bg-[#1e3a8a] transition-all duration-300" style={{ width: `${Math.max(3, bulkProgressPct)}%` }} />
+            </div>
+            <div className="text-[11px] italic font-semibold text-[#1e3a8a]">{bulkSubLabel || "B2B • B2BA • IMPG • IMPGSEZ"}</div>
+            <button type="button" onClick={() => { stopSyncRef.current = true; }} className="mt-2 inline-flex items-center gap-1 rounded-lg bg-rose-600 hover:bg-rose-700 px-4 py-1.5 text-xs font-bold text-white">
+              <Square className="h-3 w-3" /> Stop
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Set Effective Date for Return (L) Modal */}
+      {effDateModalRow && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[96] flex items-center justify-center bg-slate-950/55 p-4" onClick={() => setEffDateModalRow(null)}>
+          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-3 text-xs" onClick={(e) => e.stopPropagation()}>
+            <h4 className="font-bold text-slate-900 flex items-center gap-1.5">
+              <Calendar className="h-4 w-4 text-[#4c3cce]" /> Set Effective Date for Return
+            </h4>
+            <div className="text-slate-600">Voucher: <strong className="font-mono">{effDateModalRow.voucherNumber}</strong> ({effDateModalRow.partyName})</div>
+            <input type="date" value={effDateInput} onChange={(e) => setEffDateInput(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono" />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setEffDateModalRow(null)} className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold">Cancel</button>
+              <button type="button" disabled={rowBusyId === effDateModalRow.voucherId} onClick={() => void handleSetEffectiveDate()} className="rounded-lg bg-[#4c3cce] px-4 py-1.5 font-bold text-white">Save Date</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Set GST Status (S) Modal */}
+      {statusModalRow && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[96] flex items-center justify-center bg-slate-950/55 p-4" onClick={() => setStatusModalRow(null)}>
+          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-3 text-xs" onClick={(e) => e.stopPropagation()}>
+            <h4 className="font-bold text-slate-900">Set GST Status — <span className="font-mono">{statusModalRow.voucherNumber}</span></h4>
+            <div className="grid grid-cols-1 gap-1.5">
+              {[
+                ["RECONCILED", "Reconciled (Matched ✓)", "bg-emerald-50 border-emerald-300 text-emerald-900"],
+                ["MISMATCHED", "Mismatched (Needs review)", "bg-rose-50 border-rose-300 text-rose-900"],
+                ["PERIOD_MISMATCH", "Mismatch in Return Period", "bg-purple-50 border-purple-300 text-purple-900"],
+                ["BOOKS_ONLY", "Available Only in Books", "bg-amber-50 border-amber-300 text-amber-900"],
+                ["NOT_APPLICABLE", "Excluded / Non-GST", "bg-slate-50 border-slate-300 text-slate-700"],
+              ].map(([st, lbl, cls]) => (
+                <button
+                  key={st}
+                  type="button"
+                  disabled={rowBusyId === statusModalRow.voucherId}
+                  onClick={() => void handleSetGstStatus(statusModalRow, st)}
+                  className={`rounded-lg border px-3 py-2 text-left font-bold hover:opacity-90 ${cls}`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+            <div className="flex justify-end"><button type="button" onClick={() => setStatusModalRow(null)} className="rounded-lg border border-slate-300 px-3 py-1 font-semibold">Close</button></div>
+          </div>
+        </div>
+      )}
+
+      {alterVoucherId && (
+        <VoucherAlterationModal
+          tenantId={tenantId}
+          voucherId={alterVoucherId}
+          initialMode="alter"
+          onClose={() => setAlterVoucherId(null)}
+          onMutated={(msg) => {
+            onStatus(msg);
+            void fetchReport();
+            void onRefreshWorkspace();
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, desc, eq, gte, isNull, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import {
   chartOfAccounts,
   db,
@@ -435,6 +435,102 @@ export async function POST(request: Request) {
 
     if (!updated) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
     return NextResponse.json({ ok: true, voucher: updated });
+  }
+
+  if (body?.action === "set_effective_date") {
+    const voucherId = String(body.voucherId || "");
+    const effDate = String(body.effectiveDate || "").trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(voucherId) || !/^\d{4}-\d{2}-\d{2}$/.test(effDate)) {
+      return NextResponse.json({ error: "Valid voucherId UUID and effectiveDate (YYYY-MM-DD) required" }, { status: 400 });
+    }
+    const [targetVch] = await db
+      .select({ id: vouchers.id, posting_date: vouchers.posting_date })
+      .from(vouchers)
+      .where(and(eq(vouchers.id, voucherId), eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, entityId)))
+      .limit(1);
+    if (!targetVch) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
+    const [ent] = await db
+      .select()
+      .from(entities)
+      .where(and(eq(entities.id, entityId), eq(entities.tenant_id, tenantId)))
+      .limit(1);
+    if (ent) {
+      const ef = parseEntityFeatures(ent.feature_flags, ent.is_gst_registered);
+      if (ef.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(ef.booksLockedUntil) && targetVch.posting_date <= ef.booksLockedUntil) {
+        return NextResponse.json({ error: `SAP OB52 Period Lock: Books frozen up to ${ef.booksLockedUntil}.` }, { status: 403 });
+      }
+    }
+    const [y, m] = effDate.split("-");
+    const [updated] = await db
+      .update(vouchers)
+      .set({ effective_date: effDate, gst_portal_period: `${m}${y}` })
+      .where(and(eq(vouchers.id, voucherId), eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, entityId)))
+      .returning();
+    return NextResponse.json({ ok: true, voucher: updated });
+  }
+
+  if (body?.action === "set_gst_status") {
+    const voucherId = String(body.voucherId || "");
+    const nextStatus = String(body.gstReconStatus || "").toUpperCase();
+    const allowed = new Set(["RECONCILED", "MISMATCHED", "PERIOD_MISMATCH", "BOOKS_ONLY", "PENDING", "NOT_APPLICABLE"]);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(voucherId) || !allowed.has(nextStatus)) {
+      return NextResponse.json({ error: "Valid voucherId and gstReconStatus required" }, { status: 400 });
+    }
+    const [targetVch] = await db
+      .select({ id: vouchers.id, posting_date: vouchers.posting_date })
+      .from(vouchers)
+      .where(and(eq(vouchers.id, voucherId), eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, entityId)))
+      .limit(1);
+    if (!targetVch) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
+    const [ent] = await db
+      .select()
+      .from(entities)
+      .where(and(eq(entities.id, entityId), eq(entities.tenant_id, tenantId)))
+      .limit(1);
+    if (ent) {
+      const ef = parseEntityFeatures(ent.feature_flags, ent.is_gst_registered);
+      if (ef.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(ef.booksLockedUntil) && targetVch.posting_date <= ef.booksLockedUntil) {
+        return NextResponse.json({ error: `SAP OB52 Period Lock: Books frozen up to ${ef.booksLockedUntil}.` }, { status: 403 });
+      }
+    }
+    const [updated] = await db
+      .update(vouchers)
+      .set({
+        gst_recon_status: nextStatus,
+        ...(nextStatus === "NOT_APPLICABLE" ? { gst_return_section: "EXCLUDED" } : {}),
+        ...(nextStatus === "RECONCILED" ? { gst_uncertain_reason: "" } : {}),
+      })
+      .where(and(eq(vouchers.id, voucherId), eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, entityId)))
+      .returning();
+    return NextResponse.json({ ok: true, voucher: updated });
+  }
+
+  if (body?.action === "sync_voucher_statuses") {
+    const items = Array.isArray(body.updates)
+      ? (body.updates as Array<{ voucherId?: string; status?: string }>).slice(0, 2000)
+      : [];
+    const allowed = new Set(["RECONCILED", "MISMATCHED", "PERIOD_MISMATCH", "BOOKS_ONLY", "PENDING"]);
+    let updatedCount = 0;
+    const byStatus = new Map<string, string[]>();
+    for (const it of items) {
+      const vid = String(it.voucherId || "");
+      const st = String(it.status || "").toUpperCase();
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(vid) || !allowed.has(st)) continue;
+      const arr = byStatus.get(st) ?? [];
+      arr.push(vid);
+      byStatus.set(st, arr);
+    }
+    for (const [st, ids] of byStatus.entries()) {
+      for (let i = 0; i < ids.length; i += 200) {
+        const chunk = ids.slice(i, i + 200);
+        await db
+          .update(vouchers)
+          .set({ gst_recon_status: st })
+          .where(and(eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, entityId), inArray(vouchers.id, chunk)));
+        updatedCount += chunk.length;
+      }
+    }
+    return NextResponse.json({ ok: true, updatedCount });
   }
 
   if (body?.action === "update_ims_action") {
