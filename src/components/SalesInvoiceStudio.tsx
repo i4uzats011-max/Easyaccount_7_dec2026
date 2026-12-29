@@ -157,6 +157,7 @@ import {
 } from "@/lib/domain-knowledge-model";
 import { evaluateRealTimeEntryAutomation } from "@/lib/predictive-ledger";
 import {
+  areUnitsCompatible,
   computeHistoricalAvgAltRatio,
   convertQtyAndRateBetweenUnits,
   getCompatibleUnitFamilyOptions,
@@ -5908,11 +5909,18 @@ export function SalesInvoiceStudio({
             .filter((r) => Boolean(r.description?.trim()) && r.qtyNum > 0)
             .map((r) => {
               const matchedItem =
-                inventoryItems.find(
-                  (it) =>
-                    it.name.trim().toLowerCase() === r.description.trim().toLowerCase() &&
-                    normalizeUnitSymbol(it.unit) === normalizeUnitSymbol(r.unit)
-                ) ??
+                inventoryItems.find((it) => {
+                  if (it.name.trim().toLowerCase() !== r.description.trim().toLowerCase()) return false;
+                  const extras = (() => {
+                    try {
+                      const arr = JSON.parse(it.extra_units || "[]");
+                      return Array.isArray(arr) ? arr.map((u) => String(u ?? "").replace(/[\u0000-\u001F\u007F]+/g, "").trim()).filter((u) => u && !/NOT APPLICABLE/i.test(u)) : [];
+                    } catch {
+                      return [];
+                    }
+                  })();
+                  return areUnitsCompatible(r.unit, it.unit, extras).compatible;
+                }) ??
                 inventoryItems.find(
                   (it) => it.name.trim().toLowerCase() === r.description.trim().toLowerCase()
                 );
@@ -6330,13 +6338,27 @@ export function SalesInvoiceStudio({
     return d.lines.map((l, idx) => {
       const ch = chMap[idx];
       const rawBoeDesc = (d.rawBoeDescriptions?.[idx] || l.itemName || "").trim();
+      const masterObj = useAuto && ch?.masterItemId ? inventoryItems.find((it) => it.id === ch.masterItemId) : null;
+      const masterExtras = (() => {
+        if (!masterObj?.extra_units) return [] as string[];
+        try {
+          const arr = JSON.parse(masterObj.extra_units);
+          return Array.isArray(arr) ? arr.map((u) => String(u ?? "").replace(/[\u0000-\u001F\u007F]+/g, "").trim()).filter((u) => u && !/NOT APPLICABLE/i.test(u)) : [];
+        } catch {
+          return [];
+        }
+      })();
+      const unitMismatch =
+        Boolean(masterObj) &&
+        !areUnitsCompatible(l.unit || "PCS", masterObj!.unit || "", masterExtras).compatible;
+      const safeMasterId = useAuto && !unitMismatch ? ch?.masterItemId || null : null;
       const chosenName = useAuto
-        ? (ch?.itemName || l.itemName).trim()
+        ? (unitMismatch ? l.itemName : ch?.itemName || l.itemName).trim()
         : (ch?.itemName && ch.masterItemId === null ? ch.itemName : l.itemName).trim();
       return {
         ...l,
         chosenName,
-        chosenMasterId: useAuto ? ch?.masterItemId || null : null,
+        chosenMasterId: safeMasterId,
         rawSupplierDesc: rawBoeDesc ? `BOE/GST Desc: ${rawBoeDesc}` : "",
         rawBoeDesc,
       };
@@ -21731,44 +21753,70 @@ export function SalesInvoiceStudio({
                             <div className="text-[9px] font-bold uppercase tracking-wider text-emerald-700">
                               Actual Master Item Name (Books):
                             </div>
-                            {containerMasterAutoMap ? (
-                              <select
-                                value={choice.masterItemId || "__NEW__"}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  if (val === "__NEW__") {
-                                    setContainerMappingChoices((prev) => ({
-                                      ...prev,
-                                      [idx]: { masterItemId: null, itemName: m.rawItemName, remember: false },
-                                    }));
-                                  } else {
-                                    const master = inventoryItems.find((it) => it.id === val);
-                                    if (master) {
-                                      setContainerMappingChoices((prev) => ({
-                                        ...prev,
-                                        [idx]: { masterItemId: master.id, itemName: master.name, remember: true },
-                                      }));
-                                    }
-                                  }
-                                }}
-                                className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-900"
-                              >
-                                <option value="__NEW__">+ Keep / Create Exact: {m.rawItemName}</option>
-                                {m.matchedMasterItemId && !m.alternatives.some((a) => a.id === m.matchedMasterItemId) && (
-                                  <option value={m.matchedMasterItemId}>✓ {m.matchedMasterItemName}</option>
-                                )}
-                                {m.alternatives.map((alt) => (
-                                  <option key={alt.id} value={alt.id}>
-                                    {alt.name} ({alt.score}% • {alt.unit})
-                                  </option>
-                                ))}
-                                {inventoryItems.slice(0, 60).map((it) => (
-                                  <option key={it.id} value={it.id}>
-                                    {it.name} ({it.unit})
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
+                            {containerMasterAutoMap ? (() => {
+                              const selectedMaster = choice.masterItemId
+                                ? inventoryItems.find((it) => it.id === choice.masterItemId)
+                                : null;
+                              const selectedExtras = (() => {
+                                if (!selectedMaster?.extra_units) return [] as string[];
+                                try {
+                                  const arr = JSON.parse(selectedMaster.extra_units);
+                                  return Array.isArray(arr) ? arr.map((u) => String(u ?? "").replace(/[\u0000-\u001F\u007F]+/g, "").trim()).filter((u) => u && !/NOT APPLICABLE/i.test(u)) : [];
+                                } catch {
+                                  return [];
+                                }
+                              })();
+                              const hasSelUnitMismatch =
+                                Boolean(selectedMaster) &&
+                                !areUnitsCompatible(m.unit || "PCS", selectedMaster!.unit || "", selectedExtras).compatible;
+                              return (
+                                <>
+                                  <select
+                                    value={choice.masterItemId || "__NEW__"}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      if (val === "__NEW__") {
+                                        setContainerMappingChoices((prev) => ({
+                                          ...prev,
+                                          [idx]: { masterItemId: null, itemName: m.rawItemName, remember: false },
+                                        }));
+                                      } else {
+                                        const master = inventoryItems.find((it) => it.id === val);
+                                        if (master) {
+                                          setContainerMappingChoices((prev) => ({
+                                            ...prev,
+                                            [idx]: { masterItemId: master.id, itemName: master.name, remember: true },
+                                          }));
+                                        }
+                                      }
+                                    }}
+                                    className={`w-full rounded border bg-white px-2 py-1 font-semibold text-slate-900 ${
+                                      hasSelUnitMismatch ? "border-rose-400 bg-rose-50/40" : "border-slate-300"
+                                    }`}
+                                  >
+                                    <option value="__NEW__">+ Keep / Create Exact: {m.rawItemName} ({m.unit})</option>
+                                    {m.matchedMasterItemId && !m.alternatives.some((a) => a.id === m.matchedMasterItemId) && (
+                                      <option value={m.matchedMasterItemId}>✓ {m.matchedMasterItemName} ({m.matchedMasterUnit})</option>
+                                    )}
+                                    {m.alternatives.map((alt) => (
+                                      <option key={alt.id} value={alt.id}>
+                                        {alt.unitCompatible === false ? "⚠ " : ""}{alt.name} ({alt.score}% • {alt.unit}{alt.unitCompatible === false ? " — unit mismatch" : ""})
+                                      </option>
+                                    ))}
+                                    {inventoryItems.slice(0, 60).map((it) => (
+                                      <option key={it.id} value={it.id}>
+                                        {it.name} ({it.unit})
+                                      </option>
+                                    ))}
+                                  </select>
+                                  {hasSelUnitMismatch && selectedMaster && (
+                                    <div className="text-[10px] font-semibold text-rose-700">
+                                      ⚠ Unit mismatch: bill is {m.unit}, master is locked to {selectedMaster.unit} — auto-safe keeps bill name as new item.
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            })() : (
                               <input
                                 type="text"
                                 value={choice.itemName}

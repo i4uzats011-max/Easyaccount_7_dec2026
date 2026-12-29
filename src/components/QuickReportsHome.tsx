@@ -108,10 +108,25 @@ interface LedgerStmtRow {
   currencyCode?: string;
   exchangeRate?: number;
   forexAmount?: number;
+  forexDerived?: boolean;
+  forexDebit?: number;
+  forexCredit?: number;
+  runningForexBalance?: number;
   debit: number;
   credit: number;
   runningBalance: number;
   splitLines?: Array<{ accountName: string; debit: number; credit: number }>;
+}
+
+interface LedgerCurrencySummary {
+  currencyCode: string;
+  openingForex: number;
+  periodFxDr: number;
+  periodFxCr: number;
+  closingForex: number;
+  allTimeFxCount: number;
+  fxCount: number;
+  avgRate: number;
 }
 
 interface LedgerMonthSummaryRow {
@@ -121,6 +136,10 @@ interface LedgerMonthSummaryRow {
   debit: number;
   credit: number;
   closingNet: number;
+  fxOpeningNet?: number;
+  fxDebit?: number;
+  fxCredit?: number;
+  fxClosingNet?: number;
   voucherCount: number;
 }
 
@@ -195,6 +214,32 @@ const QUICK_LAUNCH_FULL_REPORTS = [
 
 function fmtInr(n: number | undefined | null): string {
   return Math.abs(Number(n || 0)).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function currencySymbol(code?: string | null): string {
+  const c = (code || "INR").toUpperCase();
+  if (c === "INR") return "₹";
+  if (c === "USD") return "$";
+  if (c === "EUR") return "€";
+  if (c === "GBP") return "£";
+  if (c === "CNY" || c === "JPY" || c === "RMB") return "¥";
+  return `${c} `;
+}
+
+function fmtMoney(n: number | undefined | null, code?: string | null): string {
+  const c = (code || "INR").toUpperCase();
+  return Math.abs(Number(n || 0)).toLocaleString(c === "INR" ? "en-IN" : "en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function fmtCurSigned(n: number | undefined | null, code?: string | null): string {
+  const v = Number(n || 0);
+  const c = (code || "INR").toUpperCase();
+  const sym = currencySymbol(c);
+  if (Math.abs(v) < 0.005) return `${sym}0.00`;
+  return `${sym}${fmtMoney(v, c)} ${v >= 0 ? "Dr" : "Cr"}`;
 }
 
 function fmtCount(n: number | undefined | null): string {
@@ -286,6 +331,8 @@ export function QuickReportsHome({
   const [stmtPageSize, setStmtPageSize] = useState(100);
   const [stmtAllDates, setStmtAllDates] = useState(false);
   const [stmtFxOnly, setStmtFxOnly] = useState(false);
+  const [stmtCurrencyMode, setStmtCurrencyMode] = useState<"INR" | "FOREX" | "BOTH">("INR");
+  const [stmtCurrencyFilter, setStmtCurrencyFilter] = useState<string>("ALL");
   // Alt+H Ledger History Modal state (Party-Wise, Voucher-Wise, Master Audit)
   const [histTarget, setHistTarget] = useState<{ ids: string; name: string; entityName?: string; groupName?: string } | null>(null);
   const [histTab, setHistTab] = useState<"party" | "voucher" | "audit">("party");
@@ -372,6 +419,11 @@ export function QuickReportsHome({
   const [f4Loading, setF4Loading] = useState(false);
   const [stmtData, setStmtData] = useState<{
     isCombined?: boolean;
+    currencyFilter?: string;
+    currencyMode?: "INR" | "FOREX" | "BOTH";
+    availableCurrencies?: string[];
+    currencySummary?: LedgerCurrencySummary[];
+    activeFxSummary?: LedgerCurrencySummary | null;
     period?: { from: string; to: string };
     availableRange?: { minDate: string; maxDate: string; totalCount: number } | null;
     ledger: { id: string; name: string; glCode: string; gstin?: string; parentGroupName: string; entityId?: string; entityCode: string; entityName?: string };
@@ -571,6 +623,8 @@ export function QuickReportsHome({
           to: stmtTo,
           ...(stmtAllDates ? { allDates: true } : {}),
           ...(stmtFxOnly ? { fxOnly: true } : {}),
+          ...(stmtCurrencyFilter !== "ALL" ? { currency: stmtCurrencyFilter } : {}),
+          currencyMode: stmtCurrencyMode,
           detailed: stmtDetailed,
           voucherType: stmtVType,
           search: debStmtSearch,
@@ -602,7 +656,7 @@ export function QuickReportsHome({
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [stmtLedgerId, stmtPage, stmtPageSize, stmtFrom, stmtTo, stmtAllDates, stmtFxOnly, stmtDetailed, stmtVType, debStmtSearch, tenantId, buildQs, refreshTick]);
+  }, [stmtLedgerId, stmtPage, stmtPageSize, stmtFrom, stmtTo, stmtAllDates, stmtFxOnly, stmtCurrencyFilter, stmtCurrencyMode, stmtDetailed, stmtVType, debStmtSearch, tenantId, buildQs, refreshTick]);
 
   // GST A+B+C Infrastructure preview + live auto-select test
   useEffect(() => {
@@ -2062,28 +2116,34 @@ export function QuickReportsHome({
                   disabled={!stmtData || stmtData.rows.length === 0}
                   onClick={() => {
                     if (!stmtData) return;
+                    const fxSummary = stmtData.activeFxSummary;
+                    const useFxPdf = stmtCurrencyMode === "FOREX" && Boolean(fxSummary);
                     downloadLedgerStatementPdf({
                       companyName: stmtData.ledger.entityName || stmtData.ledger.entityCode || "EasyAccount ERP",
                       gstin: stmtData.ledger.gstin || null,
                       ledgerName: stmtData.ledger.name,
                       periodLabel: `${stmtData.period?.from || stmtFrom} to ${stmtData.period?.to || stmtTo}`,
-                      openingBalance: stmtData.summary.openingNet,
-                      closingBalance: stmtData.summary.closingNet,
+                      currencyCode: useFxPdf ? fxSummary!.currencyCode : "INR",
+                      openingBalance: useFxPdf ? fxSummary!.openingForex : stmtData.summary.openingNet,
+                      closingBalance: useFxPdf ? fxSummary!.closingForex : stmtData.summary.closingNet,
                       rows: stmtData.rows.map((row) => ({
                         date: row.postingDate,
                         voucherNo: row.voucherNumber,
                         voucherType: row.voucherType,
                         particulars: row.particulars || row.partyName || "",
-                        debit: row.debit,
-                        credit: row.credit,
-                        narration: row.narration || "",
+                        debit: useFxPdf ? Number(row.forexDebit || 0) : row.debit,
+                        credit: useFxPdf ? Number(row.forexCredit || 0) : row.credit,
+                        narration:
+                          row.currencyCode && row.currencyCode !== "INR" && (stmtCurrencyMode !== "INR" || row.forexAmount)
+                            ? `[${row.currencyCode} ${fmtMoney(row.forexAmount, row.currencyCode)} @ Rs.${Number(row.exchangeRate || 1).toFixed(2)}] ${row.narration || ""}`
+                            : row.narration || "",
                       })),
                     });
                   }}
                   className="rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 px-2.5 py-1 text-[11px] font-semibold text-white inline-flex items-center gap-1"
                   title="Download real A4 Ledger Statement PDF"
                 >
-                  <Download className="h-3 w-3" /> PDF
+                  <Download className="h-3 w-3" /> PDF{stmtCurrencyMode === "FOREX" && stmtData?.activeFxSummary ? ` (${stmtData.activeFxSummary.currencyCode})` : ""}
                 </button>
                 <button
                   type="button"
@@ -2095,6 +2155,8 @@ export function QuickReportsHome({
                       to: stmtTo,
                       ...(stmtAllDates ? { allDates: true } : {}),
                       ...(stmtFxOnly ? { fxOnly: true } : {}),
+                      ...(stmtCurrencyFilter !== "ALL" ? { currency: stmtCurrencyFilter } : {}),
+                      currencyMode: stmtCurrencyMode,
                       voucherType: stmtVType,
                       search: debStmtSearch,
                     })
@@ -2114,6 +2176,8 @@ export function QuickReportsHome({
                       to: stmtTo,
                       ...(stmtAllDates ? { allDates: true } : {}),
                       ...(stmtFxOnly ? { fxOnly: true } : {}),
+                      ...(stmtCurrencyFilter !== "ALL" ? { currency: stmtCurrencyFilter } : {}),
+                      currencyMode: stmtCurrencyMode,
                       voucherType: stmtVType,
                       search: debStmtSearch,
                     })
@@ -2131,6 +2195,7 @@ export function QuickReportsHome({
                     setStmtData(null);
                     setStmtLocalFrom(null);
                     setStmtLocalTo(null);
+                    setStmtCurrencyFilter("ALL");
                   }}
                   className="text-slate-300 hover:text-white pl-1"
                   title="Close (Esc)"
@@ -2243,6 +2308,67 @@ export function QuickReportsHome({
               >
                 🌐 FX Only{stmtData?.summary.fxLineCount ? ` (${stmtData.summary.fxLineCount})` : ""}
               </button>
+              <div className="inline-flex items-center rounded-full border border-indigo-300 bg-indigo-50/70 p-0.5 text-[10px] font-bold">
+                {(["INR", "FOREX", "BOTH"] as const).map((cm) => {
+                  const primaryFx = stmtData?.activeFxSummary?.currencyCode || stmtData?.availableCurrencies?.[0] || "FX";
+                  const label = cm === "INR" ? "₹ INR" : cm === "FOREX" ? `🌐 ${primaryFx}` : `₹+${primaryFx}`;
+                  return (
+                    <button
+                      key={cm}
+                      type="button"
+                      onClick={() => {
+                        setStmtCurrencyMode(cm);
+                        if (cm === "FOREX" && stmtCurrencyFilter === "INR") setStmtCurrencyFilter("ALL");
+                        if (cm === "INR" && stmtCurrencyFilter !== "ALL" && stmtCurrencyFilter !== "INR") {
+                          setStmtCurrencyFilter("ALL");
+                        }
+                        setStmtPage(1);
+                      }}
+                      className={`rounded-full px-2 py-0.5 transition ${
+                        stmtCurrencyMode === cm
+                          ? "bg-[#4c3cce] text-white shadow-sm"
+                          : "text-indigo-900 hover:bg-indigo-100"
+                      }`}
+                      title={
+                        cm === "INR"
+                          ? "View Ledger in Base Currency (INR ₹)"
+                          : cm === "FOREX"
+                            ? "View Ledger purely in Other / Foreign Currency"
+                            : "View INR and Foreign Currency side-by-side"
+                      }
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              <select
+                value={stmtCurrencyFilter}
+                aria-label="Filter ledger by currency"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setStmtCurrencyFilter(val);
+                  if (val !== "ALL" && val !== "INR" && stmtCurrencyMode === "INR") {
+                    setStmtCurrencyMode("FOREX");
+                  } else if (val === "INR") {
+                    setStmtCurrencyMode("INR");
+                  }
+                  setStmtPage(1);
+                }}
+                className="rounded-full border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-800"
+                title="Select specific currency to view this ledger in"
+              >
+                <option value="ALL">All Currencies</option>
+                <option value="INR">INR (₹)</option>
+                {Array.from(new Set([...(stmtData?.availableCurrencies || []), "USD", "CNY", "EUR", "GBP", "AED", "JPY", "SGD"])).map((cur) => {
+                  const hit = stmtData?.currencySummary?.find((c) => c.currencyCode === cur);
+                  return (
+                    <option key={cur} value={cur}>
+                      {cur} ({currencySymbol(cur).trim()}){hit ? ` — ${hit.allTimeFxCount}` : ""}
+                    </option>
+                  );
+                })}
+              </select>
               <div className="relative ml-auto min-w-[200px] flex-1 max-w-[280px]">
                 <Search className="h-3 w-3 text-slate-400 absolute left-2 top-1.5" />
                 <input
@@ -2283,6 +2409,7 @@ export function QuickReportsHome({
                       } else if (e.key === "Enter" && f4Items[f4Idx]) {
                         e.preventDefault();
                         setStmtLedgerId(f4Items[f4Idx].id);
+                        setStmtCurrencyFilter("ALL");
                         setStmtPage(1);
                         setF4Open(false);
                         setF4Search("");
@@ -2304,6 +2431,7 @@ export function QuickReportsHome({
                         type="button"
                         onClick={() => {
                           setStmtLedgerId(it.id);
+                          setStmtCurrencyFilter("ALL");
                           setStmtPage(1);
                           setF4Open(false);
                           setF4Search("");
@@ -2332,17 +2460,22 @@ export function QuickReportsHome({
             <div className="flex-1 overflow-y-auto p-3 space-y-2">
               {stmtLoading && !stmtData ? (
                 <div className="py-10 text-center text-slate-500"><Loader2 className="h-5 w-5 animate-spin inline mr-2" />Loading ledger vouchers...</div>
-              ) : stmtData && stmtViewTab === "months" ? (
+              ) : stmtData && stmtViewTab === "months" ? (() => {
+                const fxSum = stmtData.activeFxSummary;
+                const showPureFx = stmtCurrencyMode === "FOREX" && Boolean(fxSum);
+                const showBothFx = stmtCurrencyMode === "BOTH" && Boolean(fxSum);
+                const fc = fxSum?.currencyCode || "USD";
+                return (
                 <div className="overflow-x-auto rounded-xl border border-slate-200">
                   <table className="w-full text-[11px]">
                     <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
                       <tr>
                         <th className="py-2 px-3 text-left">Month</th>
                         <th className="py-2 px-2 text-right font-mono">Vouchers</th>
-                        <th className="py-2 px-2 text-right font-mono">Opening</th>
-                        <th className="py-2 px-2 text-right font-mono">Debit</th>
-                        <th className="py-2 px-2 text-right font-mono">Credit</th>
-                        <th className="py-2 px-3 text-right font-mono">Closing Balance</th>
+                        <th className="py-2 px-2 text-right font-mono">Opening{showPureFx ? ` (${fc})` : ""}</th>
+                        <th className="py-2 px-2 text-right font-mono">Debit{showPureFx ? ` (${fc})` : ""}</th>
+                        <th className="py-2 px-2 text-right font-mono">Credit{showPureFx ? ` (${fc})` : ""}</th>
+                        <th className="py-2 px-3 text-right font-mono">Closing Balance{showPureFx ? ` (${fc})` : ""}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -2385,18 +2518,62 @@ export function QuickReportsHome({
                               <ChevronRight className="h-3.5 w-3.5 text-[#4c3cce]" /> {m.monthLabel}
                             </td>
                             <td className="py-1.5 px-2 text-right font-mono text-slate-600">{m.voucherCount}</td>
-                            <td className="py-1.5 px-2 text-right font-mono">{fmtInr(m.openingNet)} {m.openingNet >= 0 ? "Dr" : "Cr"}</td>
-                            <td className="py-1.5 px-2 text-right font-mono text-indigo-800">{m.debit > 0 ? fmtInr(m.debit) : "—"}</td>
-                            <td className="py-1.5 px-2 text-right font-mono text-sky-800">{m.credit > 0 ? fmtInr(m.credit) : "—"}</td>
-                            <td className="py-1.5 px-3 text-right font-mono font-bold">{fmtInr(m.closingNet)} {m.closingNet >= 0 ? "Dr" : "Cr"}</td>
+                            <td className="py-1.5 px-2 text-right font-mono">
+                              {showPureFx ? fmtCurSigned(m.fxOpeningNet || 0, fc) : `${fmtInr(m.openingNet)} ${m.openingNet >= 0 ? "Dr" : "Cr"}`}
+                              {showBothFx && <div className="text-[9px] text-amber-800">{fmtCurSigned(m.fxOpeningNet || 0, fc)}</div>}
+                            </td>
+                            <td className="py-1.5 px-2 text-right font-mono text-indigo-800">
+                              {showPureFx
+                                ? ((m.fxDebit || 0) > 0 ? `${currencySymbol(fc)}${fmtMoney(m.fxDebit, fc)}` : "—")
+                                : (m.debit > 0 ? fmtInr(m.debit) : "—")}
+                              {showBothFx && (m.fxDebit || 0) > 0 && <div className="text-[9px] text-amber-800">{currencySymbol(fc)}{fmtMoney(m.fxDebit, fc)}</div>}
+                            </td>
+                            <td className="py-1.5 px-2 text-right font-mono text-sky-800">
+                              {showPureFx
+                                ? ((m.fxCredit || 0) > 0 ? `${currencySymbol(fc)}${fmtMoney(m.fxCredit, fc)}` : "—")
+                                : (m.credit > 0 ? fmtInr(m.credit) : "—")}
+                              {showBothFx && (m.fxCredit || 0) > 0 && <div className="text-[9px] text-amber-800">{currencySymbol(fc)}{fmtMoney(m.fxCredit, fc)}</div>}
+                            </td>
+                            <td className="py-1.5 px-3 text-right font-mono font-bold">
+                              {showPureFx ? fmtCurSigned(m.fxClosingNet || 0, fc) : `${fmtInr(m.closingNet)} ${m.closingNet >= 0 ? "Dr" : "Cr"}`}
+                              {showBothFx && <div className="text-[9px] text-amber-800 font-semibold">{fmtCurSigned(m.fxClosingNet || 0, fc)}</div>}
+                            </td>
                           </tr>
                         ))
                       )}
                     </tbody>
                   </table>
                 </div>
-              ) : stmtData ? (
+                );
+              })() : stmtData ? (() => {
+                const fxSum = stmtData.activeFxSummary;
+                const isFxMode = stmtCurrencyMode === "FOREX";
+                const isBothMode = stmtCurrencyMode === "BOTH";
+                const pureFxHdr = isFxMode && Boolean(fxSum);
+                const fc = fxSum?.currencyCode || "";
+                const hasAnyFx = (stmtData.availableCurrencies?.length || 0) > 0;
+                return (
                 <>
+                  {isFxMode && !hasAnyFx && (
+                    <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-900">
+                      No foreign-currency entries found in this ledger yet — showing INR values. Record an Import Purchase / Export / FX voucher to see live multi-currency balances.
+                    </div>
+                  )}
+                  {isFxMode && hasAnyFx && !fxSum && (stmtData.currencySummary?.length || 0) > 1 && (
+                    <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] text-indigo-900 flex flex-wrap items-center gap-2">
+                      <span className="font-bold">Multiple currencies found:</span>
+                      {(stmtData.currencySummary || []).map((cs) => (
+                        <button
+                          key={cs.currencyCode}
+                          type="button"
+                          onClick={() => { setStmtCurrencyFilter(cs.currencyCode); setStmtPage(1); }}
+                          className="rounded-full border border-indigo-300 bg-white px-2 py-0.5 font-mono font-bold hover:bg-indigo-100"
+                        >
+                          {cs.currencyCode}: Cl {fmtCurSigned(cs.closingForex, cs.currencyCode)}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {renderPager(stmtPage, stmtData.totalCount, setStmtPage, stmtPageSize, setStmtPageSize, true)}
                   {vchModalMsg && (
                     <div
@@ -2419,9 +2596,9 @@ export function QuickReportsHome({
                           <th className="py-2 px-2 text-left">Particulars</th>
                           <th className="py-2 px-2 text-left">Vch Type</th>
                           <th className="py-2 px-2 text-left font-mono">Vch No.</th>
-                          <th className="py-2 px-2 text-right font-mono">Debit</th>
-                          <th className="py-2 px-2 text-right font-mono">Credit</th>
-                          {stmtShowRunning && <th className="py-2 px-2.5 text-right font-mono">Balance</th>}
+                          <th className="py-2 px-2 text-right font-mono">Debit{pureFxHdr ? ` (${fc})` : isBothMode ? " (₹ / FX)" : ""}</th>
+                          <th className="py-2 px-2 text-right font-mono">Credit{pureFxHdr ? ` (${fc})` : isBothMode ? " (₹ / FX)" : ""}</th>
+                          {stmtShowRunning && <th className="py-2 px-2.5 text-right font-mono">Balance{pureFxHdr ? ` (${fc})` : isBothMode ? " (₹ / FX)" : ""}</th>}
                           <th className="py-2 px-2 text-right font-mono whitespace-nowrap">Actions</th>
                         </tr>
                       </thead>
@@ -2431,15 +2608,30 @@ export function QuickReportsHome({
                           <td className="py-1.5 px-2.5 font-mono text-slate-600">{stmtData.period?.from || stmtFrom}</td>
                           {stmtData.isCombined && <td />}
                           <td className="py-1.5 px-2 text-slate-900 italic" colSpan={3}>Opening Balance</td>
-                          <td className="py-1.5 px-2 text-right font-mono text-indigo-800">
-                            {stmtData.summary.openingNet > 0.005 ? fmtInr(stmtData.summary.openingNet) : ""}
+                          <td className="py-1.5 px-2 text-right font-mono text-indigo-800 whitespace-nowrap">
+                            {pureFxHdr
+                              ? (fxSum!.openingForex > 0.0001 ? `${currencySymbol(fc)}${fmtMoney(fxSum!.openingForex, fc)}` : "")
+                              : (stmtData.summary.openingNet > 0.005 ? fmtInr(stmtData.summary.openingNet) : "")}
+                            {isBothMode && fxSum && fxSum.openingForex > 0.0001 && (
+                              <div className="text-[9px] text-amber-800">{currencySymbol(fc)}{fmtMoney(fxSum.openingForex, fc)}</div>
+                            )}
                           </td>
-                          <td className="py-1.5 px-2 text-right font-mono text-sky-800">
-                            {stmtData.summary.openingNet < -0.005 ? fmtInr(stmtData.summary.openingNet) : ""}
+                          <td className="py-1.5 px-2 text-right font-mono text-sky-800 whitespace-nowrap">
+                            {pureFxHdr
+                              ? (fxSum!.openingForex < -0.0001 ? `${currencySymbol(fc)}${fmtMoney(fxSum!.openingForex, fc)}` : "")
+                              : (stmtData.summary.openingNet < -0.005 ? fmtInr(stmtData.summary.openingNet) : "")}
+                            {isBothMode && fxSum && fxSum.openingForex < -0.0001 && (
+                              <div className="text-[9px] text-amber-800">{currencySymbol(fc)}{fmtMoney(fxSum.openingForex, fc)}</div>
+                            )}
                           </td>
                           {stmtShowRunning && (
                             <td className="py-1.5 px-2.5 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
-                              {fmtInr(stmtData.summary.openingNet)} {stmtData.summary.openingNet >= 0 ? "Dr" : "Cr"}
+                              {pureFxHdr
+                                ? fmtCurSigned(fxSum!.openingForex, fc)
+                                : `${fmtInr(stmtData.summary.openingNet)} ${stmtData.summary.openingNet >= 0 ? "Dr" : "Cr"}`}
+                              {isBothMode && fxSum && (
+                                <div className="text-[9px] text-amber-800 font-semibold">{fmtCurSigned(fxSum.openingForex, fc)}</div>
+                              )}
                             </td>
                           )}
                           <td />
@@ -2448,7 +2640,7 @@ export function QuickReportsHome({
                         {stmtData.rows.length === 0 ? (
                           <tr>
                             <td colSpan={(stmtShowRunning ? 8 : 7) + (stmtData.isCombined ? 1 : 0)} className="py-8 text-center text-slate-400 space-y-2">
-                              <div>No posted entries match {stmtData.period?.from || stmtFrom} → {stmtData.period?.to || stmtTo}{stmtVType !== "ALL" ? ` (${stmtVType})` : ""}.</div>
+                              <div>No posted entries match {stmtData.period?.from || stmtFrom} → {stmtData.period?.to || stmtTo}{stmtVType !== "ALL" ? ` (${stmtVType})` : ""}{stmtCurrencyFilter !== "ALL" ? ` [${stmtCurrencyFilter}]` : ""}.</div>
                               {stmtData.availableRange && (
                                 <button
                                   type="button"
@@ -2457,6 +2649,7 @@ export function QuickReportsHome({
                                     setStmtLocalFrom(stmtData.availableRange!.minDate);
                                     setStmtLocalTo(stmtData.availableRange!.maxDate);
                                     setStmtVType("ALL");
+                                    setStmtCurrencyFilter("ALL");
                                     setStmtSearch("");
                                     setStmtPage(1);
                                   }}
@@ -2468,7 +2661,13 @@ export function QuickReportsHome({
                             </td>
                           </tr>
                         ) : (
-                          stmtData.rows.map((ln, idx) => (
+                          stmtData.rows.map((ln, idx) => {
+                            const rowIsFx = Boolean(ln.currencyCode && ln.currencyCode !== "INR");
+                            const rowCur = ln.currencyCode || "INR";
+                            const rowFxDr = Number(ln.forexDebit || 0);
+                            const rowFxCr = Number(ln.forexCredit || 0);
+                            const rowRunFx = Number(ln.runningForexBalance || 0);
+                            return (
                             <tr
                               key={ln.lineId}
                               onClick={() => onOpenVoucher(ln.voucherId, "alter")}
@@ -2510,24 +2709,59 @@ export function QuickReportsHome({
                               <td className="py-1.5 px-2 whitespace-nowrap font-medium text-slate-700">{ln.voucherType}</td>
                               <td className="py-1.5 px-2 whitespace-nowrap font-mono text-slate-500">{ln.voucherNumber}</td>
                               <td className="py-1.5 px-2 text-right font-mono text-indigo-800 whitespace-nowrap">
-                                <div>{ln.debit > 0 ? fmtInr(ln.debit) : ""}</div>
-                                {ln.debit > 0 && ln.currencyCode && ln.currencyCode !== "INR" && (
-                                  <div className="text-[9px] text-amber-800 font-bold bg-amber-50 border border-amber-200 rounded px-1 inline-block mt-0.5">
-                                    {ln.currencyCode} {Math.abs(ln.forexAmount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} @ ₹{Number(ln.exchangeRate || 1).toFixed(2)}
-                                  </div>
+                                {isFxMode && rowIsFx ? (
+                                  rowFxDr > 0 ? (
+                                    <>
+                                      <div className="font-bold text-amber-950">{currencySymbol(rowCur)}{fmtMoney(rowFxDr, rowCur)}</div>
+                                      <div className="text-[9px] text-slate-500" title={ln.forexDerived ? "Computed from INR ÷ exchange rate" : "Posted forex amount"}>
+                                        @ ₹{Number(ln.exchangeRate || 1).toFixed(2)}{ln.forexDerived ? " *" : ""}
+                                      </div>
+                                    </>
+                                  ) : ""
+                                ) : (
+                                  <>
+                                    <div>{ln.debit > 0 ? fmtInr(ln.debit) : ""}</div>
+                                    {ln.debit > 0 && rowIsFx && (
+                                      <div className="text-[9px] text-amber-800 font-bold bg-amber-50 border border-amber-200 rounded px-1 inline-block mt-0.5" title={ln.forexDerived ? "Computed from INR ÷ exchange rate" : "Posted forex amount"}>
+                                        {currencySymbol(rowCur)}{fmtMoney(rowFxDr || ln.forexAmount, rowCur)} @ ₹{Number(ln.exchangeRate || 1).toFixed(2)}
+                                      </div>
+                                    )}
+                                  </>
                                 )}
                               </td>
                               <td className="py-1.5 px-2 text-right font-mono text-sky-800 whitespace-nowrap">
-                                <div>{ln.credit > 0 ? fmtInr(ln.credit) : ""}</div>
-                                {ln.credit > 0 && ln.currencyCode && ln.currencyCode !== "INR" && (
-                                  <div className="text-[9px] text-amber-800 font-bold bg-amber-50 border border-amber-200 rounded px-1 inline-block mt-0.5">
-                                    {ln.currencyCode} {Math.abs(ln.forexAmount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} @ ₹{Number(ln.exchangeRate || 1).toFixed(2)}
-                                  </div>
+                                {isFxMode && rowIsFx ? (
+                                  rowFxCr > 0 ? (
+                                    <>
+                                      <div className="font-bold text-amber-950">{currencySymbol(rowCur)}{fmtMoney(rowFxCr, rowCur)}</div>
+                                      <div className="text-[9px] text-slate-500" title={ln.forexDerived ? "Computed from INR ÷ exchange rate" : "Posted forex amount"}>
+                                        @ ₹{Number(ln.exchangeRate || 1).toFixed(2)}{ln.forexDerived ? " *" : ""}
+                                      </div>
+                                    </>
+                                  ) : ""
+                                ) : (
+                                  <>
+                                    <div>{ln.credit > 0 ? fmtInr(ln.credit) : ""}</div>
+                                    {ln.credit > 0 && rowIsFx && (
+                                      <div className="text-[9px] text-amber-800 font-bold bg-amber-50 border border-amber-200 rounded px-1 inline-block mt-0.5" title={ln.forexDerived ? "Computed from INR ÷ exchange rate" : "Posted forex amount"}>
+                                        {currencySymbol(rowCur)}{fmtMoney(rowFxCr || ln.forexAmount, rowCur)} @ ₹{Number(ln.exchangeRate || 1).toFixed(2)}
+                                      </div>
+                                    )}
+                                  </>
                                 )}
                               </td>
                               {stmtShowRunning && (
                                 <td className="py-1.5 px-2.5 text-right font-mono font-bold whitespace-nowrap">
-                                  {fmtInr(ln.runningBalance)} {ln.runningBalance >= 0 ? "Dr" : "Cr"}
+                                  {isFxMode && rowIsFx ? (
+                                    <span className="text-amber-950">{fmtCurSigned(rowRunFx, rowCur)}</span>
+                                  ) : (
+                                    <>
+                                      <div>{fmtInr(ln.runningBalance)} {ln.runningBalance >= 0 ? "Dr" : "Cr"}</div>
+                                      {isBothMode && rowIsFx && (
+                                        <div className="text-[9px] text-amber-800 font-bold">{fmtCurSigned(rowRunFx, rowCur)}</div>
+                                      )}
+                                    </>
+                                  )}
                                 </td>
                               )}
                               <td className="py-1.5 px-2 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
@@ -2561,35 +2795,69 @@ export function QuickReportsHome({
                                 </div>
                               </td>
                             </tr>
-                          ))
+                            );
+                          })
                         )}
                       </tbody>
                     </table>
                   </div>
                 </>
-              ) : null}
+                );
+              })() : null}
             </div>
 
-            {/* Always-Visible Tally-Style Bottom Totals Footer */}
+            {/* Always-Visible Tally-Style Bottom Totals Footer (INR + Foreign Currency) */}
             {stmtData && (
-              <div className="border-t-2 border-slate-300 bg-slate-100 px-4 py-2.5 grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-mono">
-                <div className="flex items-center justify-between sm:justify-start sm:gap-3">
-                  <span className="font-sans font-bold text-slate-600">Opening Balance:</span>
-                  <span className="font-bold text-slate-900">
-                    ₹{fmtInr(stmtData.summary.openingNet)} {stmtData.summary.openingNet >= 0 ? "Dr" : "Cr"}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between sm:justify-center sm:gap-4">
-                  <span className="font-sans font-bold text-slate-600">Current Total:</span>
-                  <span className="text-indigo-800 font-bold">Dr ₹{fmtInr(stmtData.summary.periodDr)}</span>
-                  <span className="text-sky-800 font-bold">Cr ₹{fmtInr(stmtData.summary.periodCr)}</span>
-                </div>
-                <div className="flex items-center justify-between sm:justify-end sm:gap-3">
-                  <span className="font-sans font-bold text-slate-700">Closing Balance:</span>
-                  <span className={`font-black text-xs ${stmtData.summary.closingNet < -0.005 ? "text-rose-700" : "text-emerald-800"}`}>
-                    ₹{fmtInr(stmtData.summary.closingNet)} {stmtData.summary.closingNet >= 0 ? "Dr" : "Cr"}
-                  </span>
-                </div>
+              <div className="border-t-2 border-slate-300 bg-slate-100 px-4 py-2 space-y-1.5 text-[11px] font-mono">
+                {!(stmtCurrencyMode === "FOREX" && stmtData.activeFxSummary) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div className="flex items-center justify-between sm:justify-start sm:gap-3">
+                      <span className="font-sans font-bold text-slate-600">Opening Balance:</span>
+                      <span className="font-bold text-slate-900">
+                        ₹{fmtInr(stmtData.summary.openingNet)} {stmtData.summary.openingNet >= 0 ? "Dr" : "Cr"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between sm:justify-center sm:gap-4">
+                      <span className="font-sans font-bold text-slate-600">Current Total:</span>
+                      <span className="text-indigo-800 font-bold">Dr ₹{fmtInr(stmtData.summary.periodDr)}</span>
+                      <span className="text-sky-800 font-bold">Cr ₹{fmtInr(stmtData.summary.periodCr)}</span>
+                    </div>
+                    <div className="flex items-center justify-between sm:justify-end sm:gap-3">
+                      <span className="font-sans font-bold text-slate-700">Closing Balance:</span>
+                      <span className={`font-black text-xs ${stmtData.summary.closingNet < -0.005 ? "text-rose-700" : "text-emerald-800"}`}>
+                        ₹{fmtInr(stmtData.summary.closingNet)} {stmtData.summary.closingNet >= 0 ? "Dr" : "Cr"}
+                      </span>
+                    </div>
+                  </div>
+                )}
+                {(stmtCurrencyMode !== "INR" || (stmtData.currencySummary?.length || 0) > 0) &&
+                  (stmtData.activeFxSummary ? [stmtData.activeFxSummary] : stmtData.currencySummary || []).map((cs) => (
+                    <div
+                      key={cs.currencyCode}
+                      className={`grid grid-cols-1 sm:grid-cols-3 gap-2 ${
+                        stmtCurrencyMode === "FOREX" && stmtData.activeFxSummary
+                          ? "text-amber-950"
+                          : "pt-1 border-t border-amber-200/80 text-amber-900 text-[10px]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between sm:justify-start sm:gap-3">
+                        <span className="font-sans font-bold">Opening ({cs.currencyCode}):</span>
+                        <span className="font-bold">{fmtCurSigned(cs.openingForex, cs.currencyCode)}</span>
+                      </div>
+                      <div className="flex items-center justify-between sm:justify-center sm:gap-4">
+                        <span className="font-sans font-bold">Total ({cs.currencyCode}):</span>
+                        <span className="font-bold">Dr {currencySymbol(cs.currencyCode)}{fmtMoney(cs.periodFxDr, cs.currencyCode)}</span>
+                        <span className="font-bold">Cr {currencySymbol(cs.currencyCode)}{fmtMoney(cs.periodFxCr, cs.currencyCode)}</span>
+                        <span className="font-sans text-[9px] text-amber-700">avg ₹{cs.avgRate.toFixed(2)}</span>
+                      </div>
+                      <div className="flex items-center justify-between sm:justify-end sm:gap-3">
+                        <span className="font-sans font-bold">Closing ({cs.currencyCode}):</span>
+                        <span className={`font-black ${stmtCurrencyMode === "FOREX" ? "text-xs" : ""} ${cs.closingForex < -0.0001 ? "text-rose-700" : "text-emerald-800"}`}>
+                          {fmtCurSigned(cs.closingForex, cs.currencyCode)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
               </div>
             )}
           </div>

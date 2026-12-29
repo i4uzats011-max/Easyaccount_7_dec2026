@@ -839,13 +839,18 @@ export async function GET(request: Request) {
       });
     }
 
-    // ── 3. FAST SINGLE OR COMBINED-GSTIN LEDGER STATEMENT (paginated SQL + Month-Wise + Voucher Type + Search + F1 Detailed) ──
+    // ── 3. FAST SINGLE OR COMBINED-GSTIN LEDGER STATEMENT (paginated SQL + Month-Wise + Voucher Type + Multi-Currency + Search + F1 Detailed) ──
     if (mode === "ledger_statement") {
       const ledgerIdParam = (url.searchParams.get("ledgerId") || "").trim();
       const ledgerIdsParam = (url.searchParams.get("ledgerIds") || "").trim();
       const detailed = url.searchParams.get("detailed") === "true";
       const vTypeFilter = (url.searchParams.get("voucherType") || "ALL").trim().toUpperCase();
       const fxOnly = url.searchParams.get("fxOnly") === "true";
+      const rawCur = (url.searchParams.get("currency") || "ALL").trim().toUpperCase();
+      const currencyFilter = /^[A-Z]{3}$/.test(rawCur) ? rawCur : "ALL";
+      const rawCurMode = (url.searchParams.get("currencyMode") || "INR").trim().toUpperCase();
+      const currencyMode: "INR" | "FOREX" | "BOTH" =
+        rawCurMode === "FOREX" || rawCurMode === "BOTH" ? rawCurMode : "INR";
       const stmtSearch = (url.searchParams.get("search") || "").trim();
       const requestedIds = Array.from(
         new Set(
@@ -859,13 +864,35 @@ export async function GET(request: Request) {
       }
       const isCombined = requestedIds.length > 1;
       const accIdInSql = sql`IN (${sql.join(requestedIds.map((id) => sql`${id}::uuid`), sql`, `)})`;
+      const effCurExpr = sql`UPPER(COALESCE(NULLIF(NULLIF(TRIM(jl.currency_code),''),'INR'), NULLIF(TRIM(v.currency_code),''), 'INR'))`;
+      const effRateExpr = sql`(CASE
+        WHEN COALESCE(jl.exchange_rate::numeric, 1) <> 1 AND COALESCE(jl.exchange_rate::numeric, 0) > 0 THEN jl.exchange_rate::numeric
+        WHEN COALESCE(v.exchange_rate::numeric, 1) <> 1 AND COALESCE(v.exchange_rate::numeric, 0) > 0 THEN v.exchange_rate::numeric
+        ELSE 1::numeric
+      END)`;
+      const effFxAmtExpr = sql`(CASE
+        WHEN ${effCurExpr} = 'INR' THEN 0::numeric
+        WHEN ABS(COALESCE(jl.forex_amount::numeric, 0)) > 0.0001 THEN ABS(jl.forex_amount::numeric)
+        WHEN ${effRateExpr} > 0 THEN ABS(jl.debit::numeric - jl.credit::numeric) / ${effRateExpr}
+        ELSE 0::numeric
+      END)`;
+      const effFxSignedExpr = sql`(CASE
+        WHEN ${effCurExpr} = 'INR' THEN 0::numeric
+        WHEN jl.debit::numeric >= jl.credit::numeric THEN ${effFxAmtExpr}
+        ELSE -${effFxAmtExpr}
+      END)`;
       const vTypeCond =
         vTypeFilter && vTypeFilter !== "ALL"
           ? sql`v.voucher_type = ${vTypeFilter}`
           : sql`TRUE`;
-      const fxCond = fxOnly
-        ? sql`(COALESCE(v.currency_code,'INR') <> 'INR' OR COALESCE(v.exchange_rate::numeric, 1) <> 1 OR COALESCE(jl.currency_code,'INR') <> 'INR')`
-        : sql`TRUE`;
+      const fxCond =
+        currencyFilter === "INR"
+          ? sql`${effCurExpr} = 'INR'`
+          : currencyFilter !== "ALL"
+            ? sql`${effCurExpr} = ${currencyFilter}`
+            : fxOnly
+              ? sql`(COALESCE(v.currency_code,'INR') <> 'INR' OR COALESCE(v.exchange_rate::numeric, 1) <> 1 OR COALESCE(jl.currency_code,'INR') <> 'INR')`
+              : sql`TRUE`;
       const sPat = stmtSearch ? `%${stmtSearch}%` : "";
       const stmtSearchCond = stmtSearch
         ? sql`(v.voucher_number ILIKE ${sPat} OR v.party_name ILIKE ${sPat} OR v.narration ILIKE ${sPat} OR v.supplier_invoice_no ILIKE ${sPat} OR jl.description ILIKE ${sPat})`
@@ -897,7 +924,7 @@ export async function GET(request: Request) {
         if (sp?.max_date) effTo = String(sp.max_date);
       }
 
-      const [accRes, opRes, totRes, monthlyRes, linesRes] = await Promise.all([
+      const [accRes, opRes, fxCurRes, totRes, monthlyRes, linesRes] = await Promise.all([
         db.execute(sql`
           SELECT a.id, a.name, a.gl_code, a.account_group, a.sub_group,
                  COALESCE(NULLIF(a.parent_group_name,''), a.sub_group, a.account_group) AS parent_group_name,
@@ -929,8 +956,28 @@ export async function GET(request: Request) {
         `),
         db.execute(sql`
           SELECT
+            ${effCurExpr} AS cur,
+            COUNT(*)::int AS all_fx_cnt,
+            COUNT(*) FILTER (WHERE v.posting_date >= ${effFrom} AND v.posting_date <= ${effTo} AND ${vTypeCond} AND ${stmtSearchCond})::int AS period_fx_cnt,
+            COALESCE(SUM(${effFxSignedExpr}) FILTER (WHERE v.posting_date < ${effFrom}), 0)::numeric AS opening_fx,
+            COALESCE(SUM(CASE WHEN jl.debit::numeric > 0 THEN ${effFxAmtExpr} ELSE 0 END) FILTER (WHERE v.posting_date >= ${effFrom} AND v.posting_date <= ${effTo} AND ${vTypeCond} AND ${stmtSearchCond}), 0)::numeric AS period_fx_dr,
+            COALESCE(SUM(CASE WHEN jl.credit::numeric > 0 THEN ${effFxAmtExpr} ELSE 0 END) FILTER (WHERE v.posting_date >= ${effFrom} AND v.posting_date <= ${effTo} AND ${vTypeCond} AND ${stmtSearchCond}), 0)::numeric AS period_fx_cr,
+            COALESCE(AVG(${effRateExpr}) FILTER (WHERE v.posting_date >= ${effFrom} AND v.posting_date <= ${effTo} AND ${effRateExpr} > 0), AVG(${effRateExpr}))::numeric AS avg_rate
+          FROM journal_lines jl
+          JOIN vouchers v ON v.id = jl.voucher_id
+          WHERE jl.tenant_id = ${tenantId}::uuid
+            AND v.tenant_id = ${tenantId}::uuid
+            AND jl.account_id ${accIdInSql}
+            AND ${statusCond}
+            AND ${vchEntCond}
+            AND ${effCurExpr} <> 'INR'
+          GROUP BY 1
+          ORDER BY all_fx_cnt DESC, cur ASC
+        `),
+        db.execute(sql`
+          SELECT
             COUNT(*)::int AS line_count,
-            COUNT(*) FILTER (WHERE COALESCE(v.currency_code,'INR') <> 'INR' OR COALESCE(jl.currency_code,'INR') <> 'INR' OR COALESCE(v.exchange_rate::numeric,1) <> 1)::int AS fx_line_count,
+            COUNT(*) FILTER (WHERE ${effCurExpr} <> 'INR')::int AS fx_line_count,
             COALESCE(SUM(jl.debit::numeric), 0)::numeric AS period_dr,
             COALESCE(SUM(jl.credit::numeric), 0)::numeric AS period_cr
           FROM journal_lines jl
@@ -953,7 +1000,9 @@ export async function GET(request: Request) {
                 LEFT(v.posting_date, 7) AS month_key,
                 COUNT(DISTINCT v.id)::int AS v_cnt,
                 COALESCE(SUM(jl.debit::numeric), 0)::numeric AS dr,
-                COALESCE(SUM(jl.credit::numeric), 0)::numeric AS cr
+                COALESCE(SUM(jl.credit::numeric), 0)::numeric AS cr,
+                COALESCE(SUM(CASE WHEN jl.debit::numeric > 0 THEN ${effFxAmtExpr} ELSE 0 END), 0)::numeric AS fx_dr,
+                COALESCE(SUM(CASE WHEN jl.credit::numeric > 0 THEN ${effFxAmtExpr} ELSE 0 END), 0)::numeric AS fx_cr
               FROM journal_lines jl
               JOIN vouchers v ON v.id = jl.voucher_id
               WHERE jl.tenant_id = ${tenantId}::uuid
@@ -981,12 +1030,14 @@ export async function GET(request: Request) {
               v.party_name,
               e.company_code AS entity_code,
               COALESCE(NULLIF(v.narration,''), NULLIF(jl.description,''), '') AS narration,
-              COALESCE(NULLIF(jl.currency_code,'INR'), NULLIF(v.currency_code,''), 'INR') AS currency_code,
-              COALESCE(NULLIF(jl.exchange_rate::numeric, 1), v.exchange_rate::numeric, 1) AS exchange_rate,
-              COALESCE(jl.forex_amount::numeric, 0) AS forex_amount,
+              ${effCurExpr} AS currency_code,
+              ${effRateExpr} AS exchange_rate,
+              ${effFxAmtExpr} AS forex_amount,
+              (ABS(COALESCE(jl.forex_amount::numeric, 0)) <= 0.0001 AND ${effCurExpr} <> 'INR' AND ${effFxAmtExpr} > 0) AS forex_derived,
               jl.debit::numeric AS debit,
               jl.credit::numeric AS credit,
-              SUM(jl.debit::numeric - jl.credit::numeric) OVER (ORDER BY v.posting_date ASC, v.created_at ASC, jl.id ASC) AS cum_delta
+              SUM(jl.debit::numeric - jl.credit::numeric) OVER (ORDER BY v.posting_date ASC, v.created_at ASC, jl.id ASC) AS cum_delta,
+              SUM(${effFxSignedExpr}) OVER (PARTITION BY ${effCurExpr} ORDER BY v.posting_date ASC, v.created_at ASC, jl.id ASC) AS cum_fx_delta
             FROM journal_lines jl
             JOIN vouchers v ON v.id = jl.voucher_id
             LEFT JOIN entities e ON e.id = v.entity_id
@@ -1018,8 +1069,46 @@ export async function GET(request: Request) {
       const closingNet = openingNet + periodDr - periodCr;
       const pageRows = rowsOf(linesRes);
 
-      // Build chronological Month-Wise Summary with exact running balances
+      const currencySummary = rowsOf(fxCurRes).map((r) => {
+        const cur = String(r.cur || "").toUpperCase();
+        const opFx = Number(r.opening_fx || 0);
+        const drFx = Number(r.period_fx_dr || 0);
+        const crFx = Number(r.period_fx_cr || 0);
+        return {
+          currencyCode: cur,
+          openingForex: Number(opFx.toFixed(4)),
+          periodFxDr: Number(drFx.toFixed(4)),
+          periodFxCr: Number(crFx.toFixed(4)),
+          closingForex: Number((opFx + drFx - crFx).toFixed(4)),
+          allTimeFxCount: Number(r.all_fx_cnt || 0),
+          fxCount: Number(r.period_fx_cnt || 0),
+          avgRate: Number(Number(r.avg_rate || 1).toFixed(4)),
+        };
+      });
+      const availableCurrencies = currencySummary.map((c) => c.currencyCode);
+      const openingFxByCur = new Map(currencySummary.map((c) => [c.currencyCode, c.openingForex]));
+      const activeFxCur =
+        currencyFilter !== "ALL" && currencyFilter !== "INR"
+          ? currencyFilter
+          : availableCurrencies.length === 1
+            ? availableCurrencies[0]
+            : null;
+      const activeFxSummary = activeFxCur
+        ? currencySummary.find((c) => c.currencyCode === activeFxCur) || {
+            currencyCode: activeFxCur,
+            openingForex: 0,
+            periodFxDr: 0,
+            periodFxCr: 0,
+            closingForex: 0,
+            allTimeFxCount: 0,
+            fxCount: 0,
+            avgRate: 1,
+          }
+        : null;
+
+      // Build chronological Month-Wise Summary with exact running balances (INR + primary/selected Forex)
       let mRun = openingNet;
+      let mFxRun = activeFxSummary?.openingForex || 0;
       const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
       const monthlySummary = rowsOf(monthlyRes).map((m) => {
         const mk = String(m.month_key || "");
@@ -1029,6 +1118,10 @@ export async function GET(request: Request) {
         const dr = Number(m.dr || 0);
         const cr = Number(m.cr || 0);
         mRun = mRun + dr - cr;
+        const mFxOp = mFxRun;
+        const fxDr = Number(m.fx_dr || 0);
+        const fxCr = Number(m.fx_cr || 0);
+        mFxRun = mFxRun + fxDr - fxCr;
         return {
           monthKey: mk,
           monthLabel: label,
@@ -1036,6 +1129,10 @@ export async function GET(request: Request) {
           debit: dr,
           credit: cr,
           closingNet: mRun,
+          fxOpeningNet: mFxOp,
+          fxDebit: fxDr,
+          fxCredit: fxCr,
+          fxClosingNet: mFxRun,
           voucherCount: Number(m.v_cnt || 0),
         };
       });
@@ -1094,6 +1191,13 @@ export async function GET(request: Request) {
       const stmtRows = pageRows.map((r) => {
         const vid = String(r.voucher_id);
         const splits = splitByVoucher.get(vid) ?? [];
+        const curCode = String(r.currency_code || "INR").toUpperCase();
+        const dr = Number(r.debit || 0);
+        const cr = Number(r.credit || 0);
+        const fxAmt = Number(r.forex_amount || 0);
+        const fxDr = curCode !== "INR" && dr > 0 ? fxAmt : 0;
+        const fxCr = curCode !== "INR" && cr > 0 ? fxAmt : 0;
+        const opFx = curCode !== "INR" ? openingFxByCur.get(curCode) || 0 : 0;
         return {
           lineId: String(r.line_id),
           voucherId: vid,
@@ -1104,11 +1208,15 @@ export async function GET(request: Request) {
           entityCode: String(r.entity_code || ""),
           particulars: splits[0]?.accountName || String(r.party_name || r.voucher_type || ""),
           narration: String(r.narration || ""),
-          currencyCode: String(r.currency_code || "INR").toUpperCase(),
+          currencyCode: curCode,
           exchangeRate: Number(r.exchange_rate || 1),
-          forexAmount: Number(r.forex_amount || 0),
-          debit: Number(r.debit || 0),
-          credit: Number(r.credit || 0),
+          forexAmount: fxAmt,
+          forexDerived: Boolean(r.forex_derived),
+          forexDebit: Number(fxDr.toFixed(4)),
+          forexCredit: Number(fxCr.toFixed(4)),
+          runningForexBalance: curCode !== "INR" ? Number((opFx + Number(r.cum_fx_delta || 0)).toFixed(4)) : 0,
+          debit: dr,
+          credit: cr,
           runningBalance: openingNet + Number(r.cum_delta || 0),
           splitLines: detailed ? splits : [],
         };
@@ -1120,13 +1228,48 @@ export async function GET(request: Request) {
         : String(acc.name || "");
 
       if (exportXls) {
-        const opRow = [effFrom, isCombined ? `${entityCodes.length} Co.` : String(acc.entity_code || ""), "Opening Balance (B/F)", "B/F", "OPENING", "", "INR", 1, "", openingNet > 0.005 ? Number(openingNet.toFixed(2)) : "", openingNet < -0.005 ? Number(Math.abs(openingNet).toFixed(2)) : "", Number(Math.abs(openingNet).toFixed(2)), Math.abs(openingNet) < 0.005 ? "" : openingNet >= 0 ? "Dr" : "Cr"];
+        const showFxCols = currencyMode !== "INR" || fxOnly || (currencyFilter !== "ALL" && currencyFilter !== "INR") || availableCurrencies.length > 0;
+        if (currencyMode === "FOREX" && activeFxSummary) {
+          const fc = activeFxSummary.currencyCode;
+          const opFx = activeFxSummary.openingForex;
+          const clFx = activeFxSummary.closingForex;
+          const opRow = [effFrom, isCombined ? `${entityCodes.length} Co.` : String(acc.entity_code || ""), "Opening Balance (B/F)", "B/F", "OPENING", "", fc, 1, opFx > 0.0001 ? Number(opFx.toFixed(4)) : "", opFx < -0.0001 ? Number(Math.abs(opFx).toFixed(4)) : "", Number(Math.abs(opFx).toFixed(4)), Math.abs(opFx) < 0.0001 ? "" : opFx >= 0 ? "Dr" : "Cr", openingNet > 0.005 ? Number(openingNet.toFixed(2)) : "", openingNet < -0.005 ? Number(Math.abs(openingNet).toFixed(2)) : ""];
+          return xlsResponse(
+            `Ledger_${displayName}_${fc}_${effFrom}_to_${effTo}.xls`,
+            `Ledger (${fc})`,
+            `${displayName} — Foreign Currency (${fc}) Ledger Statement`,
+            `Period: ${effFrom} to ${effTo} | Entries: ${stmtRows.length} | Closing (${fc}): ${Math.abs(clFx).toFixed(2)} ${clFx >= 0 ? "Dr" : "Cr"}`,
+            ["Date", "Company", "Particulars", "Vch Type", "Vch No", "Narration", "Currency", "Exch Rate", `Debit (${fc})`, `Credit (${fc})`, `Balance (${fc})`, "Dr/Cr", "Debit (INR)", "Credit (INR)"],
+            [
+              opRow,
+              ...stmtRows.map((ln) => [
+                ln.postingDate,
+                ln.entityCode,
+                ln.particulars,
+                ln.voucherType,
+                ln.voucherNumber,
+                ln.narration,
+                ln.currencyCode,
+                Number(ln.exchangeRate.toFixed(4)),
+                ln.forexDebit > 0 ? Number(ln.forexDebit.toFixed(4)) : "",
+                ln.forexCredit > 0 ? Number(ln.forexCredit.toFixed(4)) : "",
+                ln.currencyCode !== "INR" ? Number(Math.abs(ln.runningForexBalance).toFixed(4)) : "",
+                ln.currencyCode !== "INR" && Math.abs(ln.runningForexBalance) >= 0.0001 ? (ln.runningForexBalance >= 0 ? "Dr" : "Cr") : "",
+                ln.debit > 0 ? Number(ln.debit.toFixed(2)) : "",
+                ln.credit > 0 ? Number(ln.credit.toFixed(2)) : "",
+              ]),
+            ],
+            new Set([7, 8, 9, 10, 12, 13]),
+            [effTo, "", `TOTAL / Closing (${fc})`, `${stmtRows.length} Rows`, "", "", fc, "", Number(activeFxSummary.periodFxDr.toFixed(4)), Number(activeFxSummary.periodFxCr.toFixed(4)), Number(Math.abs(clFx).toFixed(4)), Math.abs(clFx) < 0.0001 ? "" : clFx >= 0 ? "Dr" : "Cr", Number(periodDr.toFixed(2)), Number(periodCr.toFixed(2))]
+          );
+        }
+        const opRow = [effFrom, isCombined ? `${entityCodes.length} Co.` : String(acc.entity_code || ""), "Opening Balance (B/F)", "B/F", "OPENING", "", "INR", 1, ...(showFxCols ? ["", "", "", ""] : []), openingNet > 0.005 ? Number(openingNet.toFixed(2)) : "", openingNet < -0.005 ? Number(Math.abs(openingNet).toFixed(2)) : "", Number(Math.abs(openingNet).toFixed(2)), Math.abs(openingNet) < 0.005 ? "" : openingNet >= 0 ? "Dr" : "Cr"];
         return xlsResponse(
           `Ledger_${displayName}_${effFrom}_to_${effTo}.xls`,
           "Ledger Statement",
           `${displayName} — End-to-End Ledger Statement`,
           `Period: ${effFrom} to ${effTo} | Entries: ${stmtRows.length} | Closing: ${Math.abs(closingNet).toFixed(2)} ${closingNet >= 0 ? "Dr" : "Cr"}`,
-          ["Date", "Company", "Particulars", "Vch Type", "Vch No", "Narration", "Currency", "Exch Rate", "Forex Amt", "Debit (INR)", "Credit (INR)", "Running Balance", "Dr/Cr"],
+          ["Date", "Company", "Particulars", "Vch Type", "Vch No", "Narration", "Currency", "Exch Rate", ...(showFxCols ? ["Forex Dr", "Forex Cr", "Forex Bal", "FX Dr/Cr"] : []), "Debit (INR)", "Credit (INR)", "Running Balance", "Dr/Cr"],
           [
             opRow,
             ...stmtRows.map((ln) => [
@@ -1138,24 +1281,40 @@ export async function GET(request: Request) {
               ln.narration,
               ln.currencyCode,
               Number(ln.exchangeRate.toFixed(4)),
-              ln.currencyCode !== "INR" && ln.forexAmount !== 0 ? Number(Math.abs(ln.forexAmount).toFixed(4)) : "",
+              ...(showFxCols
+                ? [
+                    ln.currencyCode !== "INR" && ln.forexDebit > 0 ? Number(ln.forexDebit.toFixed(4)) : "",
+                    ln.currencyCode !== "INR" && ln.forexCredit > 0 ? Number(ln.forexCredit.toFixed(4)) : "",
+                    ln.currencyCode !== "INR" ? Number(Math.abs(ln.runningForexBalance).toFixed(4)) : "",
+                    ln.currencyCode !== "INR" && Math.abs(ln.runningForexBalance) >= 0.0001 ? (ln.runningForexBalance >= 0 ? "Dr" : "Cr") : "",
+                  ]
+                : []),
               ln.debit > 0 ? Number(ln.debit.toFixed(2)) : "",
               ln.credit > 0 ? Number(ln.credit.toFixed(2)) : "",
               Number(Math.abs(ln.runningBalance).toFixed(2)),
               Math.abs(ln.runningBalance) < 0.005 ? "" : ln.runningBalance >= 0 ? "Dr" : "Cr",
             ]),
           ],
-          new Set([7, 8, 9, 10, 11]),
-          [effTo, "", "TOTAL / Closing Balance (C/F)", `${stmtRows.length} Rows`, "", "", "", "", "", Number(periodDr.toFixed(2)), Number(periodCr.toFixed(2)), Number(Math.abs(closingNet).toFixed(2)), Math.abs(closingNet) < 0.005 ? "" : closingNet >= 0 ? "Dr" : "Cr"]
+          showFxCols ? new Set([7, 8, 9, 10, 12, 13, 14]) : new Set([7, 8, 9, 10]),
+          [effTo, "", "TOTAL / Closing Balance (C/F)", `${stmtRows.length} Rows`, "", "", "", "", ...(showFxCols ? [activeFxSummary ? Number(activeFxSummary.periodFxDr.toFixed(4)) : "", activeFxSummary ? Number(activeFxSummary.periodFxCr.toFixed(4)) : "", activeFxSummary ? Number(Math.abs(activeFxSummary.closingForex).toFixed(4)) : "", activeFxSummary && Math.abs(activeFxSummary.closingForex) >= 0.0001 ? (activeFxSummary.closingForex >= 0 ? "Dr" : "Cr") : ""] : []), Number(periodDr.toFixed(2)), Number(periodCr.toFixed(2)), Number(Math.abs(closingNet).toFixed(2)), Math.abs(closingNet) < 0.005 ? "" : closingNet >= 0 ? "Dr" : "Cr"]
         );
       }
 
       if (exportCsv) {
         return csvResponse(
-          `Ledger_${displayName}_${effFrom}_to_${effTo}.csv`,
-          ["Date", "Company", "Particulars", "Vch Type", "Vch No", "Narration", "Currency", "Exch Rate", "Forex Amt", "Debit", "Credit", "Running Balance"],
+          `Ledger_${displayName}_${currencyMode === "FOREX" && activeFxCur ? `${activeFxCur}_` : ""}${effFrom}_to_${effTo}.csv`,
+          ["Date", "Company", "Particulars", "Vch Type", "Vch No", "Narration", "Currency", "Exch Rate", "Forex Dr", "Forex Cr", "Forex Running Balance", "Debit (INR)", "Credit (INR)", "Running Balance (INR)"],
           [
-            [effFrom, "", "Opening Balance (B/F)", "B/F", "OPENING", "", "INR", "1", "", openingNet > 0.005 ? openingNet.toFixed(2) : "", openingNet < -0.005 ? Math.abs(openingNet).toFixed(2) : "", `${Math.abs(openingNet).toFixed(2)} ${openingNet >= 0 ? "Dr" : "Cr"}`],
+            [
+              effFrom, "", "Opening Balance (B/F)", "B/F", "OPENING", "",
+              activeFxSummary?.currencyCode || "INR", "1",
+              activeFxSummary && activeFxSummary.openingForex > 0.0001 ? activeFxSummary.openingForex.toFixed(4) : "",
+              activeFxSummary && activeFxSummary.openingForex < -0.0001 ? Math.abs(activeFxSummary.openingForex).toFixed(4) : "",
+              activeFxSummary ? `${Math.abs(activeFxSummary.openingForex).toFixed(2)} ${activeFxSummary.openingForex >= 0 ? "Dr" : "Cr"}` : "",
+              openingNet > 0.005 ? openingNet.toFixed(2) : "",
+              openingNet < -0.005 ? Math.abs(openingNet).toFixed(2) : "",
+              `${Math.abs(openingNet).toFixed(2)} ${openingNet >= 0 ? "Dr" : "Cr"}`,
+            ],
             ...stmtRows.map((ln) => [
               ln.postingDate,
               ln.entityCode,
@@ -1165,7 +1324,9 @@ export async function GET(request: Request) {
               ln.narration,
               ln.currencyCode,
               ln.exchangeRate.toFixed(4),
-              ln.currencyCode !== "INR" && ln.forexAmount !== 0 ? Math.abs(ln.forexAmount).toFixed(4) : "",
+              ln.currencyCode !== "INR" && ln.forexDebit > 0 ? ln.forexDebit.toFixed(4) : "",
+              ln.currencyCode !== "INR" && ln.forexCredit > 0 ? ln.forexCredit.toFixed(4) : "",
+              ln.currencyCode !== "INR" ? `${Math.abs(ln.runningForexBalance).toFixed(2)} ${ln.runningForexBalance >= 0 ? "Dr" : "Cr"}` : "",
               ln.debit > 0 ? ln.debit.toFixed(2) : "",
               ln.credit > 0 ? ln.credit.toFixed(2) : "",
               `${Math.abs(ln.runningBalance).toFixed(2)} ${ln.runningBalance >= 0 ? "Dr" : "Cr"}`,
@@ -1179,6 +1340,11 @@ export async function GET(request: Request) {
         mode: "ledger_statement",
         isCombined,
         detailed,
+        currencyFilter,
+        currencyMode,
+        availableCurrencies,
+        currencySummary,
+        activeFxSummary,
         period: { from: effFrom, to: effTo },
         page,
         pageSize,

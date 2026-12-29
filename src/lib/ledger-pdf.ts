@@ -86,21 +86,42 @@ export interface LedgerVoucherPdfRow {
  * Generates and immediately downloads a real A4 Ledger Account Statement PDF
  * with Opening Balance, Dr/Cr columns, Running Balance, Totals, and Closing Balance.
  */
+function fmtMoneyForPdf(n: number, curCode = "INR"): string {
+  const num = Number(n) || 0;
+  const isInr = !curCode || curCode.toUpperCase() === "INR";
+  return num.toLocaleString(isInr ? "en-IN" : "en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function pdfCurPrefix(curCode = "INR"): string {
+  const c = (curCode || "INR").toUpperCase();
+  return c === "INR" ? "Rs." : c;
+}
+
+function fmtDrCrCur(n: number, curCode = "INR"): string {
+  const num = Number(n) || 0;
+  const pref = pdfCurPrefix(curCode);
+  if (Math.abs(num) < 0.005) return `${pref} 0.00`;
+  return `${pref} ${fmtMoneyForPdf(Math.abs(num), curCode)} ${num >= 0 ? "Dr" : "Cr"}`;
+}
+
 export function downloadLedgerStatementPdf(opts: {
   companyName: string;
   gstin?: string | null;
   ledgerName: string;
   periodLabel: string;
+  currencyCode?: string;
   openingBalance?: number;
   rows: LedgerVoucherPdfRow[];
   closingBalance?: number;
   fileName?: string;
 }) {
+  const curCode = (opts.currencyCode || "INR").toUpperCase();
+  const pref = pdfCurPrefix(curCode);
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   addPdfHeaderAndFooter(doc, {
     companyName: opts.companyName || "All Consolidated Companies",
     gstin: opts.gstin,
-    title: "LEDGER STATEMENT",
+    title: curCode === "INR" ? "LEDGER STATEMENT" : `LEDGER STATEMENT (${curCode})`,
     subtitle: opts.ledgerName,
     periodLabel: opts.periodLabel,
   });
@@ -124,17 +145,17 @@ export function downloadLedgerStatementPdf(opts: {
 
   doc.setFontSize(9);
   doc.setTextColor(15, 23, 42);
-  doc.text(fmtDrCr(opening), 16, 39.5);
+  doc.text(fmtDrCrCur(opening, curCode), 16, 39.5);
   doc.setTextColor(4, 120, 87);
-  doc.text(`Rs. ${fmtRs(totalDr)}`, 64, 39.5);
+  doc.text(`${pref} ${fmtMoneyForPdf(totalDr, curCode)}`, 64, 39.5);
   doc.setTextColor(190, 18, 60);
-  doc.text(`Rs. ${fmtRs(totalCr)}`, 110, 39.5);
+  doc.text(`${pref} ${fmtMoneyForPdf(totalCr, curCode)}`, 110, 39.5);
   doc.setTextColor(76, 60, 206);
-  doc.text(fmtDrCr(computedClosing), 156, 39.5);
+  doc.text(fmtDrCrCur(computedClosing, curCode), 156, 39.5);
 
   let running = opening;
   const body: Array<Array<string>> = [
-    ["", "", "OPENING", "Opening Balance b/f", "", "", fmtDrCr(opening)],
+    ["", "", "OPENING", "Opening Balance b/f", "", "", fmtDrCrCur(opening, curCode)],
   ];
   for (const r of opts.rows) {
     const dr = Number(r.debit) || 0;
@@ -146,17 +167,17 @@ export function downloadLedgerStatementPdf(opts: {
       r.voucherNo || "",
       r.voucherType || "",
       desc || "-",
-      dr > 0 ? fmtRs(dr) : "",
-      cr > 0 ? fmtRs(cr) : "",
-      fmtDrCr(running),
+      dr > 0 ? fmtMoneyForPdf(dr, curCode) : "",
+      cr > 0 ? fmtMoneyForPdf(cr, curCode) : "",
+      fmtDrCrCur(running, curCode),
     ]);
   }
-  body.push(["", "", "TOTAL", "Period Totals", fmtRs(totalDr), fmtRs(totalCr), fmtDrCr(computedClosing)]);
+  body.push(["", "", "TOTAL", "Period Totals", fmtMoneyForPdf(totalDr, curCode), fmtMoneyForPdf(totalCr, curCode), fmtDrCrCur(computedClosing, curCode)]);
 
   autoTable(doc, {
     startY: 47,
     margin: { left: 12, right: 12, bottom: 16 },
-    head: [["Date", "Vch No.", "Type", "Particulars / Narration", "Debit (Rs.)", "Credit (Rs.)", "Balance"]],
+    head: [["Date", "Vch No.", "Type", "Particulars / Narration", `Debit (${pref})`, `Credit (${pref})`, "Balance"]],
     body,
     theme: "grid",
     styles: { font: "helvetica", fontSize: 7.5, cellPadding: 2, textColor: [15, 23, 42], valign: "middle" },
@@ -180,7 +201,8 @@ export function downloadLedgerStatementPdf(opts: {
   });
 
   stampFooters(doc);
-  doc.save(opts.fileName || `${sanitizeFileName(opts.ledgerName)}_Ledger_${sanitizeFileName(opts.periodLabel)}.pdf`);
+  const curSuffix = curCode === "INR" ? "" : `_${curCode}`;
+  doc.save(opts.fileName || `${sanitizeFileName(opts.ledgerName)}_Ledger${curSuffix}_${sanitizeFileName(opts.periodLabel)}.pdf`);
 }
 
 /**

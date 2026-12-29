@@ -225,6 +225,7 @@ export async function POST(request: Request) {
           sku: inventoryItems.sku,
           hsn_code: inventoryItems.hsn_code,
           unit: inventoryItems.unit,
+          extra_units: inventoryItems.extra_units,
           gst_rate: inventoryItems.gst_rate,
         })
         .from(inventoryItems)
@@ -267,7 +268,7 @@ export async function POST(request: Request) {
       const mappings: SemanticItemMappingResult[] =
         parsed.draft.lines.length > 0 && billCat.catalog.length > 0
           ? await matchContainerItemsToCatalog({
-              items: parsed.draft.lines.map((l) => ({ itemName: l.itemName, hsnCode: l.hsnCode, unit: l.unit, gstRate: l.gstRate })),
+              items: parsed.draft.lines.map((l) => ({ itemName: l.itemName, hsnCode: l.hsnCode, unit: l.unit, altUnit: l.altUnit, gstRate: l.gstRate })),
               catalog: billCat.catalog,
               savedAliases: billCat.savedAliases,
               supplierName: parsed.draft.partyName,
@@ -539,7 +540,7 @@ export async function POST(request: Request) {
   const itemMappings: SemanticItemMappingResult[] =
     draft.lines.length > 0 && catalog.length > 0
       ? await matchContainerItemsToCatalog({
-          items: draft.lines.map((l) => ({ itemName: l.itemName, hsnCode: l.hsnCode, unit: l.unit, gstRate: l.gstRate })),
+          items: draft.lines.map((l) => ({ itemName: l.itemName, hsnCode: l.hsnCode, unit: l.unit, altUnit: l.altUnit, gstRate: l.gstRate })),
           catalog,
           savedAliases,
           supplierName: draft.partyName,

@@ -1,5 +1,5 @@
 import { normalizeSearchText, scoreFuzzyMatch } from "./fuzzy-match";
-import { normalizeUnitSymbol, stripSpecialCharsClean } from "./unit-conversion";
+import { areUnitsCompatible, normalizeUnitSymbol, stripSpecialCharsClean } from "./unit-conversion";
 
 function resolveOllamaEndpoint(): { baseUrl: string; model: string } {
   return {
@@ -15,6 +15,7 @@ export interface MasterCatalogCandidate {
   sku?: string;
   hsn_code?: string;
   unit?: string;
+  extra_units?: string | null;
   gst_rate?: string | number;
 }
 
@@ -40,7 +41,46 @@ export interface SemanticItemMappingResult {
   method: "EXACT" | "ALIAS_MEMORY" | "CODE_STRIPPED" | "SEMANTIC_FUZZY" | "AI_OLLAMA" | "NEW_ITEM";
   reviewStatus: "AUTO_LOCKED" | "NEEDS_VERIFY" | "CREATE_NEW";
   reason: string;
-  alternatives: Array<{ id: string; name: string; unit: string; hsn: string; score: number }>;
+  alternatives: Array<{ id: string; name: string; unit: string; hsn: string; score: number; unitCompatible?: boolean }>;
+}
+
+const QUALIFIER_NOISE_TOKENS = new Set([
+  "for", "of", "and", "with", "the", "use", "to", "in", "on", "by", "from", "as",
+  "personal", "industrial", "unbranded", "generic", "new", "grade", "item", "items",
+  "goods", "general", "purpose", "india", "china", "import", "imported", "assorted",
+  "misc", "standard", "original", "pcs", "nos", "qty", "quantity", "doz", "kgs",
+  "kg", "gm", "gms", "unit", "pieces",
+]);
+
+function parseExtraUnitsSafe(raw?: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((u) => String(u ?? "").replace(/[\u0000-\u001F\u007F]+/g, "").trim().toUpperCase())
+      .filter((u) => Boolean(u) && !/NOT APPLICABLE/i.test(u));
+  } catch {
+    return [];
+  }
+}
+
+function checkCandidateUnitCompat(
+  itemUnit: string,
+  cand: MasterCatalogCandidate
+): { compatible: boolean; baseUnit: string; extraUnits: string[] } {
+  const reqUnit = (itemUnit || "").trim().toUpperCase();
+  const baseUnit = (cand.unit || "").trim().toUpperCase();
+  const extraUnits = parseExtraUnitsSafe(cand.extra_units);
+  if (!reqUnit || !baseUnit) return { compatible: true, baseUnit, extraUnits };
+  const compat = areUnitsCompatible(reqUnit, baseUnit, extraUnits);
+  return { compatible: compat.compatible, baseUnit, extraUnits };
+}
+
+function extractModelNumbers(raw: string): string[] {
+  const cleaned = stripSpecialCharsClean(raw || "")
+    .replace(/\bR[\s\-]?\d{6,10}\b/gi, " ");
+  return Array.from(new Set(cleaned.match(/\b\d{2,6}\b/g) || []));
 }
 
 const COMMON_TRADE_SYNONYMS: Array<[RegExp, string]> = [
@@ -48,6 +88,8 @@ const COMMON_TRADE_SYNONYMS: Array<[RegExp, string]> = [
   [/\breferigerator\b/gi, "refrigerator"],
   [/\bcapcitor\b/gi, "capacitor"],
   [/\bdoide\b/gi, "diode"],
+  [/\bconvertor\b/gi, "converter"],
+  [/\bmotocycle(s)?\b/gi, "motorcycle"],
   [/\bassy\b/gi, "assembly"],
   [/\bprt\b/gi, "part"],
   [/\bprts\b/gi, "parts"],
@@ -113,18 +155,52 @@ function levenshteinSim(a: string, b: string): number {
  * Word-order-invariant + spelling-tolerant token similarity (0..1).
  * Treats "Color Paper" == "Paper Color" (1.0) and handles minor typos like "Colur Paper" vs "Paper Color".
  */
-function semanticTokenSimilarity(qTokens: string[], cTokens: string[]): { exactBag: boolean; sim: number } {
-  if (qTokens.length === 0 || cTokens.length === 0) return { exactBag: false, sim: 0 };
+function semanticTokenSimilarity(
+  qTokens: string[],
+  cTokens: string[]
+): {
+  exactBag: boolean;
+  sim: number;
+  matchedCount: number;
+  qUnmatched: string[];
+  cUnmatched: string[];
+  hasModifierConflict: boolean;
+  hasExtraNoiseOnly: boolean;
+} {
+  if (qTokens.length === 0 || cTokens.length === 0) {
+    return {
+      exactBag: false,
+      sim: 0,
+      matchedCount: 0,
+      qUnmatched: [],
+      cUnmatched: [],
+      hasModifierConflict: false,
+      hasExtraNoiseOnly: false,
+    };
+  }
   const qSorted = [...qTokens].sort();
   const cSorted = [...cTokens].sort();
-  if (qSorted.join(" ") === cSorted.join(" ")) return { exactBag: true, sim: 1 };
+  if (qSorted.join(" ") === cSorted.join(" ")) {
+    return {
+      exactBag: true,
+      sim: 1,
+      matchedCount: qTokens.length,
+      qUnmatched: [],
+      cUnmatched: [],
+      hasModifierConflict: false,
+      hasExtraNoiseOnly: false,
+    };
+  }
   let totalSim = 0;
-  const used = new Set<number>();
-  for (const qt of qTokens) {
+  let matchedCount = 0;
+  const usedQ = new Set<number>();
+  const usedC = new Set<number>();
+  for (let i = 0; i < qTokens.length; i++) {
+    const qt = qTokens[i];
     let bestS = 0;
     let bestJ = -1;
     for (let j = 0; j < cTokens.length; j++) {
-      if (used.has(j)) continue;
+      if (usedC.has(j)) continue;
       const s = qt === cTokens[j] ? 1 : levenshteinSim(qt, cTokens[j]);
       if (s > bestS) {
         bestS = s;
@@ -132,11 +208,31 @@ function semanticTokenSimilarity(qTokens: string[], cTokens: string[]): { exactB
       }
     }
     if (bestS >= 0.72 && bestJ >= 0) {
-      used.add(bestJ);
+      usedQ.add(i);
+      usedC.add(bestJ);
       totalSim += bestS;
+      matchedCount += 1;
     }
   }
-  return { exactBag: false, sim: totalSim / Math.max(qTokens.length, cTokens.length) };
+  const rawQUnmatched = qTokens.filter((_, i) => !usedQ.has(i));
+  const rawCUnmatched = cTokens.filter((_, j) => !usedC.has(j));
+  const qUnmatched = rawQUnmatched.filter((t) => !QUALIFIER_NOISE_TOKENS.has(t));
+  const cUnmatched = rawCUnmatched.filter((t) => !QUALIFIER_NOISE_TOKENS.has(t));
+  // Different distinguishing product words on both sides (e.g., CHEST vs LEVER, SIDE vs BLOCK, MEDIA/CONVERTER vs HDMI/CAPTURE)
+  const hasModifierConflict = qUnmatched.length > 0 && cUnmatched.length > 0;
+  const hasExtraNoiseOnly =
+    qUnmatched.length === 0 &&
+    cUnmatched.length === 0 &&
+    (rawQUnmatched.length > 0 || rawCUnmatched.length > 0);
+  return {
+    exactBag: false,
+    sim: totalSim / Math.max(qTokens.length, cTokens.length),
+    matchedCount,
+    qUnmatched,
+    cUnmatched,
+    hasModifierConflict,
+    hasExtraNoiseOnly,
+  };
 }
 
 function parseGstPctOpt(raw: string | number | undefined | null): number | null {
@@ -145,18 +241,34 @@ function parseGstPctOpt(raw: string | number | undefined | null): number | null 
   return Number.isFinite(n) && n >= 0 && n <= 40 ? n : null;
 }
 
+function checkModelNumberConflict(rawQ: string, rawC: string): boolean {
+  const qNums = extractModelNumbers(rawQ);
+  const cNums = extractModelNumbers(rawC);
+  if (qNums.length === 0 || cNums.length === 0) return false;
+  return qNums.join("|") !== cNums.join("|");
+}
+
 function deterministicCandidateScore(
   rawName: string,
   boeHsn: string,
   itemUnit: string,
   itemGstRate: number | null,
   cand: MasterCatalogCandidate
-): { score: number; method: SemanticItemMappingResult["method"]; reason: string } {
+): {
+  score: number;
+  method: SemanticItemMappingResult["method"];
+  reason: string;
+  unitCompatible: boolean;
+  hasModifierConflict: boolean;
+} {
   const qNorm = normalizeSearchText(stripSpecialCharsClean(rawName));
   const cNorm = normalizeSearchText(stripSpecialCharsClean(cand.name));
   const cOrigNorm = normalizeSearchText(stripSpecialCharsClean(cand.tally_original_name || ""));
-  if (!qNorm || !cNorm) return { score: 0, method: "NEW_ITEM", reason: "Empty item name" };
+  if (!qNorm || !cNorm) {
+    return { score: 0, method: "NEW_ITEM", reason: "Empty item name", unitCompatible: true, hasModifierConflict: false };
+  }
 
+  const unitCompat = checkCandidateUnitCompat(itemUnit, cand);
   const cleanHsnQ = (boeHsn || "").replace(/\D/g, "");
   const cleanHsnC = (cand.hsn_code || "").replace(/\D/g, "");
   const hasBothHsn = cleanHsnQ.length >= 4 && cleanHsnC.length >= 4;
@@ -169,71 +281,116 @@ function deterministicCandidateScore(
   const sameGstRate = hasBothGst && Math.abs(itemGstRate! - cGstRate!) <= 0.1;
   const gstMismatch = hasBothGst && !sameGstRate;
 
-  const sameUnit =
+  const exactUnit =
     Boolean(itemUnit && cand.unit) &&
     normalizeUnitSymbol(itemUnit) === normalizeUnitSymbol(cand.unit || "");
 
-  // Priority Gate 1: Exact name (guard auto-lock if GST/HSN explicitly disagree)
+  // Priority Gate 1: Exact name — STILL requires compatible unit so Unit Locked never fails!
   if (qNorm === cNorm || (cOrigNorm && qNorm === cOrigNorm)) {
+    if (!unitCompat.compatible) {
+      return {
+        score: 55,
+        method: "NEW_ITEM",
+        unitCompatible: false,
+        hasModifierConflict: false,
+        reason: `Same name "${cand.name}" exists, but unit is locked to ${unitCompat.baseUnit}${unitCompat.extraUnits.length ? ` (alt: ${unitCompat.extraUnits.join("/")})` : ""} (bill is ${itemUnit}) — keep as new item or add ${itemUnit} alt unit first`,
+      };
+    }
     const score = gstMismatch ? 84 : hsnMismatch ? 88 : 100;
     const tag = sameHsn4 && sameGstRate ? ` (HSN ${cleanHsnQ.slice(0, 4)} + ${itemGstRate}% GST exact)` : gstMismatch ? ` (GST differs: bill ${itemGstRate}% vs DB ${cGstRate}%)` : "";
-    return { score, method: "EXACT", reason: `Exact match with Master Stock Item${tag}` };
+    return { score, method: "EXACT", reason: `Exact match with Master Stock Item${tag}`, unitCompatible: true, hasModifierConflict: false };
   }
 
   const qSem = normalizeItemForSemanticMatch(rawName);
   const cSem = normalizeItemForSemanticMatch(cand.name);
   const bag = semanticTokenSimilarity(qSem.tokens, cSem.tokens);
+  const numConflict = checkModelNumberConflict(rawName, cand.name);
+  const modifierConflict = bag.hasModifierConflict || numConflict;
 
-  // Priority Gate 2: HSN + GST Rate FIRST, then word-order-invariant / spelling-tolerant Name meaning
-  // e.g. "Color Paper" == "Paper Color" with same HSN & GST Rate -> REUSE existing item (no duplicate!)
-  if (sameHsn4 && sameGstRate && (bag.exactBag || bag.sim >= 0.72)) {
-    const score = Math.min(98, (bag.exactBag ? 95 : Math.round(86 + bag.sim * 10)) + (sameHsn8 ? 2 : 0) + (sameUnit ? 1 : 0));
+  // Hard Unit Lock Guard: never auto-match an incompatible locked-unit master item
+  if (!unitCompat.compatible) {
+    const rawPct = Math.min(50, Math.round(bag.sim * 50));
+    return {
+      score: rawPct,
+      method: "NEW_ITEM",
+      unitCompatible: false,
+      hasModifierConflict: modifierConflict,
+      reason: `Unit mismatch (bill ${itemUnit} vs master ${unitCompat.baseUnit}) — do not auto-link`,
+    };
+  }
+
+  // Hard Different-Product Guard: never merge distinct items sharing generic words/HSN (e.g. CHEST GUARD vs LEVER GUARD, SIDE MIRROR vs MIRROR BLOCK)
+  if (modifierConflict) {
+    const conflictNote = numConflict
+      ? "Different model/numeric spec"
+      : `Different product words ("${bag.qUnmatched.slice(0, 2).join("/")}" vs "${bag.cUnmatched.slice(0, 2).join("/")}")`;
+    const capped = Math.min(52, Math.round(bag.sim * 58));
+    return {
+      score: capped,
+      method: "NEW_ITEM",
+      unitCompatible: true,
+      hasModifierConflict: true,
+      reason: `${conflictNote} — treat as new item`,
+    };
+  }
+
+  // Priority Gate 2: HSN + GST Rate FIRST, then word-order-invariant / spelling-tolerant Name meaning (zero modifier conflicts!)
+  if (sameHsn4 && sameGstRate && (bag.exactBag || (bag.sim >= 0.72 && !bag.hasExtraNoiseOnly) || (bag.hasExtraNoiseOnly && bag.matchedCount >= 2))) {
+    const baseScore = bag.exactBag ? 95 : bag.hasExtraNoiseOnly ? 80 : Math.round(86 + bag.sim * 10);
+    const score = Math.min(bag.hasExtraNoiseOnly ? 86 : 98, baseScore + (sameHsn8 ? 2 : 0) + (exactUnit ? 1 : 0));
     return {
       score,
       method: bag.exactBag ? "CODE_STRIPPED" : "SEMANTIC_FUZZY",
+      unitCompatible: true,
+      hasModifierConflict: false,
       reason: `Matched HSN ${cleanHsnQ.slice(0, 4)} + GST ${itemGstRate}% FIRST, then ${bag.exactBag ? "word-order-invariant" : "semantic/typo"} name "${cand.name}" (${Math.round(bag.sim * 100)}%) — reuse existing`,
     };
   }
 
   if (qSem.strippedBase && qSem.strippedBase === cSem.strippedBase) {
     const hsnBonus = sameHsn8 ? 4 : sameHsn4 ? 2 : 0;
-    let score = Math.min(98, 92 + hsnBonus + (sameGstRate ? 2 : 0) + (sameUnit ? 1 : 0));
+    let score = Math.min(98, 92 + hsnBonus + (sameGstRate ? 2 : 0) + (exactUnit ? 1 : 0));
     if (gstMismatch) score = Math.min(score, 82);
     const why = qSem.hadCodeSuffix
       ? `Stripped model/suffix code -> matches Master "${cand.name}"${sameHsn4 ? ` (+HSN ${cleanHsnQ.slice(0, 4)})` : ""}`
       : `Canonicalized trade spelling -> matches Master "${cand.name}"`;
-    return { score, method: "CODE_STRIPPED", reason: why };
+    return { score, method: "CODE_STRIPPED", reason: why, unitCompatible: true, hasModifierConflict: false };
   }
 
   // Word-order-invariant exact bag even if HSN/GST was missing on bill
   if (bag.exactBag && !gstMismatch && !hsnMismatch) {
     return {
-      score: 91 + (sameUnit ? 1 : 0),
+      score: 91 + (exactUnit ? 1 : 0),
       method: "CODE_STRIPPED",
+      unitCompatible: true,
+      hasModifierConflict: false,
       reason: `Same item words (order-independent, e.g. reordered words) -> matches Master "${cand.name}"`,
     };
   }
 
-  // Score base semantic tokens via fuzzy engine + spelling-tolerant token bag
+  // Score base semantic tokens via fuzzy engine + spelling-tolerant token bag (subset-only / no conflict)
   const rawFuzzy = scoreFuzzyMatch(qSem.strippedBase || qNorm, [cSem.strippedBase || cNorm, cand.name, cand.sku]);
-  let pct = Math.max(Math.min(86, Math.round((rawFuzzy / 1040) * 86)), Math.round(bag.sim * 86));
+  let pct = Math.max(Math.min(82, Math.round((rawFuzzy / 1040) * 82)), Math.round(bag.sim * 84));
 
-  if (sameHsn8 && sameGstRate && pct >= 42) pct = Math.min(95, pct + 14);
-  else if (sameHsn4 && sameGstRate && pct >= 42) pct = Math.min(92, pct + 11);
-  else if (sameHsn8 && pct >= 45) pct = Math.min(91, pct + 8);
-  else if (sameHsn4 && pct >= 45) pct = Math.min(89, pct + 5);
-  if (sameUnit && pct >= 45) pct = Math.min(95, pct + 2);
+  // Only add HSN/GST bonuses when name meaning itself is genuinely close (prevents weak HSN-only false positives!)
+  if (bag.sim >= 0.65 || rawFuzzy >= 620) {
+    if (sameHsn8 && sameGstRate) pct = Math.min(89, pct + 10);
+    else if (sameHsn4 && sameGstRate) pct = Math.min(87, pct + 8);
+    else if (sameHsn8) pct = Math.min(85, pct + 5);
+    else if (sameHsn4) pct = Math.min(83, pct + 3);
+    if (exactUnit) pct = Math.min(89, pct + 2);
+  }
   if (gstMismatch) pct = Math.min(pct, 76); // Never auto-lock if GST rate conflicts!
-  if (hsnMismatch) pct = Math.min(pct, 80); // Never auto-lock if 4-digit HSN conflicts!
+  if (hsnMismatch) pct = Math.min(pct, 78); // Never auto-lock if 4-digit HSN conflicts!
 
   const method: SemanticItemMappingResult["method"] =
-    pct >= 65 ? "SEMANTIC_FUZZY" : "NEW_ITEM";
+    pct >= 70 ? "SEMANTIC_FUZZY" : "NEW_ITEM";
   const reason =
-    pct >= 65
+    pct >= 70
       ? `${sameHsn4 ? `HSN ${cleanHsnQ.slice(0, 4)}` : "Name"}${sameGstRate ? ` + GST ${itemGstRate}%` : ""} + semantic match (${pct}%)${gstMismatch ? ` [GST differs: ${itemGstRate}% vs ${cGstRate}%]` : ""}`
       : "No close existing item found";
 
-  return { score: pct, method, reason };
+  return { score: pct, method, reason, unitCompatible: true, hasModifierConflict: false };
 }
 
 async function runOllamaSemanticDisambiguation(
@@ -241,7 +398,8 @@ async function runOllamaSemanticDisambiguation(
     index: number;
     rawItemName: string;
     hsnCode: string;
-    candidates: Array<{ id: string; name: string; hsn: string; score: number }>;
+    unit: string;
+    candidates: Array<{ id: string; name: string; hsn: string; unit: string; score: number }>;
   }>
 ): Promise<Map<number, { masterItemId: string; confidence: number; reason: string }>> {
   const resultMap = new Map<number, { masterItemId: string; confidence: number; reason: string }>();
@@ -250,7 +408,11 @@ async function runOllamaSemanticDisambiguation(
   const { baseUrl, model } = resolveOllamaEndpoint();
   const prompt = [
     "You are an Indian Import Accounting Stock-Item Semantic Mapper.",
-    "For each imported supplier PDF line below, decide whether it refers to ONE of its candidate Master Stock Items (handling spelling typos like PATAFS->PARTS, BAERING->BEARING, model suffixes like '-1234', abbreviations like SPK/ASSY/PRT, and HSN meaning), OR null if it is a genuinely different new product.",
+    "For each imported supplier PDF line below, decide whether it refers to EXACTLY THE SAME product as ONE of its candidate Master Stock Items (handling spelling typos like PATAFS->PARTS, BAERING->BEARING, model suffixes like '-1234', abbreviations like SPK/ASSY/PRT), OR null if it is a different product.",
+    "STRICT RULES:",
+    "1. NEVER match items with different distinguishing nouns/modifiers (e.g. CHEST GUARD != LEVER GUARD, SIDE MIRROR != MIRROR BLOCK, FRONT != REAR, 1M != 2M, MEDIA CONVERTER != HDMI VIDEO CAPTURE).",
+    "2. NEVER match items with incompatible units (e.g. KGS != PCS).",
+    "3. Whenever unsure, return masterItemId: null.",
     "Return ONLY strict JSON array: [{\"index\":0,\"masterItemId\":\"...or null\",\"confidence\":88,\"reason\":\"short explanation\"}].",
     JSON.stringify(ambiguousItems),
   ].join("\n");
@@ -284,7 +446,7 @@ async function runOllamaSemanticDisambiguation(
       if (typeof row?.index === "number" && row.masterItemId) {
         resultMap.set(row.index, {
           masterItemId: row.masterItemId,
-          confidence: Math.min(92, Math.max(74, Number(row.confidence) || 82)),
+          confidence: Math.min(89, Math.max(74, Number(row.confidence) || 82)),
           reason: row.reason || `AI Semantic Match (${model})`,
         });
       }
@@ -296,7 +458,7 @@ async function runOllamaSemanticDisambiguation(
 }
 
 export async function matchContainerItemsToCatalog(params: {
-  items: Array<{ itemName: string; hsnCode?: string; unit?: string; gstRate?: number | string }>;
+  items: Array<{ itemName: string; hsnCode?: string; unit?: string; altUnit?: string; gstRate?: number | string }>;
   catalog: MasterCatalogCandidate[];
   savedAliases?: SupplierItemAliasEntry[];
   supplierName?: string;
@@ -310,19 +472,20 @@ export async function matchContainerItemsToCatalog(params: {
     index: number;
     rawItemName: string;
     hsnCode: string;
-    candidates: Array<{ id: string; name: string; hsn: string; score: number }>;
+    unit: string;
+    candidates: Array<{ id: string; name: string; hsn: string; unit: string; score: number }>;
   }> = [];
 
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
     const rawName = (it.itemName || "").trim();
     const boeHsn = (it.hsnCode || "").trim();
-    const unit = (it.unit || "PCS").trim();
+    const unit = (it.unit || "PCS").trim().toUpperCase();
     const itemGstRate = parseGstPctOpt(it.gstRate);
     const sem = normalizeItemForSemanticMatch(rawName);
     const rawNorm = normalizeSearchText(rawName);
 
-    // 1. Check saved alias memory first (Supplier+Raw or Global Raw -> Master Item)
+    // 1. Check saved alias memory first (ONLY if unit is compatible with locked Master item!)
     const aliasHit = savedAliases.find((a) => {
       const sameRaw = normalizeSearchText(a.rawName) === rawNorm;
       if (!sameRaw) return false;
@@ -331,7 +494,7 @@ export async function matchContainerItemsToCatalog(params: {
     });
     if (aliasHit) {
       const masterObj = catalog.find((c) => c.id === aliasHit.masterItemId || c.name === aliasHit.masterItemName);
-      if (masterObj) {
+      if (masterObj && checkCandidateUnitCompat(unit, masterObj).compatible) {
         initialResults.push({
           rawItemName: rawName,
           strippedBaseName: sem.strippedBase,
@@ -352,7 +515,7 @@ export async function matchContainerItemsToCatalog(params: {
       }
     }
 
-    // 2. Score against catalog items — HSN + GST Rate prioritized FIRST, then word-order-invariant / typo semantic Name match
+    // 2. Score against catalog items — HSN + GST Rate prioritized FIRST, unit compatibility + distinct-product guard strictly enforced
     const qHsnDigits = boeHsn.replace(/\D/g, "");
     const hsnGstPool =
       qHsnDigits.length >= 4
@@ -375,38 +538,51 @@ export async function matchContainerItemsToCatalog(params: {
       scored = scorePool(catalog);
     }
 
-    const best = scored[0] || null;
+    const bestCompatible = scored.find((s) => s.unitCompatible && !s.hasModifierConflict && s.score >= 70) || null;
+    const bestAny = scored[0] || null;
     const alts = scored.slice(0, 3).map((s) => ({
       id: s.cand.id,
       name: s.cand.name,
       unit: s.cand.unit || "PCS",
       hsn: s.cand.hsn_code || "",
       score: s.score,
+      unitCompatible: s.unitCompatible,
     }));
+    const safeAiCands = scored
+      .filter((s) => s.unitCompatible && !s.hasModifierConflict)
+      .slice(0, 3)
+      .map((s) => ({
+        id: s.cand.id,
+        name: s.cand.name,
+        hsn: s.cand.hsn_code || "",
+        unit: s.cand.unit || "PCS",
+        score: s.score,
+      }));
 
-    if (best && best.score >= 70) {
+    if (bestCompatible) {
       initialResults.push({
         rawItemName: rawName,
         strippedBaseName: sem.strippedBase,
         hsnCode: boeHsn,
         unit,
-        matchedMasterItemId: best.cand.id,
-        matchedMasterItemName: best.cand.name,
-        matchedTallyOriginalName: best.cand.tally_original_name || best.cand.name,
-        matchedMasterUnit: best.cand.unit || unit,
-        matchedMasterHsn: best.cand.hsn_code || boeHsn,
-        confidence: best.score,
-        method: best.method,
-        reviewStatus: best.score >= 90 ? "AUTO_LOCKED" : "NEEDS_VERIFY",
-        reason: best.reason,
+        matchedMasterItemId: bestCompatible.cand.id,
+        matchedMasterItemName: bestCompatible.cand.name,
+        matchedTallyOriginalName: bestCompatible.cand.tally_original_name || bestCompatible.cand.name,
+        matchedMasterUnit: bestCompatible.cand.unit || unit,
+        matchedMasterHsn: bestCompatible.cand.hsn_code || boeHsn,
+        confidence: bestCompatible.score,
+        method: bestCompatible.method,
+        reviewStatus: bestCompatible.score >= 90 ? "AUTO_LOCKED" : "NEEDS_VERIFY",
+        reason: bestCompatible.reason,
         alternatives: alts,
       });
-      if (best.score < 85 && alts.length > 0) {
+      if (bestCompatible.score < 85 && safeAiCands.length > 0) {
         ollamaQueue.push({
           index: i,
           rawItemName: rawName,
           hsnCode: boeHsn,
-          candidates: alts.map((a) => ({ id: a.id, name: a.name, hsn: a.hsn, score: a.score })),
+          unit,
+          candidates: safeAiCands,
         });
       }
     } else {
@@ -420,39 +596,53 @@ export async function matchContainerItemsToCatalog(params: {
         matchedTallyOriginalName: rawName,
         matchedMasterUnit: unit,
         matchedMasterHsn: boeHsn,
-        confidence: best?.score || 0,
+        confidence: bestAny?.score || 0,
         method: "NEW_ITEM",
         reviewStatus: "CREATE_NEW",
-        reason: best ? `Weak match only (${best.cand.name} ${best.score}%) — treat as new item or pick manually` : "New item (no close match in Master)",
+        reason: bestAny
+          ? bestAny.unitCompatible === false
+            ? bestAny.reason
+            : bestAny.hasModifierConflict
+              ? `${bestAny.reason} (closest: "${bestAny.cand.name}")`
+              : `Weak match only (${bestAny.cand.name} ${bestAny.score}%) — treat as new item or pick manually`
+          : "New item (no close match in Master)",
         alternatives: alts,
       });
-      if (alts.length > 0) {
+      if (safeAiCands.length > 0) {
         ollamaQueue.push({
           index: i,
           rawItemName: rawName,
           hsnCode: boeHsn,
-          candidates: alts.map((a) => ({ id: a.id, name: a.name, hsn: a.hsn, score: a.score })),
+          unit,
+          candidates: safeAiCands,
         });
       }
     }
   }
 
-  // 3. Optional fast Ollama semantic assist ONLY for ambiguous items
+  // 3. Optional fast Ollama semantic assist ONLY for ambiguous, unit-compatible, non-conflicting candidates
   if (enableOllamaAssist && ollamaQueue.length > 0) {
     const aiHits = await runOllamaSemanticDisambiguation(ollamaQueue.slice(0, 12));
     for (const [idx, hit] of aiHits.entries()) {
       const target = initialResults[idx];
       const masterObj = catalog.find((c) => c.id === hit.masterItemId);
-      if (target && masterObj) {
-        target.matchedMasterItemId = masterObj.id;
-        target.matchedMasterItemName = masterObj.name;
-        target.matchedMasterUnit = masterObj.unit || target.unit;
-        target.matchedMasterHsn = masterObj.hsn_code || target.hsnCode;
-        target.confidence = Math.max(target.confidence, hit.confidence);
-        target.method = "AI_OLLAMA";
-        target.reviewStatus = "NEEDS_VERIFY";
-        target.reason = `AI Semantic Meaning: ${hit.reason}`;
-      }
+      if (!target || !masterObj) continue;
+      // Post-validate AI result against BOTH hard Unit Lock and distinct-product modifier conflict guards
+      if (!checkCandidateUnitCompat(target.unit, masterObj).compatible) continue;
+      const qSem = normalizeItemForSemanticMatch(target.rawItemName);
+      const cSem = normalizeItemForSemanticMatch(masterObj.name);
+      const bag = semanticTokenSimilarity(qSem.tokens, cSem.tokens);
+      if (bag.hasModifierConflict || checkModelNumberConflict(target.rawItemName, masterObj.name)) continue;
+
+      target.matchedMasterItemId = masterObj.id;
+      target.matchedMasterItemName = masterObj.name;
+      target.matchedTallyOriginalName = masterObj.tally_original_name || masterObj.name;
+      target.matchedMasterUnit = masterObj.unit || target.unit;
+      target.matchedMasterHsn = masterObj.hsn_code || target.hsnCode;
+      target.confidence = Math.max(target.confidence, hit.confidence);
+      target.method = "AI_OLLAMA";
+      target.reviewStatus = "NEEDS_VERIFY";
+      target.reason = `AI Semantic Meaning: ${hit.reason}`;
     }
   }
 
