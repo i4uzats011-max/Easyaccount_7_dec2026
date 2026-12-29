@@ -139,6 +139,32 @@ function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function expandIsoMonthsMmYyyy(fromIso: string, toIso: string, maxMonths = 120): string[] {
+  const fm = fromIso.match(/^(\d{4})-(\d{2})-\d{2}$/);
+  const tm = toIso.match(/^(\d{4})-(\d{2})-\d{2}$/);
+  if (!fm || !tm) return [];
+  const a = Number(fm[1]) * 12 + (Number(fm[2]) - 1);
+  const b = Number(tm[1]) * 12 + (Number(tm[2]) - 1);
+  const start = Math.min(a, b);
+  const end = Math.min(Math.max(a, b), start + maxMonths - 1);
+  const out: string[] = [];
+  for (let i = start; i <= end; i += 1) {
+    out.push(`${String((i % 12) + 1).padStart(2, "0")}${Math.floor(i / 12)}`);
+  }
+  return out;
+}
+
+function mmYyyyToBounds(p: string): { from: string; to: string } | null {
+  if (!/^(0[1-9]|1[0-2])\d{4}$/.test(p)) return null;
+  const mm = Number(p.slice(0, 2));
+  const yy = Number(p.slice(2, 6));
+  const lastDay = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+  return {
+    from: `${yy}-${String(mm).padStart(2, "0")}-01`,
+    to: `${yy}-${String(mm).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`,
+  };
+}
+
 export async function GET(request: Request) {
   await connection();
   const user = await requireSessionUser();
@@ -148,9 +174,10 @@ export async function GET(request: Request) {
   const tenantId = url.searchParams.get("tenantId");
   const entityId = url.searchParams.get("entityId");
   const returnType = (url.searchParams.get("returnType") || "GSTR2B").toUpperCase() as GstReturnKind;
-  const from = url.searchParams.get("from") || "";
-  const to = url.searchParams.get("to") || "";
+  const rawFrom = url.searchParams.get("from") || "";
+  const rawTo = url.searchParams.get("to") || "";
   const periodLabel = url.searchParams.get("period") || "";
+  const allPeriods = url.searchParams.get("allPeriods") === "1" || url.searchParams.get("allPeriods") === "true";
 
   if (!tenantId || !UUID_RE.test(tenantId)) return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
   if (entityId && entityId !== "ALL" && !UUID_RE.test(entityId)) {
@@ -165,19 +192,33 @@ export async function GET(request: Request) {
 
   await ensureErpSchemaReady();
 
+  const hasValidFrom = /^\d{4}-\d{2}-\d{2}$/.test(rawFrom);
+  const hasValidTo = /^\d{4}-\d{2}-\d{2}$/.test(rawTo);
+  const hasValidPeriod = /^(0[1-9]|1[0-2])\d{4}$/.test(periodLabel);
+  const periodBounds = hasValidPeriod ? mmYyyyToBounds(periodLabel) : null;
+  const from = allPeriods ? "" : hasValidFrom ? rawFrom : periodBounds?.from || "";
+  const to = allPeriods ? "" : hasValidTo ? rawTo : periodBounds?.to || "";
+
   const vConds = [eq(vouchers.tenant_id, tenantId)];
   if (scopedEntityId) vConds.push(eq(vouchers.entity_id, scopedEntityId));
-  if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) vConds.push(gte(vouchers.posting_date, from));
-  if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) vConds.push(lte(vouchers.posting_date, to));
+  if (from) vConds.push(gte(vouchers.posting_date, from));
+  if (to) vConds.push(lte(vouchers.posting_date, to));
 
   const pConds = [eq(gstPortalRecords.tenant_id, tenantId)];
   if (scopedEntityId) pConds.push(eq(gstPortalRecords.entity_id, scopedEntityId));
-  if (periodLabel && /^\d{6}$/.test(periodLabel)) pConds.push(eq(gstPortalRecords.ret_period, periodLabel));
+  if (!allPeriods) {
+    if (hasValidPeriod) {
+      pConds.push(eq(gstPortalRecords.ret_period, periodLabel));
+    } else if (from && to) {
+      const rangeMonths = expandIsoMonthsMmYyyy(from, to, 120);
+      if (rangeMonths.length > 0) pConds.push(inArray(gstPortalRecords.ret_period, rangeMonths));
+    }
+  }
 
   const eConds = [eq(entities.tenant_id, tenantId)];
   if (scopedEntityId) eConds.push(eq(entities.id, scopedEntityId));
 
-  const [vRows, portalRows, parties, entityRows, dnDirRes] = await Promise.all([
+  const [vRows, portalRows, parties, entityRows, dnDirRes, availVchRes, availPortalRes] = await Promise.all([
     db.select().from(vouchers).where(and(...vConds)).orderBy(desc(vouchers.posting_date)),
     db.select().from(gstPortalRecords).where(and(...pConds)),
     db
@@ -210,6 +251,25 @@ export async function GET(request: Request) {
         GROUP BY v.id
       `)
       .catch(() => ({ rows: [] })),
+    db
+      .execute(sql`
+        SELECT DISTINCT SUBSTRING(v.posting_date, 6, 2) || SUBSTRING(v.posting_date, 1, 4) AS p
+        FROM vouchers v
+        WHERE v.tenant_id = ${tenantId}::uuid
+          AND v.status = 'POSTED'
+          AND LENGTH(v.posting_date) >= 7
+          ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+      `)
+      .catch(() => ({ rows: [] })),
+    db
+      .execute(sql`
+        SELECT DISTINCT gp.ret_period AS p
+        FROM gst_portal_records gp
+        WHERE gp.tenant_id = ${tenantId}::uuid
+          AND LENGTH(gp.ret_period) = 6
+          ${scopedEntityId ? sql`AND gp.entity_id = ${scopedEntityId}::uuid` : sql``}
+      `)
+      .catch(() => ({ rows: [] })),
   ]);
 
   const dnDirMap = new Map<string, "OUTWARD" | "INWARD" | "OTHER">();
@@ -218,10 +278,23 @@ export async function GET(request: Request) {
     dnDirMap.set(String(r.id), dir);
   }
 
+  const availPeriodSet = new Set<string>();
+  for (const r of (availVchRes.rows ?? []) as Array<{ p?: string }>) {
+    if (r.p && /^(0[1-9]|1[0-2])\d{4}$/.test(r.p)) availPeriodSet.add(r.p);
+  }
+  for (const r of (availPortalRes.rows ?? []) as Array<{ p?: string }>) {
+    if (r.p && /^(0[1-9]|1[0-2])\d{4}$/.test(r.p)) availPeriodSet.add(r.p);
+  }
+  const availablePeriods = Array.from(availPeriodSet).sort((a, b) => {
+    const ka = Number(a.slice(2, 6)) * 12 + Number(a.slice(0, 2));
+    const kb = Number(b.slice(2, 6)) * 12 + Number(b.slice(0, 2));
+    return ka - kb;
+  });
+
   const ownGstin = entityRows[0]?.gstin ?? null;
   const report = buildGstReconReport({
     returnType,
-    periodLabel: periodLabel || (from && to ? `${from} to ${to}` : "All Periods"),
+    periodLabel: allPeriods ? "All Periods" : periodLabel || (from && to ? `${from} to ${to}` : "All Periods"),
     ownGstin,
     vouchers: vRows,
     portalRecords: portalRows,
@@ -240,6 +313,8 @@ export async function GET(request: Request) {
     report,
     gstr9And9c,
     portalRecordsCount: portalRows.length,
+    availablePeriods,
+    appliedScope: allPeriods ? "ALL_PERIODS" : hasValidPeriod ? periodLabel : "DATE_RANGE",
   });
 }
 

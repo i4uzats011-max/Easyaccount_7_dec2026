@@ -245,7 +245,12 @@ export function GstReconCockpit({
   const [loading, setLoading] = useState(false);
   const [bucketFilter, setBucketFilter] = useState<ReconBucket | "ALL" | "NOT_MATCHED">("ALL");
   const [sectionFilter, setSectionFilter] = useState<string>("ALL");
-  const [reconStage, setReconStage] = useState<"summary" | "party" | "voucher">("summary");
+  const [reconStage, setReconStage] = useState<"periods" | "summary" | "party" | "voucher">("periods");
+  const [periodFilter, setPeriodFilter] = useState<string>("ALL");
+  const [allPeriodsMode, setAllPeriodsMode] = useState(false);
+  const [availablePeriods, setAvailablePeriods] = useState<string[]>([]);
+  const [periodSyncScope, setPeriodSyncScope] = useState<"ACTIVE" | "ALL">("ACTIVE");
+  const [periodSortDir, setPeriodSortDir] = useState<"ASC" | "DESC">("ASC");
   const [searchQuery, setSearchQuery] = useState("");
   const [showExchangeDrawer, setShowExchangeDrawer] = useState(false);
   const [exchangeCycle, setExchangeCycle] = useState<"ALL" | "ALL_PLUS_LEDGERS" | "GSTR1" | "GSTR2A" | "GSTR2B" | "GSTR3B">("GSTR2B");
@@ -310,21 +315,25 @@ export function GstReconCockpit({
     [exchangeFromPeriod, exchangeToPeriod]
   );
 
-  async function runMultiPeriodApiImport() {
+  async function runGspSyncForPeriods(
+    periodsToSync: string[],
+    cycleOverride?: "ALL" | "ALL_PLUS_LEDGERS" | "GSTR1" | "GSTR2A" | "GSTR2B" | "GSTR3B"
+  ) {
     if (bulkSyncing) return;
-    if (plannedPeriods.length === 0) {
+    if (periodsToSync.length === 0) {
       onError("Enter valid From and To dates (e.g. 01-04-2026 to 31-12-2026).");
       return;
     }
+    const effCycle = cycleOverride ?? exchangeCycle;
     const actionList: Array<{ act: string; label: string; cacheType?: GstReturnKind; extra?: Record<string, unknown> }> =
-      exchangeCycle === "ALL"
+      effCycle === "ALL"
         ? [
             { act: "gstr1_fetch_all", label: "GSTR-1", cacheType: "GSTR1" },
             { act: "gstr2a_fetch_all", label: "GSTR-2A", cacheType: "GSTR2A" },
             { act: "gstr2b_fetch", label: "GSTR-2B", cacheType: "GSTR2B" },
             { act: "gstr3b_fetch", label: "GSTR-3B", cacheType: "GSTR3B" },
           ]
-        : exchangeCycle === "ALL_PLUS_LEDGERS"
+        : effCycle === "ALL_PLUS_LEDGERS"
           ? [
               { act: "gstr1_fetch_all", label: "GSTR-1", cacheType: "GSTR1" },
               { act: "gstr2a_fetch_all", label: "GSTR-2A", cacheType: "GSTR2A" },
@@ -332,11 +341,11 @@ export function GstReconCockpit({
               { act: "gstr3b_fetch", label: "GSTR-3B", cacheType: "GSTR3B" },
               { act: "gst_ledgers_fetch", label: "Ledgers" },
             ]
-          : exchangeCycle === "GSTR2A"
+          : effCycle === "GSTR2A"
             ? [{ act: "gstr2a_fetch_all", label: "GSTR-2A", cacheType: "GSTR2A" }]
-            : exchangeCycle === "GSTR2B"
+            : effCycle === "GSTR2B"
               ? [{ act: "gstr2b_fetch", label: "GSTR-2B", cacheType: "GSTR2B" }]
-              : exchangeCycle === "GSTR3B"
+              : effCycle === "GSTR3B"
                 ? [{ act: "gstr3b_fetch", label: "GSTR-3B", cacheType: "GSTR3B" }]
                 : [{ act: "gstr1_fetch_all", label: "GSTR-1", cacheType: "GSTR1" }];
 
@@ -347,12 +356,12 @@ export function GstReconCockpit({
     let okCount = 0;
     let skipCount = 0;
     let cachedCount = 0;
-    const totalSteps = plannedPeriods.length * actionList.length;
+    const totalSteps = periodsToSync.length * actionList.length;
     let step = 0;
     let haltedReason = "";
 
     try {
-      for (const p of plannedPeriods) {
+      for (const p of periodsToSync) {
         if (stopSyncRef.current) {
           haltedReason = "Stopped by user.";
           break;
@@ -438,7 +447,8 @@ export function GstReconCockpit({
       if (haltedReason) {
         onStatus(`${haltedReason} Completed ${okCount}/${totalSteps} call(s), skipped ${skipCount}, cached ${cachedCount} portal row(s).`);
       } else {
-        onStatus(`Multi-period API sync done: ${okCount}/${totalSteps} OK${skipCount > 0 ? `, ${skipCount} skipped/no data` : ""}, cached ${cachedCount} portal row(s) ✓`);
+        const labelPrefix = periodsToSync.length === 1 ? `Period ${mmYyyyToLabel(periodsToSync[0]) || periodsToSync[0]} sync done` : "Multi-period API sync done";
+        onStatus(`${labelPrefix}: ${okCount}/${totalSteps} OK${skipCount > 0 ? `, ${skipCount} skipped/no data` : ""}, cached ${cachedCount} portal row(s) ✓`);
       }
     } finally {
       setBulkSyncing(false);
@@ -446,6 +456,28 @@ export function GstReconCockpit({
       setBulkSubLabel("");
       setBulkProgressPct(0);
     }
+  }
+
+  async function runMultiPeriodApiImport() {
+    await runGspSyncForPeriods(plannedPeriods, exchangeCycle);
+  }
+
+  async function fetchSinglePeriodData(periodMmYyyy: string) {
+    if (returnType === "GSTR1A" && periodSyncScope === "ACTIVE") {
+      onStatus("GSTR-1A amendment JSON is not exposed by live GSTN GSP API — upload Portal JSON via 'Import GSTR1A JSON', or switch Period Sync Scope to 'All (1, 2A, 2B, 3B)'.");
+      return;
+    }
+    const targetCycle: "ALL" | "GSTR1" | "GSTR2A" | "GSTR2B" | "GSTR3B" =
+      periodSyncScope === "ALL"
+        ? "ALL"
+        : returnType === "GSTR1"
+          ? "GSTR1"
+          : returnType === "GSTR2A"
+            ? "GSTR2A"
+            : returnType === "GSTR3B"
+              ? "GSTR3B"
+              : "GSTR2B";
+    await runGspSyncForPeriods([periodMmYyyy], targetCycle);
   }
 
   async function syncAllVoucherStatuses() {
@@ -560,20 +592,25 @@ export function GstReconCockpit({
         tenantId,
         entityId,
         returnType: activeApiReturnType,
-        from: fromDate,
-        to: toDate,
       });
+      if (allPeriodsMode) {
+        qs.set("allPeriods", "1");
+      } else {
+        qs.set("from", fromDate);
+        qs.set("to", toDate);
+      }
       const res = await fetch(`/api/gst/reconciliation?${qs.toString()}`);
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Failed to load GST reconciliation");
       setReport(json.report);
       setGstr9And9c(json.gstr9And9c ?? null);
+      if (Array.isArray(json.availablePeriods)) setAvailablePeriods(json.availablePeriods);
     } catch (err) {
       onError(err instanceof Error ? err.message : "GST reconciliation load error");
     } finally {
       setLoading(false);
     }
-  }, [tenantId, entityId, activeApiReturnType, fromDate, toDate, onError]);
+  }, [tenantId, entityId, activeApiReturnType, fromDate, toDate, allPeriodsMode, onError]);
 
   useEffect(() => {
     if (!tenantId || !entityId) return;
@@ -588,9 +625,13 @@ export function GstReconCockpit({
       tenantId,
       entityId,
       returnType: activeApiReturnType,
-      from: fromDate,
-      to: toDate,
     });
+    if (allPeriodsMode) {
+      qs.set("allPeriods", "1");
+    } else {
+      qs.set("from", fromDate);
+      qs.set("to", toDate);
+    }
     fetch(`/api/gst/reconciliation?${qs.toString()}`)
       .then((res) => res.json().catch(() => ({})).then((json) => ({ ok: res.ok, status: res.status, json })))
       .then(({ ok, status, json }) => {
@@ -598,6 +639,7 @@ export function GstReconCockpit({
         if (ok) {
           setReport(json.report);
           setGstr9And9c(json.gstr9And9c ?? null);
+          if (Array.isArray(json.availablePeriods)) setAvailablePeriods(json.availablePeriods);
         } else {
           onError(typeof json.error === "string" ? json.error : `GST reconciliation failed (HTTP ${status})`);
         }
@@ -608,11 +650,232 @@ export function GstReconCockpit({
     return () => {
       cancelled = true;
     };
-  }, [tenantId, entityId, activeApiReturnType, fromDate, toDate, onError]);
+  }, [tenantId, entityId, activeApiReturnType, fromDate, toDate, allPeriodsMode, onError]);
+
+  const periodScopedRows = useMemo(() => {
+    if (!report) return [];
+    if (periodFilter === "ALL") return report.rows;
+    return report.rows.filter(
+      (r) => r.postingPeriod === periodFilter || r.portalPeriod === periodFilter
+    );
+  }, [report, periodFilter]);
+
+  const scopedSummary = useMemo(() => {
+    let matched = 0, notMatched = 0, onlyBooks = 0, onlyPortal = 0, periodDiff = 0, uncertain = 0, masterConflict = 0;
+    let booksCount = 0, booksTaxable = 0, booksIgst = 0, booksCgst = 0, booksSgst = 0, booksTax = 0;
+    let portalCount = 0, portalTaxable = 0, portalIgst = 0, portalCgst = 0, portalSgst = 0, portalTax = 0;
+    for (const r of periodScopedRows) {
+      const includeBooks =
+        (r.source === "BOOKS" || r.source === "BOTH") &&
+        (periodFilter === "ALL" || r.postingPeriod === periodFilter);
+      const includePortal =
+        (r.source === "PORTAL" || r.source === "BOTH") &&
+        (periodFilter === "ALL" || r.portalPeriod === periodFilter);
+      if (includeBooks) {
+        booksCount += 1;
+        booksTaxable += r.booksTaxable;
+        booksIgst += r.booksIgst;
+        booksCgst += r.booksCgst;
+        booksSgst += r.booksSgst;
+        booksTax += r.booksTax;
+      }
+      if (includePortal) {
+        portalCount += 1;
+        portalTaxable += r.portalTaxable;
+        portalIgst += r.portalIgst;
+        portalCgst += r.portalCgst;
+        portalSgst += r.portalSgst;
+        portalTax += r.portalTax;
+      }
+      if (r.bucket === "RECONCILED") matched += 1;
+      else if (r.bucket === "MISMATCHED") notMatched += 1;
+      else if (r.bucket === "MASTER_CONFLICT") masterConflict += 1;
+      else if (r.bucket === "PERIOD_MISMATCH") periodDiff += 1;
+      else if (r.bucket === "BOOKS_ONLY") onlyBooks += 1;
+      else if (r.bucket === "PORTAL_ONLY") onlyPortal += 1;
+      else if (r.bucket === "UNCERTAIN") uncertain += 1;
+    }
+    return {
+      matched,
+      notMatched: notMatched + periodDiff + masterConflict,
+      mismatchedOnly: notMatched,
+      onlyBooks,
+      onlyPortal,
+      periodDiff,
+      uncertain,
+      masterConflict,
+      booksCount,
+      booksTaxable: Number(booksTaxable.toFixed(2)),
+      booksIgst: Number(booksIgst.toFixed(2)),
+      booksCgst: Number(booksCgst.toFixed(2)),
+      booksSgst: Number(booksSgst.toFixed(2)),
+      booksTax: Number(booksTax.toFixed(2)),
+      portalCount,
+      portalTaxable: Number(portalTaxable.toFixed(2)),
+      portalIgst: Number(portalIgst.toFixed(2)),
+      portalCgst: Number(portalCgst.toFixed(2)),
+      portalSgst: Number(portalSgst.toFixed(2)),
+      portalTax: Number(portalTax.toFixed(2)),
+      varianceTax: Number((booksTax - portalTax).toFixed(2)),
+    };
+  }, [periodScopedRows, periodFilter]);
+
+  const periodMatrix = useMemo(() => {
+    const map = new Map<string, {
+      period: string;
+      label: string;
+      matched: number;
+      notMatched: number;
+      onlyBooks: number;
+      onlyPortal: number;
+      periodDiff: number;
+      uncertain: number;
+      booksCount: number;
+      booksTaxable: number;
+      booksIgst: number;
+      booksCgst: number;
+      booksSgst: number;
+      booksTax: number;
+      portalCount: number;
+      portalTaxable: number;
+      portalIgst: number;
+      portalCgst: number;
+      portalSgst: number;
+      portalTax: number;
+    }>();
+    const ensure = (p: string) => {
+      const existing = map.get(p);
+      if (existing) return existing;
+      const created = {
+        period: p,
+        label: mmYyyyToLabel(p) || p,
+        matched: 0, notMatched: 0, onlyBooks: 0, onlyPortal: 0, periodDiff: 0, uncertain: 0,
+        booksCount: 0, booksTaxable: 0, booksIgst: 0, booksCgst: 0, booksSgst: 0, booksTax: 0,
+        portalCount: 0, portalTaxable: 0, portalIgst: 0, portalCgst: 0, portalSgst: 0, portalTax: 0,
+      };
+      map.set(p, created);
+      return created;
+    };
+    if (allPeriodsMode) {
+      for (const p of availablePeriods) {
+        if (/^(0[1-9]|1[0-2])\d{4}$/.test(p)) ensure(p);
+      }
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(fromDate) && /^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
+      const rangeMonths = expandMmYyyyRange(isoToMmYyyy(fromDate), isoToMmYyyy(toDate), 24);
+      for (const p of rangeMonths) ensure(p);
+    }
+    if (report) {
+      for (const r of report.rows) {
+        const bPeriod = /^(0[1-9]|1[0-2])\d{4}$/.test(r.postingPeriod) ? r.postingPeriod : "";
+        const pPeriod = /^(0[1-9]|1[0-2])\d{4}$/.test(r.portalPeriod) ? r.portalPeriod : "";
+        const hasBooks = r.source === "BOOKS" || r.source === "BOTH";
+        const hasPortal = r.source === "PORTAL" || r.source === "BOTH";
+        if (hasBooks && bPeriod) {
+          const m = ensure(bPeriod);
+          m.booksCount += 1;
+          m.booksTaxable += r.booksTaxable;
+          m.booksIgst += r.booksIgst;
+          m.booksCgst += r.booksCgst;
+          m.booksSgst += r.booksSgst;
+          m.booksTax += r.booksTax;
+        }
+        if (hasPortal && pPeriod) {
+          const m = ensure(pPeriod);
+          m.portalCount += 1;
+          m.portalTaxable += r.portalTaxable;
+          m.portalIgst += r.portalIgst;
+          m.portalCgst += r.portalCgst;
+          m.portalSgst += r.portalSgst;
+          m.portalTax += r.portalTax;
+        }
+        const bucketPeriod = bPeriod || pPeriod;
+        if (bucketPeriod) {
+          const m = ensure(bucketPeriod);
+          if (r.bucket === "RECONCILED") m.matched += 1;
+          else if (r.bucket === "MISMATCHED" || r.bucket === "MASTER_CONFLICT") m.notMatched += 1;
+          else if (r.bucket === "PERIOD_MISMATCH") {
+            m.periodDiff += 1;
+            if (pPeriod && pPeriod !== bPeriod) ensure(pPeriod).periodDiff += 1;
+          } else if (r.bucket === "BOOKS_ONLY") m.onlyBooks += 1;
+          else if (r.bucket === "PORTAL_ONLY") m.onlyPortal += 1;
+          else if (r.bucket === "UNCERTAIN") m.uncertain += 1;
+        }
+      }
+    }
+    return Array.from(map.values())
+      .map((m) => ({
+        ...m,
+        booksTaxable: Number(m.booksTaxable.toFixed(2)),
+        booksIgst: Number(m.booksIgst.toFixed(2)),
+        booksCgst: Number(m.booksCgst.toFixed(2)),
+        booksSgst: Number(m.booksSgst.toFixed(2)),
+        booksTax: Number(m.booksTax.toFixed(2)),
+        portalTaxable: Number(m.portalTaxable.toFixed(2)),
+        portalIgst: Number(m.portalIgst.toFixed(2)),
+        portalCgst: Number(m.portalCgst.toFixed(2)),
+        portalSgst: Number(m.portalSgst.toFixed(2)),
+        portalTax: Number(m.portalTax.toFixed(2)),
+        diffTax: Number((m.booksTax - m.portalTax).toFixed(2)),
+      }))
+      .sort((a, b) => {
+        const ka = Number(a.period.slice(2, 6)) * 12 + Number(a.period.slice(0, 2));
+        const kb = Number(b.period.slice(2, 6)) * 12 + Number(b.period.slice(0, 2));
+        return periodSortDir === "ASC" ? ka - kb : kb - ka;
+      });
+  }, [report, allPeriodsMode, availablePeriods, fromDate, toDate, periodSortDir]);
+
+  const periodDropdownOptions = useMemo(() => {
+    const s = new Set<string>(availablePeriods);
+    for (const m of periodMatrix) s.add(m.period);
+    return Array.from(s)
+      .filter((p) => /^(0[1-9]|1[0-2])\d{4}$/.test(p))
+      .sort((a, b) => {
+        const ka = Number(a.slice(2, 6)) * 12 + Number(a.slice(0, 2));
+        const kb = Number(b.slice(2, 6)) * 12 + Number(b.slice(0, 2));
+        return ka - kb;
+      });
+  }, [availablePeriods, periodMatrix]);
+
+  function exportPeriodReconCsv(targetPeriod: string) {
+    if (!report) return;
+    const rows = targetPeriod === "ALL"
+      ? periodScopedRows
+      : report.rows.filter((r) => r.postingPeriod === targetPeriod || r.portalPeriod === targetPeriod);
+    const lines = [
+      [
+        "Company", "GSTIN", "Return Type", "Filter Period", "Section", "Status",
+        "Invoice Date", "Books Period", "Portal Period", "Voucher No", "Invoice No",
+        "Party Name", "Party GSTIN", "POS", "BOE No", "Port Code",
+        "Books Taxable", "Books IGST", "Books CGST", "Books SGST", "Books Tax",
+        "Portal Taxable", "Portal IGST", "Portal CGST", "Portal SGST", "Portal Tax",
+        "Variance Tax", "Reason",
+      ].map(csvSafeCell).join(","),
+      ...rows.map((r) =>
+        [
+          entityName, gstin || "", activeApiReturnType, targetPeriod === "ALL" ? (periodFilter === "ALL" ? "ALL_PERIODS" : periodFilter) : targetPeriod,
+          r.section, r.bucket, r.invoiceDate, r.postingPeriod, r.portalPeriod,
+          r.voucherNumber, r.invoiceNumber, r.partyName, r.partyGstin, r.placeOfSupply,
+          r.boeNo, r.portCode,
+          r.booksTaxable.toFixed(2), r.booksIgst.toFixed(2), r.booksCgst.toFixed(2), r.booksSgst.toFixed(2), r.booksTax.toFixed(2),
+          r.portalTaxable.toFixed(2), r.portalIgst.toFixed(2), r.portalCgst.toFixed(2), r.portalSgst.toFixed(2), r.portalTax.toFixed(2),
+          r.varianceTax.toFixed(2), r.reason,
+        ].map(csvSafeCell).join(",")
+      ),
+    ];
+    const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    const tag = targetPeriod === "ALL" ? (periodFilter === "ALL" ? "ALL_PERIODS" : periodFilter) : targetPeriod;
+    a.download = `${activeApiReturnType}_recon_${tag}_${(gstin || entityName).replace(/[^a-zA-Z0-9]+/g, "_")}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 
   const filteredRows = useMemo(() => {
-    if (!report) return [];
-    return report.rows.filter((r) => {
+    return periodScopedRows.filter((r) => {
       if (bucketFilter === "NOT_MATCHED") {
         if (r.bucket !== "MISMATCHED" && r.bucket !== "PERIOD_MISMATCH" && r.bucket !== "MASTER_CONFLICT") return false;
       } else if (bucketFilter !== "ALL" && r.bucket !== bucketFilter) {
@@ -627,7 +890,7 @@ export function GstReconCockpit({
       }
       return true;
     });
-  }, [report, bucketFilter, uncertainSubFilter, sectionFilter, searchQuery]);
+  }, [periodScopedRows, bucketFilter, uncertainSubFilter, sectionFilter, searchQuery]);
 
   // Clean GSTR-1 / 1A / 2A / 2B / 3B section matrix (Matched / Not Matched / Only Books / Only Portal + IGST/CGST/SGST)
   const sectionMatrix = useMemo(() => {
@@ -640,21 +903,62 @@ export function GstReconCockpit({
     for (const s of report.sections) {
       map.set(s.sectionCode, {
         code: s.sectionCode, title: s.sectionTitle, matched: 0, notMatched: 0, onlyBooks: 0, onlyPortal: 0, uncertain: 0,
-        booksCount: s.booksCount, booksTaxable: s.booksTaxable, booksIgst: s.booksIgst, booksCgst: s.booksCgst, booksSgst: s.booksSgst, booksTax: s.booksTaxTotal,
-        portalCount: s.portalCount, portalTaxable: s.portalTaxable, portalIgst: s.portalIgst, portalCgst: s.portalCgst, portalSgst: s.portalSgst, portalTax: s.portalTaxTotal,
+        booksCount: 0, booksTaxable: 0, booksIgst: 0, booksCgst: 0, booksSgst: 0, booksTax: 0,
+        portalCount: 0, portalTaxable: 0, portalIgst: 0, portalCgst: 0, portalSgst: 0, portalTax: 0,
       });
     }
-    for (const r of report.rows) {
-      const hit = map.get(r.section);
-      if (!hit) continue;
+    for (const r of periodScopedRows) {
+      let hit = map.get(r.section);
+      if (!hit) {
+        hit = {
+          code: r.section, title: r.section, matched: 0, notMatched: 0, onlyBooks: 0, onlyPortal: 0, uncertain: 0,
+          booksCount: 0, booksTaxable: 0, booksIgst: 0, booksCgst: 0, booksSgst: 0, booksTax: 0,
+          portalCount: 0, portalTaxable: 0, portalIgst: 0, portalCgst: 0, portalSgst: 0, portalTax: 0,
+        };
+        map.set(r.section, hit);
+      }
+      const includeBooks =
+        (r.source === "BOOKS" || r.source === "BOTH") &&
+        (periodFilter === "ALL" || r.postingPeriod === periodFilter);
+      const includePortal =
+        (r.source === "PORTAL" || r.source === "BOTH") &&
+        (periodFilter === "ALL" || r.portalPeriod === periodFilter);
+      if (includeBooks) {
+        hit.booksCount += 1;
+        hit.booksTaxable += r.booksTaxable;
+        hit.booksIgst += r.booksIgst;
+        hit.booksCgst += r.booksCgst;
+        hit.booksSgst += r.booksSgst;
+        hit.booksTax += r.booksTax;
+      }
+      if (includePortal) {
+        hit.portalCount += 1;
+        hit.portalTaxable += r.portalTaxable;
+        hit.portalIgst += r.portalIgst;
+        hit.portalCgst += r.portalCgst;
+        hit.portalSgst += r.portalSgst;
+        hit.portalTax += r.portalTax;
+      }
       if (r.bucket === "RECONCILED") hit.matched += 1;
       else if (r.bucket === "MISMATCHED" || r.bucket === "PERIOD_MISMATCH" || r.bucket === "MASTER_CONFLICT") hit.notMatched += 1;
       else if (r.bucket === "BOOKS_ONLY") hit.onlyBooks += 1;
       else if (r.bucket === "PORTAL_ONLY") hit.onlyPortal += 1;
       else if (r.bucket === "UNCERTAIN") hit.uncertain += 1;
     }
-    return Array.from(map.values());
-  }, [report]);
+    return Array.from(map.values()).map((s) => ({
+      ...s,
+      booksTaxable: Number(s.booksTaxable.toFixed(2)),
+      booksIgst: Number(s.booksIgst.toFixed(2)),
+      booksCgst: Number(s.booksCgst.toFixed(2)),
+      booksSgst: Number(s.booksSgst.toFixed(2)),
+      booksTax: Number(s.booksTax.toFixed(2)),
+      portalTaxable: Number(s.portalTaxable.toFixed(2)),
+      portalIgst: Number(s.portalIgst.toFixed(2)),
+      portalCgst: Number(s.portalCgst.toFixed(2)),
+      portalSgst: Number(s.portalSgst.toFixed(2)),
+      portalTax: Number(s.portalTax.toFixed(2)),
+    }));
+  }, [report, periodScopedRows, periodFilter]);
 
   // TallyPrime-style Party-wise 2-row summary (Black = Books, Blue Italic = Portal)
   const partyRows = useMemo(() => {
@@ -684,7 +988,7 @@ export function GstReconCockpit({
         booksCount: 0, booksTaxable: 0, booksIgst: 0, booksCgst: 0, booksSgst: 0, booksTax: 0,
         portalCount: 0, portalTaxable: 0, portalIgst: 0, portalCgst: 0, portalSgst: 0, portalTax: 0,
       };
-      if (r.source === "BOOKS" || r.source === "BOTH") {
+      if ((r.source === "BOOKS" || r.source === "BOTH") && (periodFilter === "ALL" || r.postingPeriod === periodFilter)) {
         cur.booksCount += 1;
         cur.booksTaxable += r.booksTaxable;
         cur.booksIgst += r.booksIgst;
@@ -692,7 +996,7 @@ export function GstReconCockpit({
         cur.booksSgst += r.booksSgst;
         cur.booksTax += r.booksTax;
       }
-      if (r.source === "PORTAL" || r.source === "BOTH") {
+      if ((r.source === "PORTAL" || r.source === "BOTH") && (periodFilter === "ALL" || r.portalPeriod === periodFilter)) {
         cur.portalCount += 1;
         cur.portalTaxable += r.portalTaxable;
         cur.portalIgst += r.portalIgst;
@@ -703,18 +1007,17 @@ export function GstReconCockpit({
       map.set(k, cur);
     }
     return Array.from(map.values()).sort((a, b) => (b.booksTax + b.portalTax) - (a.booksTax + a.portalTax));
-  }, [filteredRows]);
+  }, [filteredRows, periodFilter]);
 
   const uncertainTree = useMemo(() => {
     const out = { GSTIN: 0, POS: 0, BOE: 0, TAX: 0, MASTER: 0 };
-    if (!report) return out;
-    for (const r of report.rows) {
+    for (const r of periodScopedRows) {
       if (r.bucket === "UNCERTAIN" || r.bucket === "MASTER_CONFLICT") {
         out[classifyUncertain(r)] += 1;
       }
     }
     return out;
-  }, [report]);
+  }, [periodScopedRows]);
 
   async function handleUploadPortalJson(file: File) {
     setLoading(true);
@@ -729,7 +1032,7 @@ export function GstReconCockpit({
           tenantId,
           entityId,
           returnType: activeApiReturnType,
-          retPeriod: exchangeToPeriod || retPeriod,
+          retPeriod: periodFilter !== "ALL" ? periodFilter : (exchangeToPeriod || retPeriod),
           portalJson: text,
         }),
       });
@@ -839,7 +1142,7 @@ export function GstReconCockpit({
                 setReturnType(id);
                 setSectionFilter("ALL");
                 setBucketFilter("ALL");
-                setReconStage("summary");
+                setReconStage("periods");
                 setSearchQuery("");
               }}
               className={`rounded-lg px-3 py-1.5 font-semibold transition ${
@@ -1244,24 +1547,31 @@ export function GstReconCockpit({
         </div>
       )}
 
-      {/* Clean 3-Stage TallyPrime Flow for GSTR-1 / 1A / 2A / 2B / 3B */}
+      {/* Clean 4-Stage TallyPrime Flow: Periods → Summary → Party-wise → Voucher-wise */}
       {returnType !== "GSTR9_9C" && report && (() => {
-        const portalLoaded = report.totals.portalCount > 0;
-        const notMatchedTotal = report.triage.mismatched + report.triage.periodMismatch + report.triage.masterConflict;
-        const uncertainTotal = report.triage.uncertain + report.triage.masterConflict;
+        const portalLoaded = scopedSummary.portalCount > 0;
+        const notMatchedTotal = scopedSummary.notMatched;
+        const uncertainTotal = scopedSummary.uncertain + scopedSummary.masterConflict;
         const activeSectionObj = sectionFilter !== "ALL" ? sectionMatrix.find((s) => s.code === sectionFilter) : null;
-        const totBooksIgst = sectionMatrix.reduce((s, r) => s + r.booksIgst, 0);
-        const totBooksCgst = sectionMatrix.reduce((s, r) => s + r.booksCgst, 0);
-        const totBooksSgst = sectionMatrix.reduce((s, r) => s + r.booksSgst, 0);
-        const totPortalIgst = sectionMatrix.reduce((s, r) => s + r.portalIgst, 0);
-        const totPortalCgst = sectionMatrix.reduce((s, r) => s + r.portalCgst, 0);
-        const totPortalSgst = sectionMatrix.reduce((s, r) => s + r.portalSgst, 0);
+        const activePeriodLabel = periodFilter === "ALL"
+          ? (allPeriodsMode ? "All Periods (All Records)" : `${isoToDmy(fromDate)} → ${isoToDmy(toDate)}`)
+          : `${mmYyyyToLabel(periodFilter) || periodFilter} (${periodFilter})`;
+        const totBooksIgst = scopedSummary.booksIgst;
+        const totBooksCgst = scopedSummary.booksCgst;
+        const totBooksSgst = scopedSummary.booksSgst;
+        const totPortalIgst = scopedSummary.portalIgst;
+        const totPortalCgst = scopedSummary.portalCgst;
+        const totPortalSgst = scopedSummary.portalSgst;
         return (
         <div className="bg-white border border-slate-300 rounded-xl shadow-sm overflow-hidden">
           <div className="bg-[#1c1f2e] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <button type="button" onClick={() => { setReconStage("periods"); setSectionFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); }} className={`font-bold hover:underline ${reconStage === "periods" ? "text-amber-300" : "text-indigo-200"}`}>
+                {returnType} — Period-Wise ({periodMatrix.length})
+              </button>
+              <span className="text-slate-400">›</span>
               <button type="button" onClick={() => { setReconStage("summary"); setSectionFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); }} className={`font-bold hover:underline ${reconStage === "summary" ? "text-white" : "text-indigo-200"}`}>
-                {returnType} Reconciliation — Summary
+                Summary ({periodFilter === "ALL" ? "All" : mmYyyyToLabel(periodFilter)})
               </button>
               {activeSectionObj && (
                 <>
@@ -1275,13 +1585,46 @@ export function GstReconCockpit({
                 <>
                   <span className="text-slate-400">›</span>
                   <span className="font-semibold text-amber-200">
-                    {bucketFilter === "RECONCILED" ? "Matched ✓" : bucketFilter === "NOT_MATCHED" ? "Not Matched ✗" : bucketFilter === "BOOKS_ONLY" ? "Only in Books" : bucketFilter === "PORTAL_ONLY" ? "Only on Portal" : bucketFilter === "UNCERTAIN" ? "Uncertain (Needs Fix)" : "Voucher-wise"}
+                    {bucketFilter === "RECONCILED" ? "Matched ✓" : bucketFilter === "NOT_MATCHED" ? "Not Matched ✗" : bucketFilter === "BOOKS_ONLY" ? "Only in Books" : bucketFilter === "PORTAL_ONLY" ? "Only on Portal" : bucketFilter === "PERIOD_MISMATCH" ? "Period Diff" : bucketFilter === "UNCERTAIN" ? "Uncertain (Needs Fix)" : "Voucher-wise"}
                   </span>
                 </>
               )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
-              <span className="font-mono text-slate-300 hidden sm:inline">Black = Books · <span className="text-sky-300 italic">Blue = Portal</span></span>
+              <button
+                type="button"
+                onClick={() => {
+                  setAllPeriodsMode((prev) => !prev);
+                  setPeriodFilter("ALL");
+                }}
+                className={`rounded px-2 py-1 font-bold border transition ${allPeriodsMode ? "bg-sky-400 text-slate-950 border-sky-300" : "bg-white/10 text-sky-200 border-white/20 hover:bg-white/20"}`}
+                title="Load and reconcile ALL records across every month & year in the database"
+              >
+                {allPeriodsMode ? "✓ All Periods Loaded" : "Load All Periods"}
+              </button>
+              <select
+                value={periodFilter}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setPeriodFilter(val);
+                  if (val !== "ALL" && reconStage === "periods") setReconStage("summary");
+                }}
+                aria-label="Filter reconciliation by GST period"
+                className="rounded border border-white/25 bg-slate-800 px-2 py-1 font-mono text-[10.5px] font-bold text-white"
+              >
+                <option value="ALL">All Periods ({periodDropdownOptions.length})</option>
+                {periodDropdownOptions.map((p) => (
+                  <option key={p} value={p}>{mmYyyyToLabel(p)} ({p})</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => exportPeriodReconCsv(periodFilter)}
+                className="inline-flex items-center gap-1 rounded bg-white/15 hover:bg-white/25 px-2 py-1 font-semibold text-white"
+                title="Download CSV for active period (or All Periods)"
+              >
+                <Download className="h-3 w-3" /> CSV
+              </button>
               {uncertainTotal > 0 && (
                 <button type="button" onClick={() => { setSectionFilter("ALL"); setBucketFilter("UNCERTAIN"); setReconStage("voucher"); setRegisterViewMode("voucher"); }} className="rounded bg-amber-500 hover:bg-amber-400 px-2 py-1 font-bold text-slate-950">
                   Uncertain ({uncertainTotal})
@@ -1296,11 +1639,221 @@ export function GstReconCockpit({
             </div>
           </div>
 
+          {/* Stage Switcher + Active Period Strip */}
+          <div className="bg-slate-50 border-b border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-1">
+              {([
+                ["periods", `Period-Wise (${periodMatrix.length})`],
+                ["summary", "Section Summary"],
+                ["party", "Party-wise"],
+                ["voucher", `All Records (${periodScopedRows.length})`],
+              ] as const).map(([st, lbl]) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => {
+                    setReconStage(st);
+                    if (st === "party") setRegisterViewMode("party");
+                    if (st === "voucher") setRegisterViewMode("voucher");
+                  }}
+                  className={`rounded-lg px-2.5 py-1 font-bold border transition ${reconStage === st ? "bg-[#4c3cce] text-white border-[#4c3cce]" : "bg-white text-slate-700 border-slate-300 hover:bg-indigo-50"}`}
+                >
+                  {lbl}
+                </button>
+              ))}
+              {periodFilter !== "ALL" && (
+                <button
+                  type="button"
+                  onClick={() => { setPeriodFilter("ALL"); setReconStage("periods"); }}
+                  className="ml-1 rounded-full border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-0.5 text-[10.5px] font-bold text-[#4c3cce]"
+                >
+                  × Clear Period ({mmYyyyToLabel(periodFilter)})
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-slate-600">
+              <span>Scope: <strong className="text-slate-900">{activePeriodLabel}</strong></span>
+              <span>•</span>
+              <span className="font-mono">Black = Books · <span className="text-sky-700 italic">Blue = Portal</span></span>
+              {reconStage === "periods" && (
+                <>
+                  <span>•</span>
+                  <label className="inline-flex items-center gap-1 font-semibold text-slate-700">
+                    Get Data Scope:
+                    <select
+                      value={periodSyncScope}
+                      onChange={(e) => setPeriodSyncScope(e.target.value as "ACTIVE" | "ALL")}
+                      className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10.5px] font-bold text-[#4c3cce]"
+                    >
+                      <option value="ACTIVE">{returnType} Only</option>
+                      <option value="ALL">All Returns (1, 2A, 2B, 3B)</option>
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setPeriodSortDir((d) => (d === "ASC" ? "DESC" : "ASC"))}
+                    className="rounded border border-slate-300 bg-white hover:bg-slate-100 px-1.5 py-0.5 font-semibold"
+                  >
+                    Sort: {periodSortDir === "ASC" ? "Oldest ↑" : "Newest ↓"}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
           <div className="p-3 space-y-2.5">
           {!portalLoaded && (
             <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-[11px] text-sky-950 flex flex-wrap items-center justify-between gap-2">
-              <span>Portal data is not loaded yet for this period — click <strong>GST Exchange &amp; Range Sync</strong> or <strong>Import JSON</strong> to see Matched / Not Matched comparison.</span>
+              <span>Portal data is not loaded yet for <strong>{activePeriodLabel}</strong> — click <strong>Get Data</strong> on any period row below, <strong>GST Exchange &amp; Range Sync</strong>, or <strong>Import JSON</strong>.</span>
               <button type="button" onClick={() => setShowExchangeDrawer(true)} className="rounded bg-[#4c3cce] px-2 py-0.5 text-[10px] font-bold text-white">Open Sync</button>
+            </div>
+          )}
+
+          {reconStage === "periods" && (
+            <div className="overflow-x-auto border border-slate-300 rounded-lg">
+              <table className="w-full text-[11.5px] text-left">
+                <thead className="bg-slate-100 text-slate-700 text-[10px] uppercase border-b border-slate-300">
+                  <tr>
+                    <th className="px-3 py-2">Period (Return Month)</th>
+                    <th className="px-2 py-2 text-center text-emerald-800">Matched</th>
+                    <th className="px-2 py-2 text-center text-rose-700">Not Matched</th>
+                    <th className="px-2 py-2 text-center text-purple-800">Period Diff</th>
+                    <th className="px-2 py-2 text-center text-amber-800">Only Books</th>
+                    <th className="px-2 py-2 text-center text-sky-800">Only Portal</th>
+                    <th className="px-2 py-2 text-right">Bills</th>
+                    <th className="px-2.5 py-2 text-right">Taxable ₹</th>
+                    <th className="px-2.5 py-2 text-right">Total Tax ₹</th>
+                    <th className="px-2.5 py-2 text-right">Diff ₹</th>
+                    <th className="px-3 py-2 text-right">Get Data / Export</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {periodMatrix.length === 0 ? (
+                    <tr><td colSpan={11} className="px-4 py-8 text-center text-slate-400">No periods found for this range. Click <strong>Load All Periods</strong> or adjust the date filter.</td></tr>
+                  ) : periodMatrix.map((pm) => {
+                    const hasData = pm.booksCount > 0 || pm.portalCount > 0;
+                    const isActive = periodFilter === pm.period;
+                    const diffClass = pm.portalCount === 0 && pm.booksCount === 0
+                      ? "text-slate-400"
+                      : Math.abs(pm.diffTax) <= 1
+                        ? "text-emerald-700"
+                        : "text-rose-700";
+                    return (
+                      <tr
+                        key={pm.period}
+                        onClick={() => {
+                          setPeriodFilter(pm.period);
+                          setSectionFilter("ALL");
+                          setBucketFilter("ALL");
+                          setReconStage("summary");
+                        }}
+                        className={`cursor-pointer align-middle transition ${isActive ? "bg-indigo-50 ring-1 ring-inset ring-indigo-300" : hasData ? "hover:bg-amber-50/70" : "opacity-60 hover:opacity-100 hover:bg-slate-50"}`}
+                        title="Click row to open section-wise reconciliation for this period"
+                      >
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                            <Calendar className="h-3.5 w-3.5 text-[#4c3cce] shrink-0" />
+                            <span>{pm.label}</span>
+                            <span className="font-mono text-[10px] text-slate-500">({pm.period})</span>
+                          </div>
+                          <div className="text-[10px] pl-5 text-sky-700 italic">
+                            {pm.portalCount > 0 ? "Portal synced · Click for Summary →" : hasData ? "Awaiting Portal data · Click Get Data →" : "No Books or Portal rows yet"}
+                          </div>
+                        </td>
+                        <td className="px-2 py-2 text-center" onClick={(e) => { if (pm.matched > 0) { e.stopPropagation(); setPeriodFilter(pm.period); setSectionFilter("ALL"); setBucketFilter("RECONCILED"); setReconStage("voucher"); setRegisterViewMode("voucher"); } }}>
+                          {pm.matched > 0 ? <span className="rounded-full bg-emerald-100 border border-emerald-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-emerald-800 hover:bg-emerald-200">{pm.matched}</span> : <span className="text-slate-300">0</span>}
+                        </td>
+                        <td className="px-2 py-2 text-center" onClick={(e) => { if (pm.notMatched > 0) { e.stopPropagation(); setPeriodFilter(pm.period); setSectionFilter("ALL"); setBucketFilter("NOT_MATCHED"); setReconStage("voucher"); setRegisterViewMode("voucher"); } }}>
+                          {pm.notMatched > 0 ? <span className="rounded-full bg-rose-100 border border-rose-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-rose-800 hover:bg-rose-200">{pm.notMatched}</span> : <span className="text-slate-300">0</span>}
+                        </td>
+                        <td className="px-2 py-2 text-center" onClick={(e) => { if (pm.periodDiff > 0) { e.stopPropagation(); setPeriodFilter(pm.period); setSectionFilter("ALL"); setBucketFilter("PERIOD_MISMATCH"); setReconStage("voucher"); setRegisterViewMode("voucher"); } }}>
+                          {pm.periodDiff > 0 ? <span className="rounded-full bg-purple-100 border border-purple-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-purple-800 hover:bg-purple-200">{pm.periodDiff}</span> : <span className="text-slate-300">0</span>}
+                        </td>
+                        <td className="px-2 py-2 text-center" onClick={(e) => { if (pm.onlyBooks > 0) { e.stopPropagation(); setPeriodFilter(pm.period); setSectionFilter("ALL"); setBucketFilter("BOOKS_ONLY"); setReconStage("voucher"); setRegisterViewMode("voucher"); } }}>
+                          {pm.onlyBooks > 0 ? <span className="rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-amber-900 hover:bg-amber-200">{pm.onlyBooks}</span> : <span className="text-slate-300">0</span>}
+                        </td>
+                        <td className="px-2 py-2 text-center" onClick={(e) => { if (pm.onlyPortal > 0) { e.stopPropagation(); setPeriodFilter(pm.period); setSectionFilter("ALL"); setBucketFilter("PORTAL_ONLY"); setReconStage("voucher"); setRegisterViewMode("voucher"); } }}>
+                          {pm.onlyPortal > 0 ? <span className="rounded-full bg-sky-100 border border-sky-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-sky-900 hover:bg-sky-200">{pm.onlyPortal}</span> : <span className="text-slate-300">0</span>}
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono whitespace-nowrap">
+                          <div className="font-semibold text-slate-900">{pm.booksCount}</div>
+                          <div className="text-sky-700 italic text-[10.5px]">{pm.portalCount}</div>
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono whitespace-nowrap">
+                          <div className="text-slate-900">{pm.booksTaxable !== 0 ? `₹${fmtInr(pm.booksTaxable)}` : "—"}</div>
+                          <div className="text-sky-700 italic text-[10.5px]">{pm.portalTaxable !== 0 ? `₹${fmtInr(pm.portalTaxable)}` : "—"}</div>
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono font-bold whitespace-nowrap">
+                          <div className="text-slate-900">₹{fmtInr(pm.booksTax)}</div>
+                          <div className="text-sky-700 italic text-[10.5px]">₹{fmtInr(pm.portalTax)}</div>
+                        </td>
+                        <td className={`px-2.5 py-2 text-right font-mono font-bold whitespace-nowrap ${diffClass}`}>
+                          {hasData ? `₹${fmtInr(pm.diffTax)}` : "—"}
+                        </td>
+                        <td className="px-3 py-2 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={bulkSyncing}
+                              onClick={() => void fetchSinglePeriodData(pm.period)}
+                              className="inline-flex items-center gap-1 rounded bg-[#4c3cce] hover:bg-[#3f31b8] disabled:opacity-40 px-2 py-1 text-[10px] font-bold text-white"
+                              title={`Download ${periodSyncScope === "ALL" ? "All Returns (1, 2A, 2B, 3B)" : returnType} from GST Portal API for ${pm.label}`}
+                            >
+                              <CloudDownload className="h-3 w-3" /> Get Data
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!hasData}
+                              onClick={() => exportPeriodReconCsv(pm.period)}
+                              className="inline-flex items-center gap-0.5 rounded border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-35 px-1.5 py-1 text-[10px] font-bold text-slate-700"
+                              title={`Download CSV reconciliation for ${pm.label}`}
+                            >
+                              <Download className="h-2.5 w-2.5" /> CSV
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot className="bg-slate-100 border-t-2 border-slate-400 font-mono font-bold">
+                  <tr>
+                    <td className="px-3 py-2 font-sans">
+                      <div className="text-slate-900">All Periods Total (Books)</div>
+                      <div className="text-sky-700 italic text-[10.5px]">All Periods Total (Portal)</div>
+                    </td>
+                    <td className="px-2 py-2 text-center text-emerald-800">{report.triage.reconciled}</td>
+                    <td className="px-2 py-2 text-center text-rose-700">{report.triage.mismatched + report.triage.masterConflict}</td>
+                    <td className="px-2 py-2 text-center text-purple-800" title="Unique cross-period vouchers">{report.triage.periodMismatch}</td>
+                    <td className="px-2 py-2 text-center text-amber-800">{report.triage.booksOnly}</td>
+                    <td className="px-2 py-2 text-center text-sky-800">{report.triage.portalOnly}</td>
+                    <td className="px-2 py-2 text-right">
+                      <div className="text-slate-900">{report.totals.booksCount}</div>
+                      <div className="text-sky-700 italic text-[10.5px]">{report.totals.portalCount}</div>
+                    </td>
+                    <td className="px-2.5 py-2 text-right">
+                      <div className="text-slate-900">₹{fmtInr(report.totals.booksTaxable)}</div>
+                      <div className="text-sky-700 italic text-[10.5px]">₹{fmtInr(report.totals.portalTaxable)}</div>
+                    </td>
+                    <td className="px-2.5 py-2 text-right">
+                      <div className="text-slate-900">₹{fmtInr(report.totals.booksTax)}</div>
+                      <div className="text-sky-700 italic text-[10.5px]">₹{fmtInr(report.totals.portalTax)}</div>
+                    </td>
+                    <td className={`px-2.5 py-2 text-right ${Math.abs(report.totals.varianceTax) <= 1 ? "text-emerald-700" : "text-rose-700"}`}>
+                      ₹{fmtInr(report.totals.varianceTax)}
+                    </td>
+                    <td className="px-3 py-2 text-right">
+                      <button
+                        type="button"
+                        onClick={() => exportPeriodReconCsv("ALL")}
+                        className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-2 py-1 text-[10px] font-sans font-bold text-emerald-800"
+                      >
+                        <Download className="h-3 w-3" /> All Periods CSV
+                      </button>
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
             </div>
           )}
 
@@ -1356,23 +1909,23 @@ export function GstReconCockpit({
                 <tfoot className="bg-slate-100 border-t-2 border-slate-400 font-mono font-bold">
                   <tr>
                     <td className="px-3 py-2 font-sans"><div className="text-slate-900">Total (Books)</div><div className="text-sky-700 italic text-[10.5px]">Total (Portal)</div></td>
-                    <td className="px-2 py-2 text-center text-emerald-800">{report.triage.reconciled}</td>
+                    <td className="px-2 py-2 text-center text-emerald-800">{scopedSummary.matched}</td>
                     <td className="px-2 py-2 text-center text-rose-700">{notMatchedTotal}</td>
-                    <td className="px-2 py-2 text-center text-amber-800">{report.triage.booksOnly}</td>
-                    <td className="px-2 py-2 text-center text-sky-800">{report.triage.portalOnly}</td>
-                    <td className="px-2 py-2 text-right"><div className="text-slate-900">{report.totals.booksCount}</div><div className="text-sky-700 italic text-[10.5px]">{report.totals.portalCount}</div></td>
-                    <td className="px-2.5 py-2 text-right"><div className="text-slate-900">₹{fmtInr(report.totals.booksTaxable)}</div><div className="text-sky-700 italic text-[10.5px]">₹{fmtInr(report.totals.portalTaxable)}</div></td>
+                    <td className="px-2 py-2 text-center text-amber-800">{scopedSummary.onlyBooks}</td>
+                    <td className="px-2 py-2 text-center text-sky-800">{scopedSummary.onlyPortal}</td>
+                    <td className="px-2 py-2 text-right"><div className="text-slate-900">{scopedSummary.booksCount}</div><div className="text-sky-700 italic text-[10.5px]">{scopedSummary.portalCount}</div></td>
+                    <td className="px-2.5 py-2 text-right"><div className="text-slate-900">₹{fmtInr(scopedSummary.booksTaxable)}</div><div className="text-sky-700 italic text-[10.5px]">₹{fmtInr(scopedSummary.portalTaxable)}</div></td>
                     <td className="px-2 py-2 text-right"><div className="text-slate-900">₹{fmtInr(totBooksIgst)}</div><div className="text-sky-700 italic text-[10.5px]">₹{fmtInr(totPortalIgst)}</div></td>
                     <td className="px-2 py-2 text-right"><div className="text-slate-900">₹{fmtInr(totBooksCgst)}</div><div className="text-sky-700 italic text-[10.5px]">₹{fmtInr(totPortalCgst)}</div></td>
                     <td className="px-2 py-2 text-right"><div className="text-slate-900">₹{fmtInr(totBooksSgst)}</div><div className="text-sky-700 italic text-[10.5px]">₹{fmtInr(totPortalSgst)}</div></td>
-                    <td className="px-3 py-2 text-right"><div className="text-slate-900">₹{fmtInr(report.totals.booksTax)}</div><div className="text-sky-700 italic text-[10.5px]">₹{fmtInr(report.totals.portalTax)}</div></td>
+                    <td className="px-3 py-2 text-right"><div className="text-slate-900">₹{fmtInr(scopedSummary.booksTax)}</div><div className="text-sky-700 italic text-[10.5px]">₹{fmtInr(scopedSummary.portalTax)}</div></td>
                   </tr>
                 </tfoot>
               </table>
             </div>
           )}
 
-          {reconStage !== "summary" && (
+          {reconStage !== "summary" && reconStage !== "periods" && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-1.5">
               <button type="button" onClick={() => { if (reconStage === "voucher" && activeSectionObj) { setReconStage("party"); setRegisterViewMode("party"); setSearchQuery(""); } else { setReconStage("summary"); setSectionFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); } }} className="rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 px-2.5 py-1 font-bold text-slate-800">
@@ -1382,16 +1935,17 @@ export function GstReconCockpit({
                 ["ALL", "All"],
                 ["RECONCILED", "Matched ✓"],
                 ["NOT_MATCHED", "Not Matched ✗"],
+                ["PERIOD_MISMATCH", "Period Diff"],
                 ["BOOKS_ONLY", "Only Books"],
                 ["PORTAL_ONLY", "Only Portal"],
                 ["UNCERTAIN", "Uncertain (Fix)"],
               ] as const).map(([b, lbl]) => (
-                <button key={b} type="button" onClick={() => { setBucketFilter(b); setReconStage("voucher"); setRegisterViewMode("voucher"); }} className={`rounded-full px-2.5 py-1 font-semibold border transition ${bucketFilter === b ? (b === "RECONCILED" ? "bg-emerald-600 text-white border-emerald-600" : b === "NOT_MATCHED" ? "bg-rose-600 text-white border-rose-600" : "bg-[#4c3cce] text-white border-[#4c3cce]") : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"}`}>
+                <button key={b} type="button" onClick={() => { setBucketFilter(b); setReconStage("voucher"); setRegisterViewMode("voucher"); }} className={`rounded-full px-2.5 py-1 font-semibold border transition ${bucketFilter === b ? (b === "RECONCILED" ? "bg-emerald-600 text-white border-emerald-600" : b === "NOT_MATCHED" ? "bg-rose-600 text-white border-rose-600" : b === "PERIOD_MISMATCH" ? "bg-purple-600 text-white border-purple-600" : "bg-[#4c3cce] text-white border-[#4c3cce]") : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"}`}>
                   {lbl}
                 </button>
               ))}
             </div>
-            <div className="text-[11px] text-slate-500">Active: <strong className="text-slate-900">{report.totalActiveVouchers}</strong> · Cancelled/Opt Excluded: <strong>{report.excludedCount}</strong></div>
+            <div className="text-[11px] text-slate-500">Shown: <strong className="text-slate-900">{filteredRows.length}</strong> / {periodScopedRows.length} · All Active: <strong>{report.totalActiveVouchers}</strong> · Cancelled/Opt Excluded: <strong>{report.excludedCount}</strong></div>
           </div>
           )}
           {/* Uncertain Fix Inline Modal */}
@@ -1502,7 +2056,7 @@ export function GstReconCockpit({
             </div>
           )}
 
-          {reconStage !== "summary" && (
+          {reconStage !== "summary" && reconStage !== "periods" && (
           <>
           {/* TallyPrime F5 View Toggle (Party-wise 2-Row Black/Blue ↔ Grouped Voucher-wise) + Actions */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -1552,7 +2106,7 @@ export function GstReconCockpit({
                 {syncingVchStatuses ? "Updating..." : "Sync Status to Vouchers"}
               </button>
               <span className="text-slate-500">
-                {registerViewMode === "party" ? `${partyRows.length} parties` : `${Math.min(120, filteredRows.length)} / ${filteredRows.length} vch`}
+                {registerViewMode === "party" ? `${partyRows.length} parties` : `${Math.min(500, filteredRows.length)} / ${filteredRows.length} vch`}
               </span>
             </div>
           </div>
@@ -1623,10 +2177,10 @@ export function GstReconCockpit({
                       <div className="text-slate-900">Total (Books)</div>
                       <div className="text-sky-700 italic">Total (Portal)</div>
                     </td>
-                    <td className="px-2 py-2 text-right"><div>{report.totals.booksCount}</div><div className="text-sky-700 italic">{report.totals.portalCount}</div></td>
-                    <td className="px-2.5 py-2 text-right"><div>₹{fmtInr(report.totals.booksTaxable)}</div><div className="text-sky-700 italic">₹{fmtInr(report.totals.portalTaxable)}</div></td>
+                    <td className="px-2 py-2 text-right"><div>{scopedSummary.booksCount}</div><div className="text-sky-700 italic">{scopedSummary.portalCount}</div></td>
+                    <td className="px-2.5 py-2 text-right"><div>₹{fmtInr(scopedSummary.booksTaxable)}</div><div className="text-sky-700 italic">₹{fmtInr(scopedSummary.portalTaxable)}</div></td>
                     <td colSpan={3} />
-                    <td className="px-3 py-2 text-right"><div>₹{fmtInr(report.totals.booksTax)}</div><div className="text-sky-700 italic">₹{fmtInr(report.totals.portalTax)}</div></td>
+                    <td className="px-3 py-2 text-right"><div>₹{fmtInr(scopedSummary.booksTax)}</div><div className="text-sky-700 italic">₹{fmtInr(scopedSummary.portalTax)}</div></td>
                   </tr>
                 </tfoot>
               </table>
@@ -1664,7 +2218,7 @@ export function GstReconCockpit({
                       { bucket: "MASTER_CONFLICT", heading: "Master / Tax Conflicts", cls: "bg-fuchsia-50 text-fuchsia-950" },
                       { bucket: "RECONCILED", heading: "Reconciled (Matched ✓)", cls: "bg-emerald-50 text-emerald-950" },
                     ];
-                    const visible = filteredRows.slice(0, 120);
+                    const visible = filteredRows.slice(0, 500);
                     return GROUPS.flatMap((g) => {
                       const items = visible.filter((r) => r.bucket === g.bucket);
                       if (items.length === 0) return [];
