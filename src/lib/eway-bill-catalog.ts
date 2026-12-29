@@ -207,6 +207,14 @@ export function buildUniversalNicEwayBillJson(input: GenericEwayBuildInput): Nic
   const totInvValue = round2(totalValue + cgstValue + sgstValue + igstValue + cessValue + otherVal);
   const mainHsnCode = Number(itemList[0]?.hsnCode || 0) || 0;
 
+  const cleanVehOut = sanitizeNicVehicleNo(input.vehicleNo || "");
+  const cleanTidOut = (input.transporterId || "").trim().toUpperCase().slice(0, 15);
+  const cleanDocOut = sanitizeNicText(input.transDocNo || "", 15);
+  const isPartAOnlyJson = Boolean(
+    input.transMode === 0 ||
+      (cleanTidOut && !cleanVehOut && (!cleanDocOut || !input.transMode || input.transMode === 1))
+  );
+
   const entry: NicEwayBillEntry = {
     userGstin: (input.userGstin || "URP").trim().toUpperCase(),
     supplyType: input.supplyType,
@@ -245,14 +253,14 @@ export function buildUniversalNicEwayBillJson(input: GenericEwayBuildInput): Nic
     TotNonAdvolVal: 0,
     OthValue: otherVal,
     totInvValue,
-    transMode: input.transMode ?? 1,
+    ...(!isPartAOnlyJson ? { transMode: input.transMode ?? 1 } : {}),
     transDistance: Math.max(0, Math.min(4000, Math.round(input.transDistanceKm || 0))),
     transporterName: sanitizeNicText(input.transporterName || "", 100),
-    transporterId: (input.transporterId || "").trim().toUpperCase().slice(0, 15),
-    transDocNo: sanitizeNicText(input.transDocNo || "", 15),
-    transDocDate: input.transDocDateIso ? toDmyDateIst(input.transDocDateIso) : "",
-    vehicleNo: sanitizeNicVehicleNo(input.vehicleNo || ""),
-    vehicleType: input.vehicleType ?? "R",
+    transporterId: cleanTidOut,
+    transDocNo: isPartAOnlyJson ? "" : cleanDocOut,
+    transDocDate: isPartAOnlyJson ? "" : input.transDocDateIso ? toDmyDateIst(input.transDocDateIso) : "",
+    vehicleNo: isPartAOnlyJson ? "" : cleanVehOut,
+    ...(!isPartAOnlyJson ? { vehicleType: input.vehicleType ?? "R" } : {}),
     mainHsnCode,
     itemList,
   };

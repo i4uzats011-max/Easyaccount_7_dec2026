@@ -5520,7 +5520,12 @@ export function SalesInvoiceStudio({
       return;
     }
     if (!currentEntity || !resolvedMainLedgerId || !resolvedPartyGlId) {
-      onError("Please select a Business Entity and Ledgers first.");
+      const missing = [
+        !currentEntity ? "Company / Business Entity" : "",
+        !resolvedMainLedgerId ? (isSales ? "Sales Ledger" : "Purchase Ledger") : "",
+        !resolvedPartyGlId ? "Party / Customer Ledger" : "",
+      ].filter(Boolean).join(", ");
+      onError(`Please select ${missing} before saving.`);
       return;
     }
     if (computed.grandTotal <= 0) {
@@ -6027,7 +6032,11 @@ export function SalesInvoiceStudio({
           gstReturnSection: isCommercialNote
             ? "EXCLUDED"
             : isNote
-              ? "CDNR"
+              ? computed.rcmGstTotal > 0
+                ? "CDNR_RCM"
+                : /^[0-9A-Z]{15}$/.test(partyGstin.trim().toUpperCase())
+                  ? "CDNR"
+                  : "CDNUR"
               : isSales && (activeSeries.id === "export_sez" || isImportExportContext)
                 ? exportTaxMode === "WITH_IGST"
                   ? "EXPWP"
@@ -8841,11 +8850,23 @@ export function SalesInvoiceStudio({
         fromAddr1Override: (dispatchFromAddress || portMeta?.addr1 || "").trim(),
         fromPlaceOverride: (pinDistanceMeta?.fromPlace || portMeta?.place || dispatchFromState || "").trim(),
         fromPincodeOverride: effFromPin,
-        transMode: Number(ewbTransMode) || 1,
+        transMode:
+          ewbTransMode === "" ||
+          (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
+            ? 0
+            : Number(ewbTransMode) || 1,
         transporterId: ewbTransporterId.trim().toUpperCase(),
         transporterName: ewbTransporterName.trim(),
-        transDocNo: lrNo.trim(),
-        vehicleNo: sanitizeNicVehicleNo(ewbVehicleNo),
+        transDocNo:
+          ewbTransMode === "" ||
+          (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
+            ? ""
+            : lrNo.trim(),
+        vehicleNo:
+          ewbTransMode === "" ||
+          (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
+            ? ""
+            : sanitizeNicVehicleNo(ewbVehicleNo),
         vehicleType: ewbVehicleType,
         transDistanceKm: Number(ewbDistanceKm) > 0 ? Math.round(Number(ewbDistanceKm)) : 0,
       });
@@ -8905,12 +8926,24 @@ export function SalesInvoiceStudio({
       toPlace: (pinDistanceMeta?.toPlace || consigneeState || (isSales ? placeOfSupplyLabel : currentEntity?.branch_name) || "").trim(),
       toPincode: Number(effToPin || 0),
       toStateCode: toStateNum,
-      transMode: Number(ewbTransMode) || 1,
+      transMode:
+        ewbTransMode === "" ||
+        (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
+          ? 0
+          : Number(ewbTransMode) || 1,
       transDistanceKm: Number(ewbDistanceKm) > 0 ? Math.round(Number(ewbDistanceKm)) : 0,
       transporterId: ewbTransporterId.trim().toUpperCase(),
       transporterName: ewbTransporterName.trim(),
-      transDocNo: lrNo.trim(),
-      vehicleNo: sanitizeNicVehicleNo(ewbVehicleNo),
+      transDocNo:
+        ewbTransMode === "" ||
+        (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
+          ? ""
+          : lrNo.trim(),
+      vehicleNo:
+        ewbTransMode === "" ||
+        (ewbTransporterId.trim() && !sanitizeNicVehicleNo(ewbVehicleNo) && (!lrNo.trim() || ewbTransMode === "1"))
+          ? ""
+          : sanitizeNicVehicleNo(ewbVehicleNo),
       vehicleType: ewbVehicleType,
       otherValue: computed.roundVal,
       items: validRows.map((r) => ({
@@ -9256,7 +9289,7 @@ export function SalesInvoiceStudio({
           fromPincode: isValidIndianPincode(cleanFromPin) ? Number(cleanFromPin) : undefined,
           fromStateCode: isImpBoe ? 99 : isSales ? entityStateCode : billToState,
           ...(isImpBoe && portStateCode > 0 ? { actFromStateCode: portStateCode } : {}),
-          toGstin: isSales ? partyGstin || "" : (consigneeGstin || currentEntity.gstin || "").trim().toUpperCase(),
+          toGstin: isSales ? (partyGstin.trim().toUpperCase() || "URP") : (consigneeGstin || currentEntity.gstin || "").trim().toUpperCase(),
           toTrdName: isSales ? consigneeName || partyName || "Buyer" : consigneeName || currentEntity.name,
           toAddr1:
             showShipTo && consigneeAddress
@@ -9452,11 +9485,27 @@ export function SalesInvoiceStudio({
         : /debit[_\s]*note/i.test(einvSubHint)
           ? "DBN"
           : "INV";
-      const isExport = Boolean(
-        !partyGstin.trim() &&
-          /export|^EXP/i.test(`${savedInvoice?.gst_return_section || ""} ${savedInvoice?.voucher_sub_type || ""} ${placeOfSupplyLabel}`)
+      const isSezSeries = Boolean(
+        (activeSeries.id === "export_sez" && (exportTaxMode === "SEZWP" || exportTaxMode === "SEZWOP")) ||
+          /^SEZ/i.test(savedInvoice?.gst_return_section || "") ||
+          partyRegType === "SEZ"
       );
-      const supTyp = isExport ? (computed.igstTotal > 0 ? "EXPWP" : "EXPWOP") : "B2B";
+      const isExport = Boolean(
+        !isSezSeries &&
+          (activeSeries.id === "export_sez" ||
+            partyRegType === "Overseas" ||
+            (!partyGstin.trim() &&
+              /export|^EXP/i.test(`${savedInvoice?.gst_return_section || ""} ${savedInvoice?.voucher_sub_type || ""} ${placeOfSupplyLabel}`)))
+      );
+      const supTyp = isSezSeries
+        ? exportTaxMode === "SEZWP" || computed.igstTotal > 0
+          ? "SEZWP"
+          : "SEZWOP"
+        : isExport
+          ? exportTaxMode === "WITH_IGST" || computed.igstTotal > 0
+            ? "EXPWP"
+            : "EXPWOP"
+          : "B2B";
 
       const res = await fetch("/api/gst/gsp", {
         method: "POST",

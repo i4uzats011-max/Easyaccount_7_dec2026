@@ -51,14 +51,14 @@ export interface NicEwayBillEntry {
   TotNonAdvolVal: number;
   OthValue: number;
   totInvValue: number;
-  transMode: number;
+  transMode?: number;
   transDistance: number;
   transporterName: string;
   transporterId: string;
   transDocNo: string;
   transDocDate: string; // DD/MM/YYYY
   vehicleNo: string;
-  vehicleType: "R" | "O";
+  vehicleType?: "R" | "O";
   mainHsnCode: number;
   itemList: NicEwayBillItem[];
 }
@@ -519,19 +519,38 @@ export function buildNicBoeEwayBillJson(params: {
         TotNonAdvolVal: 0,
         OthValue: othValue,
         totInvValue,
-        transMode: Number(params.transMode) || 1,
-        transDistance:
-          Number(params.transDistanceKm) > 0
-            ? Math.round(Number(params.transDistanceKm))
-            : Number(draft.distanceKm) > 0
-              ? Math.round(Number(draft.distanceKm))
-              : defaultRouteDist,
-        transporterName: cleanNicField(params.transporterName ?? "", 100),
-        transporterId: cleanNicField(params.transporterId ?? "", 15).toUpperCase(),
-        transDocNo: cleanTransDocNo,
-        transDocDate: transDocDateDmy,
-        vehicleNo: sanitizeNicVehicleNo(params.vehicleNo ?? ""),
-        vehicleType: params.vehicleType || "R",
+        ...(params.transMode === 0 ||
+        (cleanNicField(params.transporterId ?? "", 15).trim() &&
+          !sanitizeNicVehicleNo(params.vehicleNo ?? "") &&
+          (!cleanTransDocNo || !params.transMode || Number(params.transMode) === 1))
+          ? {
+              transDistance:
+                Number(params.transDistanceKm) > 0
+                  ? Math.round(Number(params.transDistanceKm))
+                  : Number(draft.distanceKm) > 0
+                    ? Math.round(Number(draft.distanceKm))
+                    : defaultRouteDist,
+              transporterName: cleanNicField(params.transporterName ?? "", 100),
+              transporterId: cleanNicField(params.transporterId ?? "", 15).toUpperCase(),
+              transDocNo: "",
+              transDocDate: "",
+              vehicleNo: "",
+            }
+          : {
+              transMode: Number(params.transMode) || 1,
+              transDistance:
+                Number(params.transDistanceKm) > 0
+                  ? Math.round(Number(params.transDistanceKm))
+                  : Number(draft.distanceKm) > 0
+                    ? Math.round(Number(draft.distanceKm))
+                    : defaultRouteDist,
+              transporterName: cleanNicField(params.transporterName ?? "", 100),
+              transporterId: cleanNicField(params.transporterId ?? "", 15).toUpperCase(),
+              transDocNo: cleanTransDocNo,
+              transDocDate: transDocDateDmy,
+              vehicleNo: sanitizeNicVehicleNo(params.vehicleNo ?? ""),
+              vehicleType: params.vehicleType || "R",
+            }),
         mainHsnCode,
         itemList,
       },

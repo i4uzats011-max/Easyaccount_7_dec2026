@@ -637,7 +637,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
         fromAddr1Override: props.dispatchFromAddress.trim() || portMeta?.addr1 || "",
         fromPlaceOverride: props.pinDistanceMeta?.fromPlace || portMeta?.place || props.dispatchFromState.trim(),
         fromPincodeOverride: normalizePincode(props.fromPincode) || (portMeta ? String(portMeta.pincode) : ""),
-        transMode: Number(props.transMode) || 1,
+        transMode: effectivePartAOnly ? 0 : Number(props.transMode) || 1,
         transporterId: transIdTrim,
         transporterName: props.transporterName.trim(),
         transDocNo: effectivePartAOnly ? "" : props.lrNo.trim(),
@@ -667,7 +667,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
       toPlace: props.pinDistanceMeta?.toPlace || props.shipToState.trim(),
       toPincode: Number(normalizePincode(props.toPincode) || 0),
       toStateCode: toStateNum,
-      transMode: Number(props.transMode) || 1,
+      transMode: effectivePartAOnly ? 0 : Number(props.transMode) || 1,
       transDistanceKm: Math.max(0, Math.round(distNum)),
       transporterId: transIdTrim,
       transporterName: props.transporterName.trim(),
@@ -1530,8 +1530,15 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
             </div>
 
             {effectivePartAOnly && (
-              <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-950 font-semibold">
-                Part-A Only Mode active — <strong>Vehicle No., Transport Mode &amp; LR Doc</strong> are omitted from the NIC API call (prevents Error <code>303: Vehicle number is required</code>). Enter a valid 15-char <strong>Transporter ID / GSTIN</strong> below so the transporter can update Part-B later.
+              <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-950 space-y-1">
+                <div className="font-semibold">
+                  Part-A Only Mode active — <strong>Vehicle No., Transport Mode &amp; LR Doc</strong> are omitted from the NIC API &amp; JSON (prevents Error <code>303: Vehicle number is required</code>).
+                </div>
+                {!transIdTrim && (
+                  <div className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[10.5px] text-amber-950">
+                    <strong>No Vehicle No. &amp; No Transporter ID:</strong> Live NIC Road E-Way Bill requires either a <strong>15-char Transporter ID</strong> (for Part-A Slip) or a <strong>Vehicle No.</strong> (Rule 138 / Error 604) — OR switch to <strong>Rail / Air / Ship (2/3/4)</strong> with LR/AWB/BL No. Meanwhile you can still <strong>Save Invoice, Generate IRN (E-Invoice), and Download Draft Part-A JSON / PDF</strong> right now!
+                  </div>
+                )}
               </div>
             )}
 
