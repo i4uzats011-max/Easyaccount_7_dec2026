@@ -52,13 +52,31 @@ INV_NO_RE = re.compile(r"^[A-Z]{2,6}[-/]\d{1,6}[-/]\d{2}[-/]\d{2}$|^\d{2}-\d{2}/
 
 def detect_format(full_text: str, is_img: bool) -> str:
     u = full_text.upper()
-    if "BILL OF ENTRY" in u or "PORT CODE" in u or "ASSESSABLE" in u or "COMMERCIAL INVOICE" in u:
+    if (
+        "BILL OF ENTRY" in u
+        or "PORT CODE" in u
+        or "ASSESSABLE" in u
+        or "COMMERCIAL INVOICE" in u
+        or "SHIPPING BILL" in u
+        or "TABLE 6A" in u
+        or "EXPWOP" in u
+        or "EXPWP" in u
+        or "LUT ARN" in u
+    ):
         return "EXPORT_CUSTOMS"
-    if "QUANTITY" in u and "RATE" in u and "PER" in u:
+    if (
+        ("QUANTITY" in u and "RATE" in u and "PER" in u)
+        or "RULE 46" in u
+        or "RULE 49" in u
+        or "BILL OF SUPPLY" in u
+        or "RCM SELF-INVOICE" in u
+        or "E-INVOICE" in u
+        or "IRN:" in u
+    ):
         return "TALLY_BOXED"
     if "THERMAL" in u or "CASH MEMO" in u or (is_img and "TAX INVOICE" not in u):
         return "GST_THERMAL"
-    if "BALANCE DUE" in u or "THANK YOU FOR YOUR BUSINESS" in u:
+    if "BALANCE DUE" in u or "THANK YOU FOR YOUR BUSINESS" in u or "SEC 194" in u or "CREDIT NOTE" in u or "DEBIT NOTE" in u:
         return "SAAS_MODERN"
     return "DISTRIBUTOR_GRID"
 
@@ -230,7 +248,7 @@ def eval_split(tagger: nn.Module, clf: nn.Module, loader: DataLoader, loss_fn: n
     )
 
 
-def export_portable_bundle(bundle_dir: Path, ckpt_path: Path, tagger: InvoiceLayoutTaggerNet, clf: InvoiceFormatClassifierNet, report: Dict) -> None:
+def export_portable_bundle(bundle_dir: Path, ckpt_path: Path, tagger: InvoiceLayoutTaggerNet, clf: InvoiceFormatClassifierNet, report: Dict, version: str = "3.0") -> None:
     """Exports standalone portable PyTorch + ONNX Runtime bundle (zero ERP dependencies)."""
     bundle_dir.mkdir(parents=True, exist_ok=True)
     best_pt = bundle_dir / "invoice_layout_best.pt"
@@ -239,7 +257,7 @@ def export_portable_bundle(bundle_dir: Path, ckpt_path: Path, tagger: InvoiceLay
     (bundle_dir / "config.json").write_text(
         json.dumps(
             {
-                "version": "2.0",
+                "version": version,
                 "hashFn": "fnv1a_32",
                 "vocabSize": 8192,
                 "maxLen": 256,
@@ -296,6 +314,10 @@ def main() -> None:
     ap.add_argument("--export-portable-dir", default="")
     ap.add_argument("--recursive", action="store_true")
     ap.add_argument("--max-docs", type=int, default=400)
+    ap.add_argument("--per-dir-cap", type=int, default=0, help="Stratified cap per --dir so large folders do not dominate small/govt folders")
+    ap.add_argument("--threads", type=int, default=4, help="CPU thread cap leaving cores free for live ERP/Postgres")
+    ap.add_argument("--patience", type=int, default=3, help="Early stopping patience (rounds without val_loss improvement)")
+    ap.add_argument("--version", default="3.0")
     ap.add_argument("--rounds", type=int, default=6)
     ap.add_argument("--epochs-per-round", type=int, default=3)
     ap.add_argument("--seed", type=int, default=20261229)
@@ -303,22 +325,33 @@ def main() -> None:
 
     random.seed(args.seed)
     torch.manual_seed(args.seed)
+    torch.set_num_threads(max(1, args.threads))
 
     seen_sha = set()
     train_samples, val_samples = [], []
     skipped_garbage = 0
-    cand_files: List[Path] = []
+    dir_counts: Dict[str, int] = {}
+    dir_buckets: List[Tuple[str, List[Path]]] = []
     for d in args.dir:
         dp = Path(d)
         if not dp.is_dir():
             continue
         it = dp.rglob("*") if args.recursive else dp.iterdir()
-        for fp in sorted(it):
-            if fp.is_file() and fp.suffix.lower() in {".pdf", ".jpg", ".jpeg", ".png", ".webp"}:
-                cand_files.append(fp)
-    random.Random(args.seed).shuffle(cand_files)
+        files = [fp for fp in sorted(it) if fp.is_file() and fp.suffix.lower() in {".pdf", ".jpg", ".jpeg", ".png", ".webp"}]
+        random.Random(args.seed).shuffle(files)
+        if args.per_dir_cap and args.per_dir_cap > 0:
+            files = files[: args.per_dir_cap]
+        dir_buckets.append((dp.name, files))
 
-    for fp in cand_files:
+    # Stratified round-robin sampling so smaller/government folders are guaranteed full representation!
+    cand_pairs: List[Tuple[str, Path]] = []
+    max_bucket_len = max((len(fl) for _, fl in dir_buckets), default=0)
+    for idx in range(max_bucket_len):
+        for dname, fl in dir_buckets:
+            if idx < len(fl):
+                cand_pairs.append((dname, fl[idx]))
+
+    for dname, fp in cand_pairs:
         if len(train_samples) + len(val_samples) >= max(20, args.max_docs):
             break
         try:
@@ -337,7 +370,8 @@ def main() -> None:
         if not is_gold_sample(tokens, tags):
             skipped_garbage += 1
             continue
-        rec = {"tokens": tokens, "bboxes": bboxes, "tags": tags, "thumb": thumb, "format": detect_format(full_text, is_img), "sha": sha}
+        rec = {"tokens": tokens, "bboxes": bboxes, "tags": tags, "thumb": thumb, "format": detect_format(full_text, is_img), "sha": sha, "sourceDir": dname}
+        dir_counts[dname] = dir_counts.get(dname, 0) + 1
         if int(sha[:4], 16) % 10 < 2:
             val_samples.append(rec)
         else:
@@ -362,6 +396,7 @@ def main() -> None:
     best_val_loss = float("inf")
     best_metrics: Dict = {}
     history = []
+    no_improve_rounds = 0
 
     for rnd in range(1, args.rounds + 1):
         # Shuffled random permutation every round!
@@ -400,19 +435,28 @@ def main() -> None:
         }
         history.append(row)
         print(f"Round {rnd}/{args.rounds} | trLoss={row['trainLoss']:.4f} vaLoss={row['valLoss']:.4f} | ent={row['trainEntityAcc']}%/{row['valEntityAcc']}% | tok={row['trainTokAcc']}%/{row['valTokAcc']}% | fmt={row['trainFmtAcc']}%/{row['valFmtAcc']}% | gap={gap}%", flush=True)
-        if va_loss < best_val_loss:
+        if va_loss < best_val_loss - 1e-4:
             best_val_loss = va_loss
             best_metrics = row
+            no_improve_rounds = 0
             Path(args.out_ckpt).parent.mkdir(parents=True, exist_ok=True)
             save_checkpoint(args.out_ckpt, tagger, clf)
+        else:
+            no_improve_rounds += 1
+            if args.patience > 0 and no_improve_rounds >= args.patience:
+                print(f"EARLY_STOP triggered at round {rnd} (no val_loss gain for {no_improve_rounds} rounds — anti-overfit guard)", flush=True)
+                break
 
     report = {
+        "version": args.version,
         "device": device,
+        "threads": args.threads,
         "uniqueTrainDocs": len(train_samples),
         "uniqueHoldoutDocs": len(val_samples),
+        "stratifiedDirCounts": dir_counts,
         "skippedGarbageOrUnreadable": skipped_garbage,
-        "rounds": args.rounds,
-        "epochsTotal": args.rounds * args.epochs_per_round,
+        "rounds": len(history),
+        "epochsTotal": len(history) * args.epochs_per_round,
         "bestHoldoutCheckpoint": args.out_ckpt,
         "bestMetrics": best_metrics,
         "overfitAlarm": bool(best_metrics.get("overfitGapPct", 0) > 8.0),
@@ -424,7 +468,7 @@ def main() -> None:
         clf_best = InvoiceFormatClassifierNet()
         tagger_best.load_state_dict(best_data["tagger_state"])
         clf_best.load_state_dict(best_data["format_state"])
-        export_portable_bundle(Path(args.export_portable_dir), Path(args.out_ckpt), tagger_best, clf_best, report)
+        export_portable_bundle(Path(args.export_portable_dir), Path(args.out_ckpt), tagger_best, clf_best, report, version=args.version)
     Path(args.out_report).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out_report).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print("=== PYTORCH TRAINING REPORT ===", flush=True)
