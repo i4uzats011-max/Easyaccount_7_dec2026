@@ -22,17 +22,15 @@ export type PartyGstRegistrationType =
   | "Overseas";
 export type GstBillAllocType = "NONE" | "New Ref" | "Agst Ref" | "Advance" | "On Account";
 
+// Simplified 3-choice Party Master registration selector; Composition/SEZ are auto-detected from fetched GSTIN data & tracked in gstin_status_history
 export const PARTY_GST_REG_OPTIONS: Array<{
   id: PartyGstRegistrationType;
   label: string;
   requiresGstin: boolean;
 }> = [
-  { id: "Regular", label: "GST Registered (Regular)", requiresGstin: true },
-  { id: "Composition", label: "Composition Dealer", requiresGstin: true },
-  { id: "SEZ", label: "SEZ Unit / Developer", requiresGstin: true },
+  { id: "Regular", label: "GST Registered (Auto Regular / Comp / SEZ)", requiresGstin: true },
   { id: "Unregistered", label: "Unregistered Party", requiresGstin: false },
-  { id: "Consumer", label: "Consumer (B2C)", requiresGstin: false },
-  { id: "Overseas", label: "Overseas (Foreign)", requiresGstin: false },
+  { id: "Overseas", label: "Overseas Party (Foreign)", requiresGstin: false },
 ];
 
 export interface PartyConfigLike {

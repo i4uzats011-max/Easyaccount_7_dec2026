@@ -2617,6 +2617,17 @@ export function SalesInvoiceStudio({
   const [newPartyMsmeActivity, setNewPartyMsmeActivity] = useState("");
   const [msmeVerifyBusy, setMsmeVerifyBusy] = useState(false);
   const [msmeVerifyHint, setMsmeVerifyHint] = useState<{ ok: boolean; text: string } | null>(null);
+  const [newPartyGstHistory, setNewPartyGstHistory] = useState<Array<{ taxpayerType: string; status: string; effectiveFrom: string; source: string }>>([]);
+  const [newPartyMsmeHistory, setNewPartyMsmeHistory] = useState<Array<{ classification_year?: string; enterprise_type?: string; classification_date?: string }>>([]);
+  const [partyExtraLocations, setPartyExtraLocations] = useState<Array<{ id: string; label: string; trade_name: string; address: string; state: string; pincode: string; country: string; gstin: string; taxpayer_type: string; gst_status: string; is_default: boolean }>>([]);
+  const [locDraftLabel, setLocDraftLabel] = useState("");
+  const [locDraftTradeName, setLocDraftTradeName] = useState("");
+  const [locDraftGstin, setLocDraftGstin] = useState("");
+  const [locDraftAddress, setLocDraftAddress] = useState("");
+  const [locDraftState, setLocDraftState] = useState("");
+  const [locDraftPincode, setLocDraftPincode] = useState("");
+  const [locDraftCountry, setLocDraftCountry] = useState("India");
+  const [locBusy, setLocBusy] = useState(false);
 
   const [showNewStockItemModal, setShowNewStockItemModal] = useState(false);
   const [editingStockItemId, setEditingStockItemId] = useState<string | null>(null);
@@ -4388,7 +4399,28 @@ export function SalesInvoiceStudio({
     );
     setNewPartyMsmeActivity(p.msme_activity_type || "");
     setMsmeVerifyHint(null);
+    setNewPartyGstHistory([]);
+    setNewPartyMsmeHistory([]);
+    setPartyExtraLocations([]);
     setShowNewPartyModal(true);
+    if (p.id && tenantId) {
+      void fetch(`/api/accounting/party-locations?tenantId=${encodeURIComponent(tenantId)}&partyId=${encodeURIComponent(p.id)}`)
+        .then((r) => r.json().catch(() => null))
+        .then((j) => {
+          if (j?.ok && Array.isArray(j.locations)) setPartyExtraLocations(j.locations);
+        })
+        .catch(() => {});
+    }
+    if (p.gstin && p.gstin.trim().length === 15) {
+      void fetch(`/api/gst/lookup?gstin=${encodeURIComponent(p.gstin.trim().toUpperCase())}&mode=local&tenantId=${encodeURIComponent(tenantId)}`)
+        .then((r) => r.json().catch(() => null))
+        .then((j) => {
+          if (j?.statusHistory && Array.isArray(j.statusHistory)) setNewPartyGstHistory(j.statusHistory);
+          if (j?.taxpayerType) setNewPartyTaxpayerType(String(j.taxpayerType));
+          if (j?.status) setNewPartyGstStatus(String(j.status));
+        })
+        .catch(() => {});
+    }
   }
 
   function applyStockItemToRow(rowId: string, it: InventoryItem, openAllocPopup = true) {
@@ -4785,7 +4817,14 @@ export function SalesInvoiceStudio({
         setNewPartyLegalName(legal);
       }
       if (json.status) setNewPartyGstStatus(String(json.status));
-      if (json.taxpayerType) setNewPartyTaxpayerType(String(json.taxpayerType));
+      if (json.taxpayerType) {
+        const tt = String(json.taxpayerType);
+        setNewPartyTaxpayerType(tt);
+        if (/composition/i.test(tt)) setNewPartyGstRegType("Composition");
+        else if (/\bsez\b|special\s+economic/i.test(tt)) setNewPartyGstRegType("SEZ");
+        else setNewPartyGstRegType("Regular");
+      }
+      if (Array.isArray(json.statusHistory)) setNewPartyGstHistory(json.statusHistory);
       if (json.address) setNewPartyAddress(String(json.address));
       if (json.stateName) setNewPartyState(String(json.stateName));
       if (json.pincode) setNewPartyPincode(String(json.pincode));
@@ -12543,6 +12582,9 @@ export function SalesInvoiceStudio({
                       setNewPartyMsmeType("Unknown");
                       setNewPartyMsmeActivity("");
                       setMsmeVerifyHint(null);
+                      setNewPartyGstHistory([]);
+                      setNewPartyMsmeHistory([]);
+                      setPartyExtraLocations([]);
                       setShowNewPartyModal(true);
                     }}
                     className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-indigo-200 bg-indigo-50/70 px-2 py-0.5 text-[11px] font-semibold text-[#4c3cce] hover:bg-indigo-100"
@@ -18886,38 +18928,50 @@ export function SalesInvoiceStudio({
                 <div className="flex flex-wrap gap-1.5">
                   {(
                     [
-                      ["Unregistered", "No GST (Unregistered / Consumer)"],
-                      ["Regular", "Yes — GST Registered (Auto-Fill)"],
-                      ["Composition", "Composition GSTIN"],
-                      ["Overseas", "Overseas / Foreign Party"],
+                      ["Unregistered", "Unregistered Party"],
+                      ["Regular", "GST Registered"],
+                      ["Overseas", "Overseas Party"],
                     ] as const
-                  ).map(([regVal, regLabel]) => (
-                    <button
-                      key={regVal}
-                      type="button"
-                      onClick={() => {
-                        setNewPartyGstRegType(regVal);
-                        if (regVal === "Unregistered" || regVal === "Overseas") {
-                          setNewPartyGstin("");
-                          setNewPartyGstStatus("");
-                          setPartyGstinHint(null);
-                        }
-                        if (regVal !== "Overseas" && newPartyCountry.trim().toLowerCase() !== "india") {
-                          setNewPartyCountry("India");
-                        }
-                        if (regVal === "Overseas" && newPartyCountry.trim().toLowerCase() === "india") {
-                          setNewPartyCountry("China");
-                        }
-                      }}
-                      className={`rounded-lg px-2.5 py-1 font-semibold border transition ${
-                        newPartyGstRegType === regVal
-                          ? "bg-[#4c3cce] text-white border-[#4c3cce]"
-                          : "bg-white text-slate-700 border-slate-300"
-                      }`}
-                    >
-                      {regLabel}
-                    </button>
-                  ))}
+                  ).map(([regVal, regLabel]) => {
+                    const isGstSelected =
+                      regVal === "Regular" &&
+                      (newPartyGstRegType === "Regular" ||
+                        newPartyGstRegType === "Composition" ||
+                        newPartyGstRegType === "SEZ");
+                    const isActive = isGstSelected || newPartyGstRegType === regVal;
+                    return (
+                      <button
+                        key={regVal}
+                        type="button"
+                        onClick={() => {
+                          setNewPartyGstRegType(regVal);
+                          if (regVal === "Unregistered" || regVal === "Overseas") {
+                            setNewPartyGstin("");
+                            setNewPartyGstStatus("");
+                            setNewPartyTaxpayerType("");
+                            setNewPartyGstHistory([]);
+                            setPartyGstinHint(null);
+                          }
+                          if (regVal !== "Overseas" && newPartyCountry.trim().toLowerCase() !== "india") {
+                            setNewPartyCountry("India");
+                          }
+                          if (regVal === "Overseas" && newPartyCountry.trim().toLowerCase() === "india") {
+                            setNewPartyCountry("China");
+                          }
+                        }}
+                        className={`rounded-lg px-2.5 py-1 font-semibold border transition ${
+                          isActive
+                            ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                            : "bg-white text-slate-700 border-slate-300"
+                        }`}
+                      >
+                        {regLabel}
+                        {regVal === "Regular" && (newPartyGstRegType === "Composition" || newPartyGstRegType === "SEZ")
+                          ? ` (${newPartyGstRegType})`
+                          : ""}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -19002,6 +19056,26 @@ export function SalesInvoiceStudio({
                   >
                     GST Status: {newPartyGstStatus} {newPartyTaxpayerType ? `(${newPartyTaxpayerType})` : ""}
                   </span>
+                )}
+                {newPartyGstHistory.length > 0 && (
+                  <div className="rounded-lg border border-slate-200 bg-white/90 px-2.5 py-1.5 text-[10px] space-y-0.5">
+                    <div className="font-bold text-slate-600 uppercase text-[9.5px]">
+                      GST Taxpayer Type &amp; Status History (Auto-Tracked)
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {newPartyGstHistory.slice(0, 6).map((h, hi) => (
+                        <span
+                          key={hi}
+                          className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[9.5px] text-slate-800"
+                        >
+                          {h.effectiveFrom || "—"}: <strong>{h.taxpayerType || "Regular"}</strong> /{" "}
+                          <span className={/active/i.test(h.status) ? "text-emerald-700 font-bold" : "text-rose-700 font-bold"}>
+                            {h.status || "Checked"}
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
                 )}
               </div>
               <div className="flex flex-wrap items-start gap-2">
@@ -19103,7 +19177,7 @@ export function SalesInvoiceStudio({
                     className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-bold text-slate-900"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-2 items-end">
                   <div>
                     <label className="block font-semibold text-slate-600 mb-0.5">
                       Unique Party / Ledger ID *
@@ -19265,10 +19339,14 @@ export function SalesInvoiceStudio({
                             if (j.enterpriseName && !newPartyName.trim()) {
                               setNewPartyName(String(j.enterpriseName));
                             }
+                            if (j.address && !newPartyAddress.trim()) setNewPartyAddress(String(j.address));
                             if (j.state && !newPartyState.trim()) setNewPartyState(String(j.state));
+                            if (j.pincode && !newPartyPincode.trim()) setNewPartyPincode(String(j.pincode));
+                            if (j.email && !newPartyEmail.trim()) setNewPartyEmail(String(j.email));
+                            if (Array.isArray(j.enterpriseTypeHistory)) setNewPartyMsmeHistory(j.enterpriseTypeHistory);
                             setMsmeVerifyHint({
                               ok: true,
-                              text: `Verified: ${j.enterpriseName || cleanReg}${j.enterpriseType ? ` • ${j.enterpriseType}` : ""}${j.activityType ? ` (${j.activityType})` : ""}`,
+                              text: `Verified${j.source === "DB_CACHE" ? " (Cached ₹0)" : ""}: ${j.enterpriseName || cleanReg}${j.enterpriseType ? ` • ${j.enterpriseType}` : ""}${j.activityType ? ` (${j.activityType})` : ""}`,
                             });
                           } else {
                             setMsmeVerifyHint({
@@ -19314,6 +19392,15 @@ export function SalesInvoiceStudio({
                     <div className={`text-[10px] font-semibold ${msmeVerifyHint.ok ? "text-emerald-700" : "text-amber-800"}`}>
                       {msmeVerifyHint.ok ? "✓ " : "⚠ "}
                       {msmeVerifyHint.text}
+                    </div>
+                  )}
+                  {newPartyMsmeHistory.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {newPartyMsmeHistory.slice(0, 6).map((mh, mi) => (
+                        <span key={mi} className="rounded border border-indigo-200 bg-white px-1.5 py-0.5 font-mono text-[9.5px] text-indigo-900">
+                          {mh.classification_year || mh.classification_date || "—"}: <strong>{mh.enterprise_type || "—"}</strong>
+                        </span>
+                      ))}
                     </div>
                   )}
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 border-t border-indigo-200/70">
@@ -19425,6 +19512,125 @@ export function SalesInvoiceStudio({
                   />
                 </div>
               </div>
+            </div>
+
+            {/* Multiple Party Names, Multiple GSTINs & Multiple Addresses (Same PAN = Consolidated Ledger) */}
+            <div className="mx-4 mb-4 rounded-xl border border-indigo-200 bg-indigo-50/30 p-3 space-y-2.5 text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-bold text-slate-900">
+                    Additional Party Names, GSTINs &amp; Addresses ({partyExtraLocations.length})
+                  </div>
+                  <div className="text-[10px] text-slate-600">
+                    Same 10-char PAN across multiple GSTINs / trade names automatically consolidates into one unified PAN ledger view.
+                  </div>
+                </div>
+                {newPartyPan.trim().length === 10 && (
+                  <span className="rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-800">
+                    PAN Group: {newPartyPan.trim().toUpperCase()}
+                  </span>
+                )}
+              </div>
+
+              {editingPartyId ? (
+                <>
+                  {partyExtraLocations.length > 0 && (
+                    <div className="space-y-1">
+                      {partyExtraLocations.map((loc) => (
+                        <div key={loc.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+                          <div className="min-w-0">
+                            <span className="font-bold text-slate-900">{loc.label}</span>
+                            {loc.trade_name && <span className="ml-1.5 text-slate-600">• {loc.trade_name}</span>}
+                            {loc.gstin && <span className="ml-1.5 font-mono text-[10px] font-bold text-[#4c3cce]">{loc.gstin}</span>}
+                            {loc.taxpayer_type && (
+                              <span className="ml-1 rounded bg-indigo-50 px-1 text-[9.5px] font-semibold text-indigo-800">
+                                {loc.taxpayer_type}{loc.gst_status ? ` / ${loc.gst_status}` : ""}
+                              </span>
+                            )}
+                            <div className="text-[10px] text-slate-500">
+                              {[loc.address, loc.state, loc.pincode, loc.country].filter(Boolean).join(", ") || "—"}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await fetch(`/api/accounting/party-locations?tenantId=${encodeURIComponent(tenantId)}&id=${encodeURIComponent(loc.id)}`, { method: "DELETE" });
+                              setPartyExtraLocations((prev) => prev.filter((x) => x.id !== loc.id));
+                            }}
+                            className="text-[10px] font-semibold text-rose-600 hover:underline"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-6 gap-1.5 pt-1">
+                    <input value={locDraftLabel} onChange={(e) => setLocDraftLabel(e.target.value)} placeholder="Label (e.g. Mumbai Branch)" className="rounded border border-slate-300 bg-white px-2 py-1 text-[10.5px]" />
+                    <input value={locDraftTradeName} onChange={(e) => setLocDraftTradeName(e.target.value)} placeholder="Alt Trade / Party Name" className="rounded border border-slate-300 bg-white px-2 py-1 text-[10.5px]" />
+                    <input value={locDraftGstin} onChange={(e) => setLocDraftGstin(e.target.value.toUpperCase())} maxLength={15} placeholder="Branch GSTIN (opt.)" className="rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[10.5px] uppercase" />
+                    <input value={locDraftAddress} onChange={(e) => setLocDraftAddress(e.target.value)} placeholder="Address" className="rounded border border-slate-300 bg-white px-2 py-1 text-[10.5px]" />
+                    <div className="flex gap-1">
+                      <input value={locDraftState} onChange={(e) => setLocDraftState(e.target.value)} placeholder="State" className="w-1/2 rounded border border-slate-300 bg-white px-1.5 py-1 text-[10.5px]" />
+                      <input value={locDraftPincode} onChange={(e) => setLocDraftPincode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="PIN" className="w-1/2 rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-[10.5px]" />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={locBusy || (!locDraftAddress.trim() && !locDraftGstin.trim() && !locDraftTradeName.trim())}
+                      onClick={async () => {
+                        setLocBusy(true);
+                        try {
+                          let tp = "";
+                          let st = "";
+                          const g = locDraftGstin.trim().toUpperCase();
+                          if (g.length === 15) {
+                            const lr = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(g)}&mode=local&tenantId=${encodeURIComponent(tenantId)}`).then((r) => r.json().catch(() => null));
+                            if (lr?.taxpayerType) tp = String(lr.taxpayerType);
+                            if (lr?.status) st = String(lr.status);
+                          }
+                          const res = await fetch("/api/accounting/party-locations", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              tenantId,
+                              partyId: editingPartyId,
+                              label: locDraftLabel.trim() || "Branch",
+                              tradeName: locDraftTradeName.trim(),
+                              gstin: g,
+                              address: locDraftAddress.trim(),
+                              state: locDraftState.trim(),
+                              pincode: locDraftPincode,
+                              country: locDraftCountry.trim() || "India",
+                              taxpayerType: tp,
+                              gstStatus: st,
+                            }),
+                          });
+                          const j = await res.json().catch(() => ({}));
+                          if (res.ok && j.location) {
+                            setPartyExtraLocations((prev) => [...prev, j.location]);
+                            setLocDraftLabel("");
+                            setLocDraftTradeName("");
+                            setLocDraftGstin("");
+                            setLocDraftAddress("");
+                            setLocDraftState("");
+                            setLocDraftPincode("");
+                            setLocDraftCountry("India");
+                          }
+                        } finally {
+                          setLocBusy(false);
+                        }
+                      }}
+                      className="rounded bg-[#4c3cce] px-2.5 py-1 text-[10.5px] font-bold text-white disabled:opacity-40"
+                    >
+                      {locBusy ? "Saving..." : "+ Add Branch"}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="text-[10px] text-slate-500">
+                  Save this party first to attach additional Trade Names, GSTINs, and Branch Addresses (same PAN automatically groups into one consolidated ledger).
+                </div>
+              )}
             </div>
 
             <div className="bg-slate-50 px-4 py-2.5 border-t flex justify-end gap-2">

@@ -4,6 +4,11 @@ import { db, entities } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { decryptSecret } from "@/lib/crypto";
+import {
+  getCachedUdyamProfile,
+  recordGstinStatusSnapshot,
+  saveCachedUdyamProfile,
+} from "@/lib/gstin-status-history";
 import { buildNicEwayBillPayload, callGstinApi } from "@/lib/gst";
 import {
   buildNicEinvoiceV11Payload,
@@ -1699,16 +1704,45 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
+
+      // Global DB Cache first -> ₹0 repeat API cost across all users & tenants!
+      if (!body.forceRefresh) {
+        const cached = await getCachedUdyamProfile(regNo);
+        if (cached && String(cached.enterprise_name || "").trim()) {
+          return NextResponse.json({
+            ok: true,
+            formatValid: true,
+            source: "DB_CACHE",
+            action: body.action,
+            regNo,
+            enterpriseName: String(cached.enterprise_name || ""),
+            enterpriseType: String(cached.enterprise_type || ""),
+            activityType: String(cached.activity_type || ""),
+            organizationType: String(cached.organization_type || ""),
+            address: String(cached.address || ""),
+            state: String(cached.state || ""),
+            pincode: String(cached.pincode || ""),
+            email: String(cached.email || ""),
+            dateOfReg: String(cached.date_of_reg || ""),
+            enterpriseTypeHistory: Array.isArray(cached.type_history) ? cached.type_history : [],
+            status: "Verified (Cached)",
+          });
+        }
+      }
+
       const res = await callGstinApi(`/v1/udyam/${encodeURIComponent(regNo)}`, "GET", undefined, effectiveApiKey);
       const rawObj = (res.data && typeof res.data === "object" ? res.data : {}) as Record<string, unknown>;
       const inner = (rawObj.data && typeof rawObj.data === "object" ? rawObj.data : rawObj) as Record<string, unknown>;
+      const profile = (inner.profile && typeof inner.profile === "object" ? inner.profile : {}) as Record<string, unknown>;
+      const offAddr = (inner.official_address && typeof inner.official_address === "object" ? inner.official_address : {}) as Record<string, unknown>;
+      const branches = Array.isArray(inner.branch_details) ? (inner.branch_details as Array<Record<string, unknown>>) : [];
       const pick = (...vals: unknown[]) =>
         String(vals.find((v) => v !== undefined && v !== null && String(v).trim() !== "") ?? "").trim();
+
       const rawType = pick(
+        profile.enterprise_type,
         inner.enterprise_type,
         inner.enterpriseType,
-        inner.social_category,
-        inner.category,
         inner.classification
       );
       const normType = /micro/i.test(rawType)
@@ -1718,7 +1752,13 @@ export async function POST(request: Request) {
           : /medium/i.test(rawType)
             ? "Medium"
             : "";
-      const rawAct = pick(inner.major_activity, inner.majorActivity, inner.activity_type, inner.activityType);
+      const rawAct = pick(
+        profile.major_activity,
+        inner.major_activity,
+        inner.majorActivity,
+        inner.activity_type,
+        inner.activityType
+      );
       const normAct = /manufactur/i.test(rawAct)
         ? "Manufacturing"
         : /trad/i.test(rawAct)
@@ -1727,30 +1767,74 @@ export async function POST(request: Request) {
             ? "Services"
             : "";
       const enterpriseName = pick(
+        profile.enterprise_name,
         inner.name_of_enterprise,
         inner.enterprise_name,
         inner.enterpriseName,
         inner.name,
         inner.legal_name
       );
-      const stateName = pick(inner.state, inner.state_name, inner.stateName);
-      const statusText = pick(inner.status, res.ok ? "Verified" : "Pending");
+      const organizationType = pick(profile.organization_type, inner.organization_type);
+      const addressParts = [
+        offAddr.flat,
+        offAddr.premises,
+        offAddr.block,
+        offAddr.road,
+        offAddr.village,
+        offAddr.city,
+        offAddr.district,
+      ]
+        .map((x) => String(x || "").trim())
+        .filter(Boolean);
+      const fullAddress = Array.from(new Set(addressParts)).join(", ");
+      const stateName = pick(offAddr.state, branches[0]?.state, inner.state, inner.state_name, inner.stateName);
+      const pincode = pick(offAddr.pincode, branches[0]?.pincode).replace(/\D/g, "").slice(0, 6);
+      const email = pick(offAddr.email);
+      const dateOfReg = pick(inner.date_of_reg);
+      const typeHistory = Array.isArray(inner.enterprise_type_history) ? inner.enterprise_type_history : [];
+      const foundOk = Boolean(res.ok && rawObj.found !== false && (enterpriseName || normType));
+
+      if (foundOk) {
+        await saveCachedUdyamProfile({
+          regNo,
+          enterpriseName,
+          enterpriseType: normType,
+          activityType: normAct,
+          organizationType,
+          address: fullAddress,
+          state: stateName,
+          pincode,
+          email,
+          dateOfReg,
+          typeHistory,
+          rawPayload: res.data,
+        });
+      }
+
       return NextResponse.json(
         {
-          ok: res.ok || testMode,
+          ok: foundOk || testMode,
           formatValid: true,
+          source: "GSTIN_API_KEY",
           action: body.action,
           regNo,
           enterpriseName,
           enterpriseType: normType,
           activityType: normAct,
+          organizationType,
+          address: fullAddress,
           state: stateName,
-          status: statusText,
+          pincode,
+          email,
+          dateOfReg,
+          enterpriseTypeHistory: typeHistory,
+          branches,
+          status: foundOk ? "Verified" : "Not Found",
           verifiedAt: new Date().toISOString(),
           gspResponse: res.data,
-          error: !res.ok && !testMode ? String(rawObj.error || rawObj.message || "Udyam portal verification unavailable; format is valid.") : undefined,
+          error: !foundOk && !testMode ? String(rawObj.error || rawObj.message || "Udyam record not found on portal.") : undefined,
         },
-        { status: res.ok || testMode ? 200 : res.status >= 400 ? res.status : 400 }
+        { status: foundOk || testMode ? 200 : res.status >= 400 ? res.status : 404 }
       );
     }
 

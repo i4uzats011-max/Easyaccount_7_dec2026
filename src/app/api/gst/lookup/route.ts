@@ -5,6 +5,7 @@ import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { lookupGstin, validateGstinOrPanZeroToken } from "@/lib/gst";
 import { verifyGstinCacheFirst } from "@/lib/gstin-cache-verifier";
+import { getGstinStatusHistory, recordGstinStatusSnapshot } from "@/lib/gstin-status-history";
 
 export async function GET(request: Request) {
   await connection();
@@ -42,6 +43,7 @@ export async function GET(request: Request) {
         .where(eq(gstinDirectoryCache.gstin, gstin))
         .limit(1);
       if (dirHit) {
+        const statusHistory = await getGstinStatusHistory(gstin);
         return NextResponse.json({
           ...offline,
           ok: true,
@@ -55,6 +57,7 @@ export async function GET(request: Request) {
           pan: dirHit.pan || gstin.slice(2, 12),
           status: dirHit.status || "Active",
           taxpayerType: dirHit.taxpayer_type || "",
+          statusHistory,
         });
       }
 
@@ -181,11 +184,20 @@ export async function GET(request: Request) {
     } catch {
       // Cache persistence is best-effort
     }
+    await recordGstinStatusSnapshot({
+      gstin: result.gstin,
+      taxpayerType: result.taxpayerType,
+      status: result.status,
+      effectiveFrom: result.regDate,
+      source: "GSTIN_API",
+    });
   }
+  const statusHistory = result.ok ? await getGstinStatusHistory(gstin) : [];
   return NextResponse.json(
     {
       ...offline,
       ...result,
+      statusHistory,
       source: "GSTIN_API_KEY",
     },
     { status: result.ok ? 200 : 400 }
@@ -315,6 +327,14 @@ export async function POST(request: Request) {
       },
     });
 
+  await recordGstinStatusSnapshot({
+    gstin,
+    taxpayerType: mergedType,
+    status: mergedStatus,
+    source: "PORTAL_SMART_PASTE",
+  });
+  const statusHistory = await getGstinStatusHistory(gstin);
+
   return NextResponse.json({
     ...offline,
     ok: true,
@@ -328,6 +348,7 @@ export async function POST(request: Request) {
     pincode: mergedPincode,
     pan: mergedPan,
     status: mergedStatus,
+    statusHistory,
     taxpayerType: mergedType,
   });
 }
