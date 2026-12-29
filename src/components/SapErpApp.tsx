@@ -144,6 +144,7 @@ import {
 } from "@/lib/gst-journal-payment";
 const SalesInvoiceStudio = dynamic(() => import("./SalesInvoiceStudio").then((m) => m.SalesInvoiceStudio), { ssr: false, loading: TabLoadingCard });
 const SmartErpChatbot = dynamic(() => import("./SmartErpChatbot").then((m) => m.SmartErpChatbot), { ssr: false });
+const QuickBankEntryModal = dynamic(() => import("./QuickBankEntryModal").then((m) => m.QuickBankEntryModal), { ssr: false });
 const DualAnomalyMonitorPanel = dynamic(() => import("./DualAnomalyMonitorPanel").then((m) => m.DualAnomalyMonitorPanel), { ssr: false, loading: TabLoadingCard });
 const RegulatoryNewsPanel = dynamic(() => import("./RegulatoryNewsPanel").then((m) => m.RegulatoryNewsPanel), { ssr: false, loading: TabLoadingCard });
 const DashboardBusinessStats = dynamic(() => import("./DashboardBusinessStats").then((m) => m.DashboardBusinessStats), { ssr: false, loading: TabLoadingCard });
@@ -432,7 +433,15 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [bank2aBusy, setBank2aBusy] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [showQuickBankModal, setShowQuickBankModal] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  // Auto-dismiss entry-saved confirmation toast after 9s (user can also dismiss anytime)
+  useEffect(() => {
+    if (!statusBanner) return;
+    const t = setTimeout(() => setStatusBanner(null), 9000);
+    return () => clearTimeout(t);
+  }, [statusBanner]);
 
   // Onboarding
   const [orgName, setOrgName] = useState("");
@@ -3050,6 +3059,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             >
               <BookOpen className="h-3.5 w-3.5" />
               <span>Ledgers</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowQuickBankModal(true)}
+              className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+              title="Easy Bank Entry — Payment / Receipt / Contra"
+            >
+              + Bank Entry
             </button>
             <button
               type="button"
@@ -7977,6 +7994,49 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 ))}
             </div>
           </div>
+        </div>
+      )}
+
+      {showQuickBankModal && (
+        <QuickBankEntryModal
+          open={showQuickBankModal}
+          onClose={() => setShowQuickBankModal(false)}
+          tenantId={data.activeTenant.id}
+          entities={entities}
+          defaultEntityId={selectedEntityId}
+          accounts={data.workspace?.chartOfAccounts ?? []}
+          onSaved={(msg) => setStatusBanner(msg)}
+          onReload={reloadWorkspace}
+        />
+      )}
+
+      {/* Global Floating Entry-Saved Confirmation Card (visible even when scrolled down!) */}
+      {statusBanner && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[120] w-[92vw] max-w-lg rounded-2xl border-2 border-emerald-500 bg-emerald-600 text-white shadow-2xl px-4 py-3 flex items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <CheckCircle2 className="h-5 w-5 text-emerald-100 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold tracking-wide uppercase text-emerald-100">
+                {/saved|posted|created|entry|voucher|recorded|imported|archived/i.test(statusBanner)
+                  ? "✓ Your entry is saved!"
+                  : "✓ Done!"}
+              </div>
+              <div className="text-xs font-semibold leading-snug break-words">
+                {statusBanner}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStatusBanner(null)}
+            className="shrink-0 rounded-lg bg-white/20 hover:bg-white/30 px-3 py-1.5 text-[11px] font-bold"
+          >
+            OK
+          </button>
         </div>
       )}
 
