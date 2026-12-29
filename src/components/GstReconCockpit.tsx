@@ -262,6 +262,22 @@ export function GstReconCockpit({
   const [regDateDraft, setRegDateDraft] = useState("");
   const [regDateBusy, setRegDateBusy] = useState(false);
   const [regClampNotice, setRegClampNotice] = useState<string | null>(null);
+  const fromDatePickerRef = useRef<HTMLInputElement | null>(null);
+  const toDatePickerRef = useRef<HTMLInputElement | null>(null);
+  const regDatePickerRef = useRef<HTMLInputElement | null>(null);
+  const openNativePicker = (el: HTMLInputElement | null) => {
+    if (!el) return;
+    try {
+      if (typeof (el as HTMLInputElement & { showPicker?: () => void }).showPicker === "function") {
+        (el as HTMLInputElement & { showPicker: () => void }).showPicker();
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
+    el.focus();
+    el.click();
+  };
   useEffect(() => {
     const clean = parseGstDateToIso(gstRegistrationDate) || "";
     setEntityRegDate(clean);
@@ -1466,13 +1482,35 @@ export function GstReconCockpit({
           {editingRegDate && (
             <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 flex flex-wrap items-center gap-2 text-[11px]">
               <span className="font-bold text-amber-950">Lock GST API Start Date to Registration Date:</span>
-              <input
-                type="text"
-                value={regDateDraft}
-                onChange={(e) => setRegDateDraft(e.target.value)}
-                placeholder="DD-MM-YYYY or YYYY-MM-DD"
-                className="rounded border border-amber-300 bg-white px-2 py-1 font-mono text-xs w-40"
-              />
+              <div className="flex items-center rounded border border-amber-300 bg-white overflow-hidden">
+                <input
+                  type="text"
+                  value={regDateDraft}
+                  onChange={(e) => setRegDateDraft(e.target.value)}
+                  placeholder="DD-MM-YYYY or YYYY-MM-DD"
+                  className="px-2 py-1 font-mono text-xs w-36 outline-none bg-transparent"
+                />
+                <button
+                  type="button"
+                  onClick={() => openNativePicker(regDatePickerRef.current)}
+                  className="relative px-2 py-1 text-amber-800 hover:bg-amber-100 border-l border-amber-200 cursor-pointer"
+                  title="Pick GST Registration Date from calendar"
+                >
+                  <Calendar className="h-3.5 w-3.5" />
+                  <input
+                    ref={regDatePickerRef}
+                    type="date"
+                    min="2017-07-01"
+                    max={istPeriodDefaults.currentMonthEndIso}
+                    value={parseGstDateToIso(regDateDraft) || ""}
+                    onChange={(e) => {
+                      if (e.target.value) setRegDateDraft(isoToGstDmy(e.target.value));
+                    }}
+                    className="sr-only"
+                    aria-label="Pick GST Registration Date"
+                  />
+                </button>
+              </div>
               <button
                 type="button"
                 disabled={regDateBusy}
@@ -1566,11 +1604,19 @@ export function GstReconCockpit({
                   placeholder="DD-MM-YYYY (e.g. 01-04-2026)"
                   className="w-full min-w-0 px-2.5 py-1.5 font-mono text-xs outline-none bg-transparent"
                 />
-                <label className="relative px-2 py-1.5 cursor-pointer text-[#4c3cce] hover:bg-indigo-50 border-l border-slate-200 shrink-0" title="Pick From Date from calendar">
+                <button
+                  type="button"
+                  onClick={() => openNativePicker(fromDatePickerRef.current)}
+                  className="relative inline-flex items-center gap-1 px-2 py-1.5 cursor-pointer text-[#4c3cce] hover:bg-indigo-50 border-l border-slate-200 shrink-0 text-[10px] font-bold"
+                  title="Click to pick From Date from calendar"
+                >
                   <Calendar className="h-3.5 w-3.5" />
+                  <span>Pick</span>
                   <input
+                    ref={fromDatePickerRef}
                     type="date"
                     min={effectiveMinMeta.minIsoDate}
+                    max={istPeriodDefaults.currentMonthEndIso}
                     value={exchangeFromIso}
                     onChange={(e) => {
                       if (e.target.value) {
@@ -1585,13 +1631,36 @@ export function GstReconCockpit({
                         );
                       }
                     }}
-                    className="absolute inset-0 opacity-0 cursor-pointer"
+                    className="sr-only"
                     aria-label="Pick From Date from calendar"
                   />
-                </label>
+                </button>
               </div>
-              <div className={`text-[10px] mt-0.5 font-mono ${regClampNotice ? "text-amber-700 font-semibold" : fromTextValid ? "text-slate-500" : "text-rose-600 font-semibold"}`}>
-                {regClampNotice || (fromTextValid ? `Period: ${exchangeFromPeriod} (${mmYyyyToLabel(exchangeFromPeriod)})` : "Use DD-MM-YYYY, 1-4-26, Apr-26, or calendar")}
+              <div className="text-[10px] mt-0.5 font-mono space-y-0.5">
+                <div className={regClampNotice ? "text-amber-700 font-semibold" : fromTextValid ? "text-slate-500" : "text-rose-600 font-semibold"}>
+                  {regClampNotice || (fromTextValid ? `Period: ${exchangeFromPeriod} (${mmYyyyToLabel(exchangeFromPeriod)})` : "Use DD-MM-YYYY, 1-4-26, Apr-26, or Pick")}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[9.5px] text-amber-900">
+                  <span>
+                    {effectiveMinMeta.source === "REG_DATE"
+                      ? `Min (Reg. Date): ${isoToGstDmy(effectiveMinMeta.minIsoDate)}`
+                      : effectiveMinMeta.source === "GSTR2B_LAUNCH"
+                        ? `Min (2B Launch): 01-08-2020`
+                        : `Min (GST Launch): 01-07-2017`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRegClampNotice(null);
+                      setExchangeFromIso(effectiveMinMeta.minIsoDate);
+                      setExchangeFromText(isoToDmy(effectiveMinMeta.minIsoDate));
+                    }}
+                    className="font-bold text-[#4c3cce] hover:underline"
+                    title="Auto-fill start date to earliest allowed date"
+                  >
+                    Fill Earliest
+                  </button>
+                </div>
               </div>
             </div>
             <div>
@@ -1608,29 +1677,59 @@ export function GstReconCockpit({
                   }}
                   onBlur={() => {
                     const iso = parseFlexibleDateToIso(exchangeToText, "end");
-                    if (iso) { setExchangeToIso(iso); setExchangeToText(isoToDmy(iso)); }
+                    if (iso) {
+                      const capped = iso > istPeriodDefaults.currentMonthEndIso ? istPeriodDefaults.currentMonthEndIso : iso;
+                      setExchangeToIso(capped);
+                      setExchangeToText(isoToDmy(capped));
+                    }
                   }}
                   placeholder="DD-MM-YYYY (e.g. 31-12-2026)"
                   className="w-full min-w-0 px-2.5 py-1.5 font-mono text-xs outline-none bg-transparent"
                 />
-                <label className="relative px-2 py-1.5 cursor-pointer text-[#4c3cce] hover:bg-indigo-50 border-l border-slate-200 shrink-0" title="Pick To Date from calendar">
+                <button
+                  type="button"
+                  onClick={() => openNativePicker(toDatePickerRef.current)}
+                  className="relative inline-flex items-center gap-1 px-2 py-1.5 cursor-pointer text-[#4c3cce] hover:bg-indigo-50 border-l border-slate-200 shrink-0 text-[10px] font-bold"
+                  title="Click to pick To Date from calendar"
+                >
                   <Calendar className="h-3.5 w-3.5" />
+                  <span>Pick</span>
                   <input
+                    ref={toDatePickerRef}
                     type="date"
+                    min={effectiveMinMeta.minIsoDate}
+                    max={istPeriodDefaults.currentMonthEndIso}
                     value={exchangeToIso}
                     onChange={(e) => {
                       if (e.target.value) {
-                        setExchangeToIso(e.target.value);
-                        setExchangeToText(isoToDmy(e.target.value));
+                        const capped = e.target.value > istPeriodDefaults.currentMonthEndIso ? istPeriodDefaults.currentMonthEndIso : e.target.value;
+                        setExchangeToIso(capped);
+                        setExchangeToText(isoToDmy(capped));
                       }
                     }}
-                    className="absolute inset-0 opacity-0 cursor-pointer"
+                    className="sr-only"
                     aria-label="Pick To Date from calendar"
                   />
-                </label>
+                </button>
               </div>
-              <div className={`text-[10px] mt-0.5 font-mono ${toTextValid ? "text-slate-500" : "text-rose-600 font-semibold"}`}>
-                {toTextValid ? `Period: ${exchangeToPeriod} (${mmYyyyToLabel(exchangeToPeriod)})` : "Use DD-MM-YYYY, 31-12-26, Dec-26, or calendar"}
+              <div className="text-[10px] mt-0.5 font-mono space-y-0.5">
+                <div className={toTextValid ? "text-slate-500" : "text-rose-600 font-semibold"}>
+                  {toTextValid ? `Period: ${exchangeToPeriod} (${mmYyyyToLabel(exchangeToPeriod)})` : "Use DD-MM-YYYY, 31-12-26, Dec-26, or Pick"}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[9.5px] text-emerald-800">
+                  <span>Max (Current Month): {isoToDmy(istPeriodDefaults.currentMonthEndIso)}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExchangeToIso(istPeriodDefaults.currentMonthEndIso);
+                      setExchangeToText(isoToDmy(istPeriodDefaults.currentMonthEndIso));
+                    }}
+                    className="font-bold text-[#4c3cce] hover:underline"
+                    title="Auto-fill end date to latest allowed month"
+                  >
+                    Fill Latest
+                  </button>
+                </div>
               </div>
             </div>
             <div className="sm:pt-5">
@@ -2343,20 +2442,38 @@ export function GstReconCockpit({
             </div>
           )}
 
-          {reconStage !== "summary" && reconStage !== "periods" && (
+          {reconStage !== "summary" && reconStage !== "periods" && (() => {
+            const bCounts = {
+              ALL: sectionScopedRows.length,
+              RECONCILED: 0,
+              NOT_MATCHED: 0,
+              PERIOD_MISMATCH: 0,
+              BOOKS_ONLY: 0,
+              PORTAL_ONLY: 0,
+              UNCERTAIN: 0,
+            };
+            for (const r of sectionScopedRows) {
+              if (r.bucket === "RECONCILED") bCounts.RECONCILED += 1;
+              if (r.bucket === "MISMATCHED" || r.bucket === "PERIOD_MISMATCH" || r.bucket === "MASTER_CONFLICT") bCounts.NOT_MATCHED += 1;
+              if (r.bucket === "PERIOD_MISMATCH") bCounts.PERIOD_MISMATCH += 1;
+              if (r.bucket === "BOOKS_ONLY") bCounts.BOOKS_ONLY += 1;
+              if (r.bucket === "PORTAL_ONLY") bCounts.PORTAL_ONLY += 1;
+              if (r.bucket === "UNCERTAIN" || r.bucket === "MASTER_CONFLICT") bCounts.UNCERTAIN += 1;
+            }
+            return (
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-1.5">
-              <button type="button" onClick={() => { if (reconStage === "voucher" && activeSectionObj) { setReconStage("party"); setRegisterViewMode("party"); setSearchQuery(""); } else { setReconStage("summary"); setSectionFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); } }} className="rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 px-2.5 py-1 font-bold text-slate-800">
+              <button type="button" onClick={() => { if (reconStage === "voucher" && activeSectionObj) { setReconStage("party"); setRegisterViewMode("party"); setSearchQuery(""); } else { setReconStage("summary"); setSectionFilter("ALL"); setBucketFilter("ALL"); setCategoryFilter("ALL"); setSearchQuery(""); } }} className="rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 px-2.5 py-1 font-bold text-slate-800">
                 ← Back
               </button>
               {([
-                ["ALL", "All"],
-                ["RECONCILED", "Matched ✓"],
-                ["NOT_MATCHED", "Not Matched ✗"],
-                ["PERIOD_MISMATCH", "Period Diff"],
-                ["BOOKS_ONLY", "Only Books"],
-                ["PORTAL_ONLY", "Only Portal"],
-                ["UNCERTAIN", "Uncertain (Fix)"],
+                ["ALL", `All (${bCounts.ALL})`],
+                ["RECONCILED", `Matched ✓ (${bCounts.RECONCILED})`],
+                ["NOT_MATCHED", `Not Matched ✗ (${bCounts.NOT_MATCHED})`],
+                ["PERIOD_MISMATCH", `Period Diff (${bCounts.PERIOD_MISMATCH})`],
+                ["BOOKS_ONLY", `Only Books (${bCounts.BOOKS_ONLY})`],
+                ["PORTAL_ONLY", `Only Portal (${bCounts.PORTAL_ONLY})`],
+                ["UNCERTAIN", `Uncertain (Fix) (${bCounts.UNCERTAIN})`],
               ] as const).map(([b, lbl]) => (
                 <button key={b} type="button" onClick={() => { setBucketFilter(b); setReconStage("voucher"); setRegisterViewMode("voucher"); }} className={`rounded-full px-2.5 py-1 font-semibold border transition ${bucketFilter === b ? (b === "RECONCILED" ? "bg-emerald-600 text-white border-emerald-600" : b === "NOT_MATCHED" ? "bg-rose-600 text-white border-rose-600" : b === "PERIOD_MISMATCH" ? "bg-purple-600 text-white border-purple-600" : "bg-[#4c3cce] text-white border-[#4c3cce]") : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"}`}>
                   {lbl}
@@ -2365,7 +2482,8 @@ export function GstReconCockpit({
             </div>
             <div className="text-[11px] text-slate-500">Shown: <strong className="text-slate-900">{filteredRows.length}</strong> / {periodScopedRows.length} · All Active: <strong>{report.totalActiveVouchers}</strong> · Cancelled/Opt Excluded: <strong>{report.excludedCount}</strong></div>
           </div>
-          )}
+            );
+          })()}
           {/* Uncertain Fix Inline Modal */}
           {editingUncertainRow && (
             <div className="rounded-xl border border-orange-300 bg-orange-50/90 p-4 space-y-3 text-xs">

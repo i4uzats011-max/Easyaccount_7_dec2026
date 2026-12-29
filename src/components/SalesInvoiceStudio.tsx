@@ -979,8 +979,33 @@ export function SalesInvoiceStudio({
   const [boeFineInr, setBoeFineInr] = useState("");
   const [boeExplicitIgstInr, setBoeExplicitIgstInr] = useState("");
   const [boeChallanNo, setBoeChallanNo] = useState("");
-  const [exportTaxMode, setExportTaxMode] = useState<"LUT_ZERO" | "WITH_IGST">("LUT_ZERO");
+  const [exportTaxMode, setExportTaxMode] = useState<"LUT_ZERO" | "WITH_IGST" | "SEZWP" | "SEZWOP">("LUT_ZERO");
   const [shippingBillNo, setShippingBillNo] = useState("");
+  const [shippingBillDate, setShippingBillDate] = useState("");
+  const [exportPortCode, setExportPortCode] = useState("");
+  const [exportPortAddress, setExportPortAddress] = useState("");
+  const [exportPortOfDischarge, setExportPortOfDischarge] = useState("");
+  const [destinationCountry, setDestinationCountry] = useState("");
+  const [lutBondNo, setLutBondNo] = useState("");
+  const [incoterms, setIncoterms] = useState("");
+  const [vesselFlightNo, setVesselFlightNo] = useState("");
+  const [containerSealNo, setContainerSealNo] = useState("");
+  const [exportBlAwbNo, setExportBlAwbNo] = useState("");
+  const [exportBlAwbDate, setExportBlAwbDate] = useState("");
+  const [exportIecNo, setExportIecNo] = useState("");
+  const [showMoreExportFields, setShowMoreExportFields] = useState(false);
+  // TallyPrime-style optional Domestic & Export Sales Bill / Order / Dispatch fields
+  const [buyerCountry, setBuyerCountry] = useState("India");
+  const [poDate, setPoDate] = useState("");
+  const [eoNo, setEoNo] = useState("");
+  const [eoDate, setEoDate] = useState("");
+  const [deliveryNoteNo, setDeliveryNoteNo] = useState("");
+  const [deliveryNoteDate, setDeliveryNoteDate] = useState("");
+  const [dispatchDocNo, setDispatchDocNo] = useState("");
+  const [paymentMode, setPaymentMode] = useState("");
+  const [termsOfDelivery, setTermsOfDelivery] = useState("");
+  const [dispatchDestination, setDispatchDestination] = useState("");
+  const [lrDate, setLrDate] = useState("");
   const [customsDateTime, setCustomsDateTime] = useState(() => {
     const ist = new Date(Date.now() + 330 * 60_000);
     const pad = (n: number) => String(n).padStart(2, "0");
@@ -3126,6 +3151,53 @@ export function SalesInvoiceStudio({
     features.invoiceFormatConfig?.companyPhone,
   ]);
 
+  // Hydrate optional Sales Order / Dispatch / Export metadata saved in import_document_archives JSONB when altering a Sales voucher
+  useEffect(() => {
+    if (!alteringVoucher?.id || !tenantId || alteringVoucher.voucher_type !== "SALES") return;
+    let cancelled = false;
+    fetch(
+      `/api/accounting/vouchers?tenantId=${encodeURIComponent(tenantId)}&voucherId=${encodeURIComponent(alteringVoucher.id)}`
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (cancelled || !j?.salesOrderMeta || typeof j.salesOrderMeta !== "object") return;
+        const m = j.salesOrderMeta as Record<string, string>;
+        if (m.buyerCountry) setBuyerCountry(m.buyerCountry);
+        if (m.poNo) setReferenceNo(m.poNo);
+        if (m.poDate) setPoDate(m.poDate);
+        if (m.eoNo) setEoNo(m.eoNo);
+        if (m.eoDate) setEoDate(m.eoDate);
+        if (m.deliveryNoteNo) setDeliveryNoteNo(m.deliveryNoteNo);
+        if (m.deliveryNoteDate) setDeliveryNoteDate(m.deliveryNoteDate);
+        if (m.dispatchDocNo) setDispatchDocNo(m.dispatchDocNo);
+        if (m.paymentMode) setPaymentMode(m.paymentMode);
+        if (m.termsOfDelivery) setTermsOfDelivery(m.termsOfDelivery);
+        if (m.destination) setDispatchDestination(m.destination);
+        if (m.lrNo) setLrNo(m.lrNo);
+        if (m.lrDate) setLrDate(m.lrDate);
+        if (m.exportTreatment && ["LUT_ZERO", "WITH_IGST", "SEZWP", "SEZWOP"].includes(m.exportTreatment)) {
+          setExportTaxMode(m.exportTreatment as typeof exportTaxMode);
+        }
+        if (m.shippingBillNo) setShippingBillNo(m.shippingBillNo);
+        if (m.shippingBillDate) setShippingBillDate(m.shippingBillDate);
+        if (m.portCode) setExportPortCode(m.portCode);
+        if (m.portAddress) setExportPortAddress(m.portAddress);
+        if (m.portOfDischarge) setExportPortOfDischarge(m.portOfDischarge);
+        if (m.destinationCountry) setDestinationCountry(m.destinationCountry);
+        if (m.lutBondNo) setLutBondNo(m.lutBondNo);
+        if (m.incoterms) setIncoterms(m.incoterms);
+        if (m.vesselFlightNo) setVesselFlightNo(m.vesselFlightNo);
+        if (m.containerSealNo) setContainerSealNo(m.containerSealNo);
+        if (m.blAwbNo) setExportBlAwbNo(m.blAwbNo);
+        if (m.blAwbDate) setExportBlAwbDate(m.blAwbDate);
+        if (m.iecNo) setExportIecNo(m.iecNo);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [alteringVoucher?.id, alteringVoucher?.voucher_type, tenantId]);
+
   const alterKey = alteringVoucher
     ? `${alteringVoucher.id}::${alteringInventoryLines.length}::${alteringLines.length}`
     : null;
@@ -3267,8 +3339,21 @@ export function SalesInvoiceStudio({
     } else if (alteringVoucher.voucher_type === "SALES" && alterIsExp) {
       setSelectedSeriesId("export_sez");
       setShippingBillNo(alteringVoucher.bill_of_lading_no || alteringVoucher.bill_of_entry_no || "");
+      setShippingBillDate(alteringVoucher.bill_of_lading_date || "");
+      setExportPortCode(alteringVoucher.port_code || "");
+      setExportPortAddress(ICD_PORT_DIRECTORY[(alteringVoucher.port_code || "").trim().toUpperCase()]?.addr1 || "");
+      if (alteringVoucher.country_of_residence && alteringVoucher.country_of_residence !== "India" && alteringVoucher.country_of_residence !== "Overseas") {
+        setDestinationCountry(alteringVoucher.country_of_residence);
+        setBuyerCountry(alteringVoucher.country_of_residence);
+      }
       setExportTaxMode(
-        Number(alteringVoucher.gst_amount || 0) > 0 || alterSec === "EXPWP" ? "WITH_IGST" : "LUT_ZERO"
+        alterSec === "SEZWP"
+          ? "SEZWP"
+          : alterSec === "SEZWOP"
+            ? "SEZWOP"
+            : Number(alteringVoucher.gst_amount || 0) > 0 || alterSec === "EXPWP"
+              ? "WITH_IGST"
+              : "LUT_ZERO"
       );
     }
     setPaymentTermsDays(
@@ -3677,11 +3762,17 @@ export function SalesInvoiceStudio({
       : buyerState || GST_STATE_NAMES[ownState] || "Delhi";
 
   const computed = useMemo(() => {
+    const isExportTaxableMode =
+      isSales &&
+      (enableImportExport || activeSeries.id === "export_sez") &&
+      (exportTaxMode === "WITH_IGST" || exportTaxMode === "SEZWP");
     const isBillOfSupply =
       !isGstActive ||
       isCommercialNote ||
-      activeSeries.docType === "BILL_OF_SUPPLY" ||
-      (isSales && (enableImportExport || activeSeries.id === "export_sez") && exportTaxMode === "LUT_ZERO");
+      (!isExportTaxableMode && activeSeries.docType === "BILL_OF_SUPPLY") ||
+      (isSales &&
+        (enableImportExport || activeSeries.id === "export_sez") &&
+        (exportTaxMode === "LUT_ZERO" || exportTaxMode === "SEZWOP"));
 
     const fxRateSafe = activeCurrency.isSecondary ? Math.max(0.0001, activeCurrency.rateToPrimary) : 1;
     const rowDetails = rows.map((r) => {
@@ -4484,6 +4575,12 @@ export function SalesInvoiceStudio({
     setPartyEmail(p.email || "");
     setPartyGstin(p.gstin || "");
     setPartyPan(p.pan || (p.gstin ? p.gstin.slice(2, 12) : ""));
+    const pCountry = normalizeCountryOption(p.country_of_residence || (derivedReg === "Overseas" ? "" : "India"));
+    setBuyerCountry(derivedReg === "Overseas" && pCountry === "India" ? "" : pCountry);
+    if (isSales && (derivedReg === "Overseas" || (pCountry && pCountry !== "India"))) {
+      setDestinationCountry(pCountry === "India" ? "" : pCountry);
+      setEnableImportExport(true);
+    }
     setBuyerAddress(p.address || "");
     if (p.state) setBuyerState(p.state);
     applyPartyAccountingRules({
@@ -5839,10 +5936,50 @@ export function SalesInvoiceStudio({
           isImport: Boolean(voucherType === "PURCHASE" && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))),
           billOfEntryNo: voucherType === "PURCHASE" && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim())) ? boeNumber.trim() : "",
           billOfEntryDate: voucherType === "PURCHASE" && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim())) ? (boeDate.trim() || postingDate) : "",
-          portCode: isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()) ? boePortCode.trim().toUpperCase() : "",
-          billOfLadingNo: isSales && isImportExportContext ? shippingBillNo.trim() : boeBlNo.trim(),
-          billOfLadingDate: !isSales ? boeBlDate.trim() : "",
+          portCode:
+            isSales && (isImportExportContext || activeSeries.id === "export_sez")
+              ? (exportPortCode || boePortCode).trim().toUpperCase()
+              : isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim())
+                ? boePortCode.trim().toUpperCase()
+                : "",
+          billOfLadingNo: isSales && (isImportExportContext || activeSeries.id === "export_sez") ? shippingBillNo.trim() : boeBlNo.trim(),
+          billOfLadingDate: isSales && (isImportExportContext || activeSeries.id === "export_sez") ? shippingBillDate.trim() : (!isSales ? boeBlDate.trim() : ""),
           importArchiveId: importArchiveId || undefined,
+          salesOrderMeta: isSales
+            ? {
+                buyerCountry: buyerCountry.trim() || "India",
+                poNo: referenceNo.trim(),
+                poDate: poDate.trim(),
+                eoNo: eoNo.trim(),
+                eoDate: eoDate.trim(),
+                deliveryNoteNo: deliveryNoteNo.trim(),
+                deliveryNoteDate: deliveryNoteDate.trim(),
+                dispatchDocNo: dispatchDocNo.trim(),
+                paymentMode: paymentMode.trim(),
+                termsOfDelivery: termsOfDelivery.trim(),
+                destination: dispatchDestination.trim(),
+                lrNo: lrNo.trim(),
+                lrDate: lrDate.trim(),
+                ...(isImportExportContext || activeSeries.id === "export_sez" || partyRegType === "Overseas" || partyRegType === "SEZ"
+                  ? {
+                      exportTreatment: exportTaxMode,
+                      shippingBillNo: shippingBillNo.trim(),
+                      shippingBillDate: shippingBillDate.trim(),
+                      portCode: exportPortCode.trim().toUpperCase(),
+                      portAddress: exportPortAddress.trim() || ICD_PORT_DIRECTORY[exportPortCode.trim().toUpperCase()]?.addr1 || "",
+                      portOfDischarge: exportPortOfDischarge.trim(),
+                      destinationCountry: destinationCountry.trim() || (buyerCountry !== "India" ? buyerCountry.trim() : ""),
+                      lutBondNo: lutBondNo.trim().toUpperCase(),
+                      incoterms: incoterms.trim(),
+                      vesselFlightNo: vesselFlightNo.trim(),
+                      containerSealNo: containerSealNo.trim(),
+                      blAwbNo: exportBlAwbNo.trim(),
+                      blAwbDate: exportBlAwbDate.trim(),
+                      iecNo: exportIecNo.trim().toUpperCase(),
+                    }
+                  : {}),
+              }
+            : undefined,
           customsMeta:
             !isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))
               ? {
@@ -5870,18 +6007,22 @@ export function SalesInvoiceStudio({
           packingList:
             packingList.enabled && packingList.entries.length > 0 ? packingList : undefined,
           countryOfResidence:
-            isSales && (activeSeries.id === "export_sez" || isImportExportContext)
-              ? "Overseas"
+            isSales && (activeSeries.id === "export_sez" || isImportExportContext || partyRegType === "Overseas")
+              ? destinationCountry.trim() || (buyerCountry && buyerCountry !== "India" ? buyerCountry.trim() : "Overseas")
               : !isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))
                 ? boeCountryOfOrigin.trim() || "China"
-                : "India",
+                : buyerCountry.trim() || "India",
           gstRegistrationType:
             isSales && (activeSeries.id === "export_sez" || isImportExportContext)
               ? exportTaxMode === "WITH_IGST"
                 ? "Export With IGST (WPAY)"
-                : "Export Without IGST (LUT / WOPAY)"
+                : exportTaxMode === "SEZWP"
+                  ? "SEZ With Payment (SEZWP)"
+                  : exportTaxMode === "SEZWOP"
+                    ? "SEZ Without Payment (SEZWOP)"
+                    : "Export Without IGST (LUT / WOPAY)"
               : isGstActive
-                ? "Regular"
+                ? partyRegType || "Regular"
                 : "Unregistered",
           gstReturnSection: isCommercialNote
             ? "EXCLUDED"
@@ -5890,7 +6031,11 @@ export function SalesInvoiceStudio({
               : isSales && (activeSeries.id === "export_sez" || isImportExportContext)
                 ? exportTaxMode === "WITH_IGST"
                   ? "EXPWP"
-                  : "EXPWOP"
+                  : exportTaxMode === "SEZWP"
+                    ? "SEZWP"
+                    : exportTaxMode === "SEZWOP"
+                      ? "SEZWOP"
+                      : "EXPWOP"
                 : voucherType === "PURCHASE" && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))
                   ? "IMPG"
                   : isServiceJvPost && isGstActive && partyGstin
@@ -6043,6 +6188,31 @@ export function SalesInvoiceStudio({
         setEwbTransporterName("");
         setScannedEwayBillNo("");
         setLrNo("");
+        setLrDate("");
+        setReferenceNo("");
+        setPoDate("");
+        setEoNo("");
+        setEoDate("");
+        setDeliveryNoteNo("");
+        setDeliveryNoteDate("");
+        setDispatchDocNo("");
+        setPaymentMode("");
+        setTermsOfDelivery("");
+        setDispatchDestination("");
+        setBuyerCountry("India");
+        setShippingBillNo("");
+        setShippingBillDate("");
+        setExportPortCode("");
+        setExportPortAddress("");
+        setExportPortOfDischarge("");
+        setDestinationCountry("");
+        setLutBondNo("");
+        setIncoterms("");
+        setVesselFlightNo("");
+        setContainerSealNo("");
+        setExportBlAwbNo("");
+        setExportBlAwbDate("");
+        setExportIecNo("");
         const mappedSuffix =
           attachedMeta.savedCount > 0
             ? ` + PDF mapped (${attachedMeta.names.join(", ")}) ✓`
@@ -6171,6 +6341,32 @@ export function SalesInvoiceStudio({
             setBoeFineInr("");
             setBoeExplicitIgstInr("");
             setBoeChallanNo("");
+            setLrNo("");
+            setLrDate("");
+            setReferenceNo("");
+            setPoDate("");
+            setEoNo("");
+            setEoDate("");
+            setDeliveryNoteNo("");
+            setDeliveryNoteDate("");
+            setDispatchDocNo("");
+            setPaymentMode("");
+            setTermsOfDelivery("");
+            setDispatchDestination("");
+            setBuyerCountry("India");
+            setShippingBillNo("");
+            setShippingBillDate("");
+            setExportPortCode("");
+            setExportPortAddress("");
+            setExportPortOfDischarge("");
+            setDestinationCountry("");
+            setLutBondNo("");
+            setIncoterms("");
+            setVesselFlightNo("");
+            setContainerSealNo("");
+            setExportBlAwbNo("");
+            setExportBlAwbDate("");
+            setExportIecNo("");
             setContainerStagedFiles([]);
             setNextWindowCard(null);
           },
@@ -10057,6 +10253,18 @@ export function SalesInvoiceStudio({
     };
   }, [tenantId, selectedEntityId, rightPanelMode, activeItemQuery, safeSearchInStockOnly, inventoryItems]);
 
+  function focusFirstEmptyItemRow() {
+    const emptyRow = rows.find((x) => !x.description.trim()) ?? rows[0];
+    if (!emptyRow) return;
+    setActiveItemPickerRowId(emptyRow.id);
+    setTimeout(() => {
+      const el = document.querySelector(
+        `tr[data-item-row-id="${emptyRow.id}"] textarea, tr[data-item-row-id="${emptyRow.id}"] input`
+      ) as HTMLElement | null;
+      el?.focus();
+    }, 60);
+  }
+
   function advanceToNextItemFromRow(currentId: string) {
     setConfigRowId(null);
     setAllocRowId(null);
@@ -12163,9 +12371,12 @@ export function SalesInvoiceStudio({
                     type="button"
                     onClick={() => setShowPartyDetailsPopup(true)}
                     className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-[#4c3cce] hover:bg-indigo-50"
-                    title="Verify / Edit Bill Registered Address, Dispatch From, Ship To, Phone, PIN & Custom Print Fields"
+                    title="Tally-style Party, Bill / PO / EO, Payment Terms, Dispatch, Ship-To & Export Details"
                   >
-                    Print Fields ({billCustomFields.length + dispatchCustomFields.length + shipToCustomFields.length})
+                    {isSales ? "Party / Bill / Export Details" : "Party & Dispatch Details"}
+                    {billCustomFields.length + dispatchCustomFields.length + shipToCustomFields.length > 0
+                      ? ` (+${billCustomFields.length + dispatchCustomFields.length + shipToCustomFields.length})`
+                      : ""}
                   </button>
                   {partyName.trim() && (
                     <button
@@ -13009,6 +13220,10 @@ export function SalesInvoiceStudio({
                   const otherFilledCount =
                     (ewbVehicleNo.trim() ? 1 : 0) +
                     (referenceNo.trim() ? 1 : 0) +
+                    (eoNo.trim() ? 1 : 0) +
+                    (deliveryNoteNo.trim() ? 1 : 0) +
+                    (paymentMode.trim() ? 1 : 0) +
+                    (termsOfDelivery.trim() ? 1 : 0) +
                     (partyBillDetails.trim() ? 1 : 0) +
                     (lrNo.trim() ? 1 : 0) +
                     (effectiveDateCustomized ? 1 : 0) +
@@ -13066,7 +13281,22 @@ export function SalesInvoiceStudio({
                 )}
                 {referenceNo && (
                   <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
-                    PO: {referenceNo}
+                    PO: {referenceNo}{poDate ? ` (${poDate})` : ""}
+                  </span>
+                )}
+                {eoNo && (
+                  <span className="rounded bg-sky-50 border border-sky-200 px-1.5 py-0.5 font-mono text-[10px] text-sky-900">
+                    EO: {eoNo}
+                  </span>
+                )}
+                {paymentMode && (
+                  <span className="rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-900">
+                    Pay: {paymentMode}
+                  </span>
+                )}
+                {termsOfDelivery && (
+                  <span className="rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                    {termsOfDelivery}
                   </span>
                 )}
                 {ewbVehicleNo && (
@@ -13810,21 +14040,220 @@ export function SalesInvoiceStudio({
                 );
               })()}
 
-              {isImportExportContext && isSales && (
-                <div className="col-span-2 sm:col-span-3 rounded-lg border border-emerald-300 bg-emerald-50/70 p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2 items-center text-[11px]">
-                  <div>
-                    <label className="block text-[10px] text-emerald-900 font-bold">Export GST Treatment (GSTR-1 Table 6A)</label>
-                    <select value={exportTaxMode} onChange={(e) => setExportTaxMode(e.target.value as typeof exportTaxMode)} className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-semibold">
-                      <option value="LUT_ZERO">Export Under LUT (0% Zero-Rated)</option>
-                      <option value="WITH_IGST">Export With Payment of IGST (Refundable)</option>
-                    </select>
+              {isImportExportContext && isSales && (() => {
+                const isLutMode = exportTaxMode === "LUT_ZERO" || exportTaxMode === "SEZWOP";
+                const gstr6aCode =
+                  exportTaxMode === "WITH_IGST"
+                    ? "EXPWP"
+                    : exportTaxMode === "SEZWP"
+                      ? "SEZWP"
+                      : exportTaxMode === "SEZWOP"
+                        ? "SEZWOP"
+                        : "EXPWOP";
+                const pending6a = [
+                  !shippingBillNo.trim() ? "Shipping Bill No." : "",
+                  !exportPortCode.trim() ? "Port Code" : "",
+                  isLutMode && !lutBondNo.trim() ? "LUT/Bond No." : "",
+                  !(destinationCountry.trim() || (buyerCountry && buyerCountry !== "India")) ? "Country" : "",
+                ].filter(Boolean);
+                const ready6a = pending6a.length === 0;
+                return (
+                <div className="col-span-2 sm:col-span-3 rounded-lg border border-emerald-300 bg-emerald-50/60 p-3 space-y-2.5 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-emerald-950">
+                      Export / SEZ Sales (GSTR-1 Table 6A) — Shipping Bill, LUT &amp; Foreign Currency
+                    </span>
+                    <span className={`rounded-full px-2 py-0.5 text-[9.5px] font-bold border ${ready6a ? "bg-emerald-100 text-emerald-900 border-emerald-300" : "bg-amber-100 text-amber-900 border-amber-300"}`}>
+                      {ready6a ? `${gstr6aCode} Ready ✓` : `Optional / Pending for 6A: ${pending6a.join(", ")}`}
+                    </span>
                   </div>
-                  <div>
-                    <label className="block text-[10px] text-emerald-900 font-bold">Shipping Bill No. &amp; Port</label>
-                    <input value={shippingBillNo} onChange={(e) => setShippingBillNo(e.target.value.toUpperCase())} placeholder="SB-9018241 / INNSA1" className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-mono" />
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-emerald-900 font-bold">Export GST Treatment *</label>
+                      <select
+                        value={exportTaxMode}
+                        onChange={(e) => setExportTaxMode(e.target.value as typeof exportTaxMode)}
+                        className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-semibold"
+                      >
+                        <option value="LUT_ZERO">EXPWOP — Under LUT (0% Zero-Rated)</option>
+                        <option value="WITH_IGST">EXPWP — With Payment of IGST (Refundable)</option>
+                        <option value="SEZWOP">SEZWOP — SEZ Without Payment (0%)</option>
+                        <option value="SEZWP">SEZWP — SEZ With Payment of IGST</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-emerald-900 font-semibold">Shipping Bill No. (Optional on Dispatch)</label>
+                      <input
+                        value={shippingBillNo}
+                        onChange={(e) => setShippingBillNo(e.target.value.toUpperCase())}
+                        placeholder="e.g. 9018241"
+                        className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-mono font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-emerald-900 font-semibold">Shipping Bill Date</label>
+                      <input
+                        type="date"
+                        value={shippingBillDate}
+                        onChange={(e) => setShippingBillDate(e.target.value)}
+                        className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-emerald-900 font-semibold">Port Code / ID</label>
+                      <input
+                        value={exportPortCode}
+                        onChange={(e) => {
+                          const code = e.target.value.toUpperCase();
+                          setExportPortCode(code);
+                          const pm = ICD_PORT_DIRECTORY[code.trim()];
+                          if (pm) {
+                            setExportPortAddress(pm.addr1);
+                            setFromPincode(String(pm.pincode));
+                          }
+                        }}
+                        placeholder="INNSA1 / INDEL4"
+                        className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-mono font-bold uppercase"
+                      />
+                    </div>
                   </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-emerald-900 font-semibold">LUT / Bond No. {isLutMode ? "(Rec.)" : "(Opt.)"}</label>
+                      <input
+                        value={lutBondNo}
+                        onChange={(e) => setLutBondNo(e.target.value.toUpperCase())}
+                        placeholder="AD070426012345X"
+                        className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-emerald-900 font-semibold">Destination Country</label>
+                      <select
+                        value={destinationCountry || (buyerCountry !== "India" ? buyerCountry : "")}
+                        onChange={(e) => {
+                          setDestinationCountry(e.target.value);
+                          if (e.target.value && partyRegType === "Overseas") setBuyerCountry(e.target.value);
+                        }}
+                        className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-semibold"
+                      >
+                        <option value="">-- Select Country --</option>
+                        {TRADE_COUNTRIES.filter((c) => c !== "India").map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-emerald-900 font-semibold">EO / Export Order No.</label>
+                      <input
+                        value={eoNo}
+                        onChange={(e) => setEoNo(e.target.value)}
+                        placeholder="EO / Contract No."
+                        className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-emerald-900 font-semibold">Incoterms / Delivery</label>
+                      <select
+                        value={incoterms}
+                        onChange={(e) => {
+                          setIncoterms(e.target.value);
+                          if (!termsOfDelivery) setTermsOfDelivery(e.target.value);
+                        }}
+                        className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-semibold"
+                      >
+                        <option value="">-- Select --</option>
+                        {["FOB", "CIF", "CFR", "EXW", "DAP", "DDP", "FCA"].map((ic) => (
+                          <option key={ic} value={ic}>{ic}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  {/* Inline Quick Export Currency Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white/90 px-2.5 py-1.5 text-[10.5px]">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-bold text-emerald-900">Invoice Currency:</span>
+                      <select
+                        value={activeCurrencyCode}
+                        onChange={(e) => {
+                          const code = e.target.value;
+                          if (code === primaryCurrency.code) {
+                            setActiveCurrencyCode(primaryCurrency.code);
+                            setInvoiceExchangeRate("1");
+                            setManualFxOverride(false);
+                          } else {
+                            applyCurrencySelection(code, postingDate);
+                          }
+                        }}
+                        className="rounded border border-emerald-300 bg-white px-2 py-0.5 font-mono font-bold text-slate-900"
+                      >
+                        <option value={primaryCurrency.code}>{primaryCurrency.code} (₹)</option>
+                        {secondaryCurrencies.map((c) => (
+                          <option key={c.id} value={c.code}>{c.code} ({c.symbol})</option>
+                        ))}
+                      </select>
+                      {activeCurrency.isSecondary && (
+                        <span className="inline-flex items-center gap-1 font-mono font-bold text-[#4c3cce]">
+                          1 {activeCurrency.code} = ₹
+                          <input
+                            type="number"
+                            step="0.0001"
+                            value={invoiceExchangeRate}
+                            onChange={(e) => {
+                              setManualFxOverride(true);
+                              setInvoiceExchangeRate(e.target.value);
+                            }}
+                            className="w-20 rounded border border-indigo-300 px-1.5 py-0.5 text-right font-mono font-bold"
+                          />
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowMoreExportFields((v) => !v)}
+                      className="rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-900 hover:bg-emerald-100"
+                    >
+                      {showMoreExportFields ? "Hide Shipping / Vessel Fields ▾" : "More Shipping / Vessel / B/L ▸"}
+                    </button>
+                  </div>
+                  {showMoreExportFields && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-emerald-200/80">
+                      <div className="sm:col-span-2">
+                        <label className="block text-[10px] text-emerald-900 font-semibold">Port Address (Auto from Port Code)</label>
+                        <input value={exportPortAddress} onChange={(e) => setExportPortAddress(e.target.value)} placeholder="Nhava Sheva / JNPT Sea Port" className="w-full rounded border border-emerald-300 bg-white px-2 py-1" />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-emerald-900 font-semibold">Port of Discharge</label>
+                        <input value={exportPortOfDischarge} onChange={(e) => setExportPortOfDischarge(e.target.value)} placeholder="Jebel Ali / Rotterdam" className="w-full rounded border border-emerald-300 bg-white px-2 py-1" />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-emerald-900 font-semibold">EO Date</label>
+                        <input type="date" value={eoDate} onChange={(e) => setEoDate(e.target.value)} className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-mono" />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-emerald-900 font-semibold">Vessel / Flight No.</label>
+                        <input value={vesselFlightNo} onChange={(e) => setVesselFlightNo(e.target.value)} placeholder="MSC / EK-511" className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-mono" />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-emerald-900 font-semibold">Container / Seal No.</label>
+                        <input value={containerSealNo} onChange={(e) => setContainerSealNo(e.target.value.toUpperCase())} placeholder="MSCU1234567" className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-mono" />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-emerald-900 font-semibold">B/L or AWB No.</label>
+                        <input value={exportBlAwbNo} onChange={(e) => setExportBlAwbNo(e.target.value.toUpperCase())} placeholder="BL / AWB #" className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-mono" />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-emerald-900 font-semibold">B/L Date &amp; IEC No.</label>
+                        <div className="flex gap-1">
+                          <input type="date" value={exportBlAwbDate} onChange={(e) => setExportBlAwbDate(e.target.value)} className="w-1/2 rounded border border-emerald-300 bg-white px-1 py-1 font-mono text-[10px]" />
+                          <input value={exportIecNo} onChange={(e) => setExportIecNo(e.target.value.toUpperCase())} placeholder="IEC" className="w-1/2 rounded border border-emerald-300 bg-white px-1.5 py-1 font-mono text-[10px]" />
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
-              )}
+                );
+              })()}
               </div>
               )}
           </div>
@@ -16703,8 +17132,15 @@ export function SalesInvoiceStudio({
       {allocRow && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
           <div className="w-full max-w-2xl bg-white rounded-xl shadow-2xl overflow-hidden text-xs border border-slate-200">
-            <div className="bg-[#1c1f2e] text-white px-4 py-3 font-bold flex items-center justify-between">
-              <span>Step 1 — Item Allocations &amp; Godowns: {allocRow.description || "Item"}</span>
+            <div className="bg-[#1c1f2e] text-white px-4 py-3 font-bold flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="truncate">Step 1 — Item Allocations &amp; Godowns: {allocRow.description || "Item"}</span>
+                {isGstActive && (
+                  <span className="rounded-full bg-indigo-500/30 border border-indigo-300/40 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-100 whitespace-nowrap">
+                    HSN {extractCleanHsCode(allocRow.hsnCode) || "—"} • {isSales && isImportExportContext && (exportTaxMode === "LUT_ZERO" || exportTaxMode === "SEZWOP") ? "0% LUT" : `${allocRow.gstRate || 0}% GST`}
+                  </span>
+                )}
+              </div>
               <button type="button" onClick={() => setAllocRowId(null)} aria-label="Close item allocation modal" title="Close (Esc)">
                 <X className="h-4 w-4" />
               </button>
@@ -16813,6 +17249,12 @@ export function SalesInvoiceStudio({
                                   )
                                 )
                               }
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  document.getElementById(`alloc-rate-${gd.id}`)?.focus();
+                                }
+                              }}
                               className="w-full rounded border border-slate-300 px-2 py-1.5 text-right font-mono font-bold"
                             />
                           </td>
@@ -16913,6 +17355,7 @@ export function SalesInvoiceStudio({
                           </td>
                           <td className="p-1.5">
                             <input
+                              id={`alloc-rate-${gd.id}`}
                               type="number"
                               step="0.01"
                               value={gd.rate}
@@ -16927,8 +17370,14 @@ export function SalesInvoiceStudio({
                               onKeyDown={(e) => {
                                 if (e.key === "Enter") {
                                   e.preventDefault();
-                                  setAllocRowId(null);
-                                  if (isGstActive) setConfigRowId(allocRow.id);
+                                  const discEl = document.getElementById(`alloc-disc-${allocRow.id}`);
+                                  if (discEl) {
+                                    discEl.focus();
+                                  } else {
+                                    setAllocRowId(null);
+                                    if (isGstActive) setConfigRowId(allocRow.id);
+                                    else advanceToNextItemFromRow(allocRow.id);
+                                  }
                                 }
                               }}
                               className="w-full rounded border border-slate-300 px-2 py-1.5 text-right font-mono font-bold"
@@ -17438,15 +17887,40 @@ export function SalesInvoiceStudio({
                 )}
               </div>
 
-              <div className="flex items-center justify-between text-xs text-slate-600 bg-slate-50 rounded-lg px-3 py-2 border border-slate-200">
-                <span>
-                  Tip: Press <strong>Enter</strong> on Rate to advance, or <strong>Esc</strong> to return.
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 bg-slate-50 rounded-lg px-3 py-2 border border-slate-200">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                    Discount % (Optional):
+                    <input
+                      id={`alloc-disc-${allocRow.id}`}
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="0.01"
+                      value={allocRow.discountPct}
+                      onChange={(e) => updateRow(allocRow.id, { discountPct: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          setAllocRowId(null);
+                          if (isGstActive) setConfigRowId(allocRow.id);
+                          else advanceToNextItemFromRow(allocRow.id);
+                        }
+                      }}
+                      placeholder="0"
+                      className="w-16 rounded border border-slate-300 bg-white px-2 py-0.5 text-right font-mono font-bold text-slate-900"
+                    />
+                  </label>
+                  <span className="text-[10.5px] text-slate-500">
+                    Enter: <strong>Qty → Rate → Disc% → {isGstActive ? "Tax Step 2" : "Next Item"}</strong>
+                  </span>
+                </div>
                 <span className="font-mono font-bold text-slate-900">
                   Total: {allocRow.qtyNum} {allocRow.unit}
                   {allocRow.pricedPerAlt && allocRow.altQtyNum > 0
                     ? ` (${allocRow.altQtyNum.toLocaleString("en-IN", { maximumFractionDigits: 4 })} ${allocRow.altUnit} @ /${allocRow.rateUnitCode || allocRow.altUnit})`
                     : ` @ /${allocRow.rateUnitCode || allocRow.unit}`}
+                  {Number(allocRow.discountPct || 0) > 0 ? ` (−${allocRow.discountPct}%)` : ""}
                   {" = "}
                   {activeCurrency.symbol}
                   {formatInr(allocRow.txValue)}
@@ -17500,6 +17974,17 @@ export function SalesInvoiceStudio({
               </button>
             </div>
             <div className="p-4 space-y-3">
+              {isSales && (isImportExportContext || activeSeries.id === "export_sez") && (
+                <div className={`rounded-lg border px-3 py-1.5 text-[11px] font-semibold ${
+                  exportTaxMode === "LUT_ZERO" || exportTaxMode === "SEZWOP"
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-950"
+                    : "border-indigo-300 bg-indigo-50 text-indigo-950"
+                }`}>
+                  {exportTaxMode === "LUT_ZERO" || exportTaxMode === "SEZWOP"
+                    ? `Export Zero-Rated (${exportTaxMode === "SEZWOP" ? "SEZWOP" : "EXPWOP — LUT/Bond"}): 0% GST charged on invoice. Keep HSN & LUT No. accurate for GSTR-1 Table 6A.`
+                    : `Export Taxable (${exportTaxMode === "SEZWP" ? "SEZWP" : "EXPWP"}): Refundable IGST computed at selected GST% (no CGST/SGST split).`}
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-600 mb-1">HSN / SAC Code</label>
@@ -17545,6 +18030,12 @@ export function SalesInvoiceStudio({
                   <label className="block font-semibold text-slate-600 mb-1">GST Rate (%)</label>
                   <select
                     value={configRow.gstRate}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        advanceToNextItemFromRow(configRow.id);
+                      }
+                    }}
                     onChange={(e) => {
                       const nextRate = e.target.value;
                       const nextNum = Number(nextRate);
@@ -20072,13 +20563,16 @@ export function SalesInvoiceStudio({
             onSubmit={(e) => {
               e.preventDefault();
               setShowPartyDetailsPopup(false);
-              onStatus(`Verified Address, Dispatch, Ship To & Print Fields for "${partyName || "Party"}"`);
+              onStatus(`Verified Party, Bill / Order & Export Details for "${partyName || "Party"}"`);
+              focusFirstEmptyItemRow();
             }}
             className="w-full max-w-4xl bg-white rounded-xl shadow-2xl overflow-hidden text-xs my-auto border border-slate-200"
           >
             <div className="bg-[#1c1f2e] text-white px-4 py-3 font-bold flex items-center justify-between">
               <span>
-                Party Registered Details, Dispatch From, Ship To &amp; Custom Print Fields ({isSales ? "Customer" : "Supplier"})
+                {isSales
+                  ? "Party Details, Bill / Order / Dispatch, Payment Terms & Export (Tally Flow)"
+                  : "Party Registered Details, Dispatch From, Ship To & Custom Print Fields (Supplier)"}
               </span>
               <button type="button" onClick={() => setShowPartyDetailsPopup(false)} aria-label="Close party details modal" title="Close (Esc)">
                 <X className="h-4 w-4" />
@@ -20086,7 +20580,8 @@ export function SalesInvoiceStudio({
             </div>
             <div className="p-4 space-y-3 max-h-[78vh] overflow-y-auto">
               <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-950">
-                <strong>Bill-To / Dispatch-From / Ship-To (Drop-Ship):</strong> All 3 party profiles are open below — update Party Name, GSTIN, Address &amp; PIN in Block 2 or Block 3 whenever goods ship directly from or to a different party.
+                <strong>Mandatory:</strong> Party Name, Invoice No. &amp; Date.{" "}
+                <strong>Everything else is Optional</strong> — fill what you need now (PO / EO / Payment Terms / Export Shipping Bill / Drop-Ship) and press <strong>Enter</strong> to jump straight to Items!
               </div>
               {/* Block 1: Registered Bill To / Bill From */}
               <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 p-3 space-y-2">
@@ -20122,11 +20617,20 @@ export function SalesInvoiceStudio({
                       value={partyRegType}
                       onChange={(e) => {
                         const nextReg = e.target.value as typeof partyRegType;
+                        if (nextReg === "Overseas") {
+                          setBuyerCountry((prev) => (prev && prev !== "India" ? prev : ""));
+                          if (isSales) {
+                            setEnableImportExport(true);
+                            setSupplyMode("INTER");
+                          }
+                        } else if (!buyerCountry) {
+                          setBuyerCountry("India");
+                        }
                         applyPartyAccountingRules({
                           regType: nextReg,
                           gstin: nextReg === "Overseas" || nextReg === "Unregistered" || nextReg === "Consumer" ? "" : partyGstin,
-                          country: nextReg === "Overseas" ? "Overseas" : "India",
-                          stateName: buyerState,
+                          country: nextReg === "Overseas" ? (buyerCountry && buyerCountry !== "India" ? buyerCountry : "Overseas") : "India",
+                          stateName: nextReg === "Overseas" ? "96 - Foreign Country" : buyerState,
                           partyNameStr: partyName,
                         });
                       }}
@@ -20235,17 +20739,42 @@ export function SalesInvoiceStudio({
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-600 mb-0.5">State / Place of Supply</label>
-                    <input
-                      value={buyerState}
-                      onChange={(e) => {
-                        const st = e.target.value;
-                        setBuyerState(st);
-                        if (isSales && syncShipWithReg) setConsigneeState(st);
-                        else if (!isSales && syncDispatchWithReg) setDispatchFromState(st);
-                      }}
-                      className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
-                    />
+                    <label className="block font-semibold text-slate-600 mb-0.5">Country &amp; Place of Supply</label>
+                    <div className="grid grid-cols-2 gap-1">
+                      <select
+                        value={buyerCountry}
+                        onChange={(e) => {
+                          const c = e.target.value;
+                          setBuyerCountry(c);
+                          if (c && c !== "India") {
+                            setDestinationCountry(c);
+                            setBuyerState("96 - Foreign Country");
+                            if (isSales) {
+                              setPartyRegType("Overseas");
+                              setEnableImportExport(true);
+                              setSupplyMode("INTER");
+                            }
+                          }
+                        }}
+                        className="rounded border border-slate-300 bg-white px-1.5 py-1.5 font-semibold text-slate-900"
+                      >
+                        <option value="">Country...</option>
+                        {TRADE_COUNTRIES.map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                      <input
+                        value={buyerState}
+                        onChange={(e) => {
+                          const st = e.target.value;
+                          setBuyerState(st);
+                          if (isSales && syncShipWithReg) setConsigneeState(st);
+                          else if (!isSales && syncDispatchWithReg) setDispatchFromState(st);
+                        }}
+                        placeholder="State / POS"
+                        className="rounded border border-slate-300 bg-white px-2 py-1.5 text-slate-900"
+                      />
+                    </div>
                   </div>
                   <div>
                     <label className="block font-semibold text-slate-600 mb-0.5">Pincode (6-digit → Auto State)</label>
@@ -20326,12 +20855,277 @@ export function SalesInvoiceStudio({
                 )}
               </div>
 
-              {/* Block 2 & Block 3: Dispatch From & Ship To */}
+              {/* Block 2 (Sales Only): TallyPrime Bill, Order, Dispatch & Payment Terms (All Optional) */}
+              {isSales && (
+                <div className="rounded-lg border border-sky-200 bg-sky-50/50 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-sky-950 uppercase text-[10px]">
+                      2. Bill, Order, Dispatch &amp; Payment Terms (Optional — Leave Blank If N/A)
+                    </span>
+                    <span className="text-[10px] font-mono text-sky-800">
+                      Inv: <strong>{customVoucherNo || "Auto"}</strong> • Date: <strong>{manualDateText || postingDate}</strong>
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-0.5">Invoice No. *</label>
+                      <input
+                        value={customVoucherNo}
+                        onChange={(e) => {
+                          setCustomVoucherNo(e.target.value);
+                          setVoucherNoCustomized(true);
+                        }}
+                        placeholder="INV-001"
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono font-bold text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-0.5">PO / Buyer&apos;s Order No. (Opt.)</label>
+                      <input
+                        value={referenceNo}
+                        onChange={(e) => setReferenceNo(e.target.value)}
+                        placeholder="PO-2026-001"
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-0.5">PO Date (Opt.)</label>
+                      <input
+                        type="date"
+                        value={poDate}
+                        onChange={(e) => setPoDate(e.target.value)}
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-0.5">Payment Mode (Opt.)</label>
+                      <select
+                        value={paymentMode}
+                        onChange={(e) => setPaymentMode(e.target.value)}
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-semibold"
+                      >
+                        <option value="">-- Optional --</option>
+                        {["Immediate", "Cash", "NEFT / RTGS", "Cheque", "UPI", "Credit", "Advance", "LC", "Against Delivery"].map((pm) => (
+                          <option key={pm} value={pm}>{pm}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-0.5">EO / Export Order No. (Opt.)</label>
+                      <input
+                        value={eoNo}
+                        onChange={(e) => setEoNo(e.target.value)}
+                        placeholder="EO / Contract #"
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-0.5">EO Date (Opt.)</label>
+                      <input
+                        type="date"
+                        value={eoDate}
+                        onChange={(e) => setEoDate(e.target.value)}
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-0.5">Payment Terms Days (Opt.)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={paymentTermsDays}
+                        onChange={(e) => setPaymentTermsDays(e.target.value)}
+                        placeholder="e.g. 30"
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-0.5">Terms of Delivery (Opt.)</label>
+                      <select
+                        value={termsOfDelivery}
+                        onChange={(e) => setTermsOfDelivery(e.target.value)}
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-semibold"
+                      >
+                        <option value="">-- Optional --</option>
+                        {["Ex-Works", "FOR Destination", "Door Delivery", "FOB", "CIF", "CFR", "DAP", "DDP", "FCA"].map((td) => (
+                          <option key={td} value={td}>{td}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-0.5">Delivery Note No. (Opt.)</label>
+                      <input
+                        value={deliveryNoteNo}
+                        onChange={(e) => setDeliveryNoteNo(e.target.value)}
+                        placeholder="DC / DN #"
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-0.5">Delivery Note Date (Opt.)</label>
+                      <input
+                        type="date"
+                        value={deliveryNoteDate}
+                        onChange={(e) => setDeliveryNoteDate(e.target.value)}
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-0.5">Transporter / Carrier (Opt.)</label>
+                      <input
+                        value={ewbTransporterName}
+                        onChange={(e) => setEwbTransporterName(e.target.value)}
+                        placeholder="Transporter Name"
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-0.5">Vehicle No. (Opt.)</label>
+                      <input
+                        value={ewbVehicleNo}
+                        onChange={(e) => setEwbVehicleNo(e.target.value.toUpperCase())}
+                        placeholder="DL01AB1234"
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono uppercase"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-0.5">LR / RR / AWB No. (Opt.)</label>
+                      <input
+                        value={lrNo}
+                        onChange={(e) => setLrNo(e.target.value)}
+                        placeholder="LR / Bilty #"
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-0.5">LR / Dispatch Date (Opt.)</label>
+                      <input
+                        type="date"
+                        value={lrDate}
+                        onChange={(e) => setLrDate(e.target.value)}
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-0.5">Dispatch Doc No. (Opt.)</label>
+                      <input
+                        value={dispatchDocNo}
+                        onChange={(e) => setDispatchDocNo(e.target.value)}
+                        placeholder="Ref / Gate Pass"
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-0.5">Destination (Opt.)</label>
+                      <input
+                        value={dispatchDestination}
+                        onChange={(e) => setDispatchDestination(e.target.value)}
+                        placeholder="City / Port / Country"
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Block 3 (Export / SEZ Sales Only): GSTR-1 Table 6A Details inside Popup */}
+              {isSales && (isImportExportContext || activeSeries.id === "export_sez" || partyRegType === "Overseas" || partyRegType === "SEZ") && (
+                <div className="rounded-lg border border-emerald-300 bg-emerald-50/60 p-3 space-y-2">
+                  <span className="font-bold text-emerald-950 uppercase text-[10px]">
+                    3. Export / SEZ Sales Details (GSTR-1 Table 6A — Shipping Bill &amp; LUT)
+                  </span>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div>
+                      <label className="block font-semibold text-emerald-900 mb-0.5">GST Treatment *</label>
+                      <select
+                        value={exportTaxMode}
+                        onChange={(e) => setExportTaxMode(e.target.value as typeof exportTaxMode)}
+                        className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-semibold"
+                      >
+                        <option value="LUT_ZERO">EXPWOP — LUT (0%)</option>
+                        <option value="WITH_IGST">EXPWP — With IGST</option>
+                        <option value="SEZWOP">SEZWOP — SEZ (0%)</option>
+                        <option value="SEZWP">SEZWP — SEZ IGST</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-emerald-900 mb-0.5">Shipping Bill No.</label>
+                      <input
+                        value={shippingBillNo}
+                        onChange={(e) => setShippingBillNo(e.target.value.toUpperCase())}
+                        placeholder="9018241"
+                        className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-emerald-900 mb-0.5">Shipping Bill Date</label>
+                      <input
+                        type="date"
+                        value={shippingBillDate}
+                        onChange={(e) => setShippingBillDate(e.target.value)}
+                        className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-emerald-900 mb-0.5">Port Code</label>
+                      <input
+                        value={exportPortCode}
+                        onChange={(e) => {
+                          const code = e.target.value.toUpperCase();
+                          setExportPortCode(code);
+                          const pm = ICD_PORT_DIRECTORY[code.trim()];
+                          if (pm) setExportPortAddress(pm.addr1);
+                        }}
+                        placeholder="INNSA1 / INDEL4"
+                        className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-mono uppercase"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-emerald-900 mb-0.5">LUT / Bond No.</label>
+                      <input
+                        value={lutBondNo}
+                        onChange={(e) => setLutBondNo(e.target.value.toUpperCase())}
+                        placeholder="AD070426012345X"
+                        className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-emerald-900 mb-0.5">Vessel / Flight No.</label>
+                      <input
+                        value={vesselFlightNo}
+                        onChange={(e) => setVesselFlightNo(e.target.value)}
+                        placeholder="MSC / EK-511"
+                        className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-emerald-900 mb-0.5">Container / Seal No.</label>
+                      <input
+                        value={containerSealNo}
+                        onChange={(e) => setContainerSealNo(e.target.value.toUpperCase())}
+                        placeholder="MSCU1234567"
+                        className="w-full rounded border border-emerald-300 bg-white px-2 py-1 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-emerald-900 mb-0.5">Port of Discharge</label>
+                      <input
+                        value={exportPortOfDischarge}
+                        onChange={(e) => setExportPortOfDischarge(e.target.value)}
+                        placeholder="Jebel Ali / Dubai"
+                        className="w-full rounded border border-emerald-300 bg-white px-2 py-1"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Dispatch From & Ship To (Drop-Ship) */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {/* Block 2: Dispatch From */}
+                {/* Dispatch From */}
                 <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-1">
-                    <span className="font-bold text-slate-700 text-[10px] uppercase">2. Dispatch From (Registered / Godown)</span>
+                    <span className="font-bold text-slate-700 text-[10px] uppercase">{isSales ? "4." : "2."} Dispatch From (Registered / Godown)</span>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
@@ -20495,7 +21289,7 @@ export function SalesInvoiceStudio({
                 {/* Block 3: Ship To / Consignee */}
                 <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-1">
-                    <span className="font-bold text-slate-700 text-[10px] uppercase">3. Ship To / Consignee (Registered / Delivery)</span>
+                    <span className="font-bold text-slate-700 text-[10px] uppercase">{isSales ? "5." : "3."} Ship To / Consignee (Registered / Delivery)</span>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
@@ -20685,7 +21479,7 @@ export function SalesInvoiceStudio({
                   autoFocus
                   className="bg-[#4c3cce] text-white px-4 py-1.5 rounded-lg font-semibold hover:bg-[#3f31b8]"
                 >
-                  Confirm Details (Enter) →
+                  Confirm Details &amp; Add Items (Enter) →
                 </button>
               </div>
             </div>

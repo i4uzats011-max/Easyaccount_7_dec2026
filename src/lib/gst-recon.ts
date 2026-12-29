@@ -490,7 +490,11 @@ export function buildGstReconReport(input: {
     sec.booksTaxTotal = Number((sec.booksTaxTotal + bTax).toFixed(2));
     sec.booksInvoiceTotal = Number((sec.booksInvoiceTotal + bTot).toFixed(2));
 
-    const invNo = (v.supplier_invoice_no || v.voucher_number).trim();
+    // For Outward Sales/GSTR-1, our own voucher_number IS the tax invoice number (supplier_invoice_no may hold stale ref/buyer PO).
+    // For Inward Purchase/GSTR-2A/2B, supplier_invoice_no is the supplier's tax invoice number.
+    const invNo = vIsOutward
+      ? (v.voucher_number || v.supplier_invoice_no || "").trim()
+      : (v.supplier_invoice_no || v.voucher_number || "").trim();
     const g = (v.party_gstin || "").trim().toUpperCase();
     const postingPeriod = toMmYyyy(v.posting_date);
     const partyMaster = partyMap.get(v.party_name.trim().toUpperCase());

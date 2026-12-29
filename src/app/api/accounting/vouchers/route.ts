@@ -196,6 +196,37 @@ const createVoucherSchema = z.object({
       cbicRate: z.number().min(0).optional().default(0),
     })
     .optional(),
+  salesOrderMeta: z
+    .object({
+      buyerCountry: z.string().max(64).optional().default(""),
+      poNo: z.string().max(64).optional().default(""),
+      poDate: z.string().max(20).optional().default(""),
+      eoNo: z.string().max(64).optional().default(""),
+      eoDate: z.string().max(20).optional().default(""),
+      deliveryNoteNo: z.string().max(64).optional().default(""),
+      deliveryNoteDate: z.string().max(20).optional().default(""),
+      dispatchDocNo: z.string().max(64).optional().default(""),
+      paymentMode: z.string().max(48).optional().default(""),
+      termsOfDelivery: z.string().max(80).optional().default(""),
+      destination: z.string().max(120).optional().default(""),
+      lrNo: z.string().max(64).optional().default(""),
+      lrDate: z.string().max(20).optional().default(""),
+      exportTreatment: z.enum(["LUT_ZERO", "WITH_IGST", "SEZWP", "SEZWOP"]).optional(),
+      shippingBillNo: z.string().max(64).optional().default(""),
+      shippingBillDate: z.string().max(20).optional().default(""),
+      portCode: z.string().max(24).optional().default(""),
+      portAddress: z.string().max(300).optional().default(""),
+      portOfDischarge: z.string().max(120).optional().default(""),
+      destinationCountry: z.string().max(64).optional().default(""),
+      lutBondNo: z.string().max(64).optional().default(""),
+      incoterms: z.string().max(24).optional().default(""),
+      vesselFlightNo: z.string().max(80).optional().default(""),
+      containerSealNo: z.string().max(120).optional().default(""),
+      blAwbNo: z.string().max(64).optional().default(""),
+      blAwbDate: z.string().max(20).optional().default(""),
+      iecNo: z.string().max(40).optional().default(""),
+    })
+    .optional(),
   autoCreateMasters: z.boolean().optional().default(true),
   serviceFromDate: z
     .string()
@@ -394,6 +425,12 @@ export async function GET(request: Request) {
         ? (arch.payload_jsonb as Record<string, unknown>).customsMeta
         : undefined) ||
       null;
+    const salesOrderMeta =
+      arch?.extra_unstructured_jsonb?.salesOrderMeta ||
+      (arch?.payload_jsonb && typeof arch.payload_jsonb === "object"
+        ? (arch.payload_jsonb as Record<string, unknown>).salesOrderMeta
+        : undefined) ||
+      null;
 
     return NextResponse.json({
       voucher,
@@ -403,6 +440,7 @@ export async function GET(request: Request) {
       bankAllocations: banks,
       attachments: attachRows,
       customsMeta,
+      salesOrderMeta,
     });
   }
 
@@ -2125,6 +2163,58 @@ export async function POST(request: Request) {
     }
   }
 
+  // Persist optional Tally-style Sales Order / Dispatch / Export metadata (zero migration, non-blocking)
+  if (d.salesOrderMeta && typeof d.salesOrderMeta === "object") {
+    const hasAnySalesMeta = Object.values(d.salesOrderMeta).some((v) => String(v ?? "").trim().length > 0);
+    if (hasAnySalesMeta) {
+      try {
+        const [existingArch] = await db
+          .select({ id: importDocumentArchives.id, extra_unstructured_jsonb: importDocumentArchives.extra_unstructured_jsonb })
+          .from(importDocumentArchives)
+          .where(and(eq(importDocumentArchives.tenant_id, d.tenantId), eq(importDocumentArchives.voucher_id, result.voucher.id)))
+          .limit(1);
+        if (existingArch) {
+          await db
+            .update(importDocumentArchives)
+            .set({
+              extra_unstructured_jsonb: {
+                ...(existingArch.extra_unstructured_jsonb || {}),
+                salesOrderMeta: d.salesOrderMeta,
+              },
+            })
+            .where(eq(importDocumentArchives.id, existingArch.id));
+        } else {
+          const isExpDoc = Boolean(d.salesOrderMeta.shippingBillNo || d.gstReturnSection?.startsWith("EXP") || d.gstReturnSection?.startsWith("SEZ"));
+          await saveUnstructuredArchive({
+            tenantId: d.tenantId,
+            entityId: d.entityId,
+            voucherId: result.voucher.id,
+            docKind: isExpDoc ? "INVOICE" : "DOMESTIC_INVOICE",
+            docNumber: d.salesOrderMeta.shippingBillNo || result.voucher.voucher_number,
+            docDate: d.salesOrderMeta.shippingBillDate || d.postingDate,
+            invoiceNo: result.voucher.voucher_number,
+            invoiceDate: d.postingDate,
+            partyName: d.partyName,
+            currencyCode: d.currencyCode,
+            fileNames: [],
+            archiveDoc: {
+              schemaVersion: "2.0-jsonb-vector",
+              referenceOnly: true,
+              docKind: isExpDoc ? "INVOICE" : "DOMESTIC_INVOICE",
+              savedAt: new Date().toISOString(),
+              source: "STUDIO_VOUCHER_SAVE",
+              salesOrderMeta: d.salesOrderMeta,
+            } as never,
+            extraUnstructured: { salesOrderMeta: d.salesOrderMeta },
+            createdBy: user.email ?? user.id,
+          });
+        }
+      } catch {
+        // Never block ACID voucher save on optional archive write
+      }
+    }
+  }
+
   // Persist standalone nested Packing List in PostgreSQL JSONB+pgvector archive when enabled without an uploaded PDF
   if (!d.importArchiveId && d.packingList?.enabled && d.packingList.entries.length > 0) {
     const pkSummary = computePackingSummary(d.packingList as PackingListData);
@@ -2299,6 +2389,7 @@ export async function PATCH(request: Request) {
     gstUncertainReason?: string;
     gstPortalPeriod?: string;
     customsMeta?: Record<string, unknown>;
+    salesOrderMeta?: Record<string, unknown>;
     lines?: Array<{
       accountId: string;
       costCenterId?: string | null;
@@ -2343,6 +2434,7 @@ export async function PATCH(request: Request) {
       bill_of_entry_date: vouchers.bill_of_entry_date,
       supplier_invoice_no: vouchers.supplier_invoice_no,
       supplier_invoice_date: vouchers.supplier_invoice_date,
+      gst_return_section: vouchers.gst_return_section,
     })
     .from(vouchers)
     .where(and(eq(vouchers.id, body.voucherId), eq(vouchers.tenant_id, body.tenantId)))
@@ -2637,6 +2729,54 @@ export async function PATCH(request: Request) {
             customsMeta: body.customsMeta,
           } as never,
           extraUnstructured: { customsMeta: body.customsMeta },
+          createdBy: user.email ?? user.id,
+        });
+      }
+    } catch {
+      // Non-blocking archive enrichment
+    }
+  }
+  if (body.salesOrderMeta && typeof body.salesOrderMeta === "object") {
+    try {
+      const [existingArch] = await db
+        .select({ id: importDocumentArchives.id, extra_unstructured_jsonb: importDocumentArchives.extra_unstructured_jsonb })
+        .from(importDocumentArchives)
+        .where(and(eq(importDocumentArchives.tenant_id, body.tenantId), eq(importDocumentArchives.voucher_id, body.voucherId)))
+        .limit(1);
+      if (existingArch) {
+        await db
+          .update(importDocumentArchives)
+          .set({
+            extra_unstructured_jsonb: {
+              ...(existingArch.extra_unstructured_jsonb || {}),
+              salesOrderMeta: body.salesOrderMeta,
+            },
+          })
+          .where(eq(importDocumentArchives.id, existingArch.id));
+      } else {
+        const sbNo = typeof body.salesOrderMeta.shippingBillNo === "string" ? body.salesOrderMeta.shippingBillNo.trim() : "";
+        const isExpDoc = Boolean(sbNo || existingV.gst_return_section?.startsWith("EXP") || existingV.gst_return_section?.startsWith("SEZ"));
+        await saveUnstructuredArchive({
+          tenantId: body.tenantId,
+          entityId: existingV.entity_id,
+          voucherId: body.voucherId,
+          docKind: isExpDoc ? "INVOICE" : "DOMESTIC_INVOICE",
+          docNumber: sbNo || existingV.voucher_number,
+          docDate: (typeof body.salesOrderMeta.shippingBillDate === "string" && body.salesOrderMeta.shippingBillDate.trim()) || existingV.posting_date,
+          invoiceNo: existingV.voucher_number,
+          invoiceDate: existingV.posting_date,
+          partyName: existingV.party_name || "",
+          currencyCode: existingV.currency_code || "INR",
+          fileNames: [],
+          archiveDoc: {
+            schemaVersion: "2.0-jsonb-vector",
+            referenceOnly: true,
+            docKind: isExpDoc ? "INVOICE" : "DOMESTIC_INVOICE",
+            savedAt: new Date().toISOString(),
+            source: "STUDIO_VOUCHER_PATCH",
+            salesOrderMeta: body.salesOrderMeta,
+          } as never,
+          extraUnstructured: { salesOrderMeta: body.salesOrderMeta },
           createdBy: user.email ?? user.id,
         });
       }
@@ -3507,6 +3647,7 @@ export async function DELETE(request: Request) {
       bill_of_entry_date: vouchers.bill_of_entry_date,
       supplier_invoice_no: vouchers.supplier_invoice_no,
       supplier_invoice_date: vouchers.supplier_invoice_date,
+      gst_return_section: vouchers.gst_return_section,
     })
     .from(vouchers)
     .where(and(eq(vouchers.id, voucherId), eq(vouchers.tenant_id, tenantId)))
