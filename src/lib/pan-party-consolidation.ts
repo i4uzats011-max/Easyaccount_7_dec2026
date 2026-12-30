@@ -17,6 +17,10 @@ import {
   type GstinMatchCluster,
   type GstinNameVariantInput,
 } from "@/lib/same-gstin-matcher";
+import {
+  computeFifoPurchaseDischarge,
+  type FifoDischargeSummary,
+} from "@/lib/fifo-payment-discharge";
 
 export type FinancialDecisionSignal =
   | "STOP_HOLD_EXPOSURE"
@@ -79,12 +83,30 @@ export interface PanPartyStatementEntry {
   voucherNumber: string;
   voucherType: string;
   postingDate: string;
+  supplierInvoiceNo?: string;
+  supplierInvoiceDate?: string;
   partyNameInSub: string;
   partyGstin: string;
   debit: number;
   credit: number;
+  gstAmount?: number;
+  cgstAmount?: number;
+  sgstAmount?: number;
+  igstAmount?: number;
+  isImport?: boolean;
+  isRcm?: boolean;
+  isEligibleForItc?: boolean;
+  isItcReversed?: boolean;
   runningBalance: number;
   narration: string;
+}
+
+export interface PanGstinBreakdownSlice {
+  gstin: string; // 15-char GSTIN or "UNREGISTERED"
+  voucherCount: number;
+  totalDebit: number;
+  totalCredit: number;
+  netBalance: number;
 }
 
 function normalizeUnregisteredPartyKey(name: string): string {
@@ -536,6 +558,7 @@ export async function getPanPartyLedgerStatement(
     pan?: string;
     groupKey?: string;
     partyName?: string;
+    gstin?: string;
     entityId?: string | null;
     preMatchedRow?: ConsolidatedPanPartyRow;
   }
@@ -544,9 +567,12 @@ export async function getPanPartyLedgerStatement(
   pan: string;
   canonicalName: string;
   gstins: string[];
+  gstinFilter: string;
+  gstinBreakdown: PanGstinBreakdownSlice[];
   subsidiaries: PanSubsidiarySlice[];
   openingBalance: number;
   closingBalance: number;
+  fifoDischarge: FifoDischargeSummary;
   entries: PanPartyStatementEntry[];
 } | null> {
   const cleanPan = (opts.pan || "").trim().toUpperCase();
@@ -581,9 +607,14 @@ export async function getPanPartyLedgerStatement(
       pan: matched.pan,
       canonicalName: matched.canonicalName,
       gstins: matched.gstins,
+      gstinFilter: (opts.gstin || "ALL").trim().toUpperCase() || "ALL",
+      gstinBreakdown: [],
       subsidiaries: matched.subsidiaries,
       openingBalance: matched.totalOpeningBalance,
       closingBalance: matched.combinedNetBalance,
+      fifoDischarge: computeFifoPurchaseDischarge([], {
+        openingDebitAdvance: matched.totalOpeningBalance > 0 ? matched.totalOpeningBalance : 0,
+      }),
       entries: [],
     };
   }
@@ -598,9 +629,19 @@ export async function getPanPartyLedgerStatement(
       v.voucher_number,
       v.voucher_type,
       v.posting_date,
+      v.supplier_invoice_no,
+      v.supplier_invoice_date,
       v.party_name,
       v.party_gstin,
       v.narration,
+      COALESCE(v.gst_amount::numeric, 0)::float8 AS gst_amount,
+      COALESCE(v.cgst_amount::numeric, 0)::float8 AS cgst_amount,
+      COALESCE(v.sgst_amount::numeric, 0)::float8 AS sgst_amount,
+      COALESCE(v.igst_amount::numeric, 0)::float8 AS igst_amount,
+      COALESCE(v.is_import, false) AS is_import,
+      COALESCE(v.is_rcm, false) AS is_rcm,
+      COALESCE(v.is_eligible_for_itc, true) AS is_eligible_for_itc,
+      COALESCE(v.is_itc_reversed, false) AS is_itc_reversed,
       COALESCE(SUM(jl.debit::numeric), 0)::float8 AS dr_amt,
       COALESCE(SUM(jl.credit::numeric), 0)::float8 AS cr_amt
     FROM vouchers v
@@ -610,18 +651,38 @@ export async function getPanPartyLedgerStatement(
       AND v.status = 'POSTED'
       AND v.entity_id IN (${sql.join(entityIds.map((id) => sql`${id}::uuid`), sql`, `)})
       AND lower(trim(coa.name)) IN (${sql.join(aliasLowers.map((a) => sql`${a}`), sql`, `)})
-    GROUP BY v.id, v.entity_id, v.voucher_number, v.voucher_type, v.posting_date, v.party_name, v.party_gstin, v.narration
+    GROUP BY
+      v.id, v.entity_id, v.voucher_number, v.voucher_type, v.posting_date,
+      v.supplier_invoice_no, v.supplier_invoice_date, v.party_name, v.party_gstin, v.narration,
+      v.gst_amount, v.cgst_amount, v.sgst_amount, v.igst_amount,
+      v.is_import, v.is_rcm, v.is_eligible_for_itc, v.is_itc_reversed
     ORDER BY v.posting_date ASC, v.created_at ASC
     LIMIT 5000
   `);
 
   let running = matched.totalOpeningBalance;
-  const entries: PanPartyStatementEntry[] = ((stmtRes.rows ?? []) as Array<Record<string, unknown>>).map(
+  const gstinMap = new Map<string, PanGstinBreakdownSlice>();
+  const allEntries: PanPartyStatementEntry[] = ((stmtRes.rows ?? []) as Array<Record<string, unknown>>).map(
     (r) => {
       const dr = Number(r.dr_amt || 0);
       const cr = Number(r.cr_amt || 0);
       running = Number((running + dr - cr).toFixed(2));
       const ent = entMap.get(String(r.entity_id || ""));
+      const cleanGstin = String(r.party_gstin || "").trim().toUpperCase();
+      const gKey = cleanGstin || "UNREGISTERED";
+      const curSlice = gstinMap.get(gKey) ?? {
+        gstin: gKey,
+        voucherCount: 0,
+        totalDebit: 0,
+        totalCredit: 0,
+        netBalance: 0,
+      };
+      curSlice.voucherCount += 1;
+      curSlice.totalDebit = Number((curSlice.totalDebit + dr).toFixed(2));
+      curSlice.totalCredit = Number((curSlice.totalCredit + cr).toFixed(2));
+      curSlice.netBalance = Number((curSlice.totalDebit - curSlice.totalCredit).toFixed(2));
+      gstinMap.set(gKey, curSlice);
+
       return {
         voucherId: String(r.voucher_id || ""),
         entityId: String(r.entity_id || ""),
@@ -630,14 +691,64 @@ export async function getPanPartyLedgerStatement(
         voucherNumber: String(r.voucher_number || ""),
         voucherType: String(r.voucher_type || ""),
         postingDate: String(r.posting_date || ""),
+        supplierInvoiceNo: String(r.supplier_invoice_no || ""),
+        supplierInvoiceDate: String(r.supplier_invoice_date || ""),
         partyNameInSub: String(r.party_name || ""),
-        partyGstin: String(r.party_gstin || ""),
+        partyGstin: cleanGstin,
         debit: dr,
         credit: cr,
+        gstAmount: Number(r.gst_amount || 0),
+        cgstAmount: Number(r.cgst_amount || 0),
+        sgstAmount: Number(r.sgst_amount || 0),
+        igstAmount: Number(r.igst_amount || 0),
+        isImport: Boolean(r.is_import),
+        isRcm: Boolean(r.is_rcm),
+        isEligibleForItc: r.is_eligible_for_itc !== false,
+        isItcReversed: Boolean(r.is_itc_reversed),
         runningBalance: running,
         narration: String(r.narration || ""),
       };
     }
+  );
+
+  // Compute true PAN-wide FIFO discharge across ALL GSTINs before applying any view filter
+  const fifoDischarge = computeFifoPurchaseDischarge(
+    allEntries.map((e) => ({
+      voucherId: e.voucherId,
+      entityId: e.entityId,
+      entityName: e.entityName,
+      companyCode: e.companyCode,
+      voucherNumber: e.voucherNumber,
+      voucherType: e.voucherType,
+      postingDate: e.postingDate,
+      supplierInvoiceNo: e.supplierInvoiceNo,
+      supplierInvoiceDate: e.supplierInvoiceDate,
+      partyName: e.partyNameInSub || matched.canonicalName,
+      partyGstin: e.partyGstin,
+      debit: e.debit,
+      credit: e.credit,
+      gstAmount: e.gstAmount,
+      cgstAmount: e.cgstAmount,
+      sgstAmount: e.sgstAmount,
+      igstAmount: e.igstAmount,
+      isImport: e.isImport,
+      isRcm: e.isRcm,
+      isEligibleForItc: e.isEligibleForItc,
+      isItcReversed: e.isItcReversed,
+    })),
+    {
+      openingDebitAdvance: matched.totalOpeningBalance > 0 ? matched.totalOpeningBalance : 0,
+    }
+  );
+
+  const gstinFilter = (opts.gstin || "ALL").trim().toUpperCase() || "ALL";
+  const entries =
+    gstinFilter === "ALL"
+      ? allEntries
+      : allEntries.filter((e) => (e.partyGstin || "UNREGISTERED") === gstinFilter);
+
+  const gstinBreakdown = Array.from(gstinMap.values()).sort(
+    (a, b) => b.voucherCount - a.voucherCount || a.gstin.localeCompare(b.gstin)
   );
 
   return {
@@ -645,9 +756,12 @@ export async function getPanPartyLedgerStatement(
     pan: matched.pan,
     canonicalName: matched.canonicalName,
     gstins: matched.gstins,
+    gstinFilter,
+    gstinBreakdown,
     subsidiaries: matched.subsidiaries,
     openingBalance: matched.totalOpeningBalance,
     closingBalance: running,
+    fifoDischarge,
     entries,
   };
 }

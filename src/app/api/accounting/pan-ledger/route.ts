@@ -70,10 +70,12 @@ export async function GET(request: Request) {
   }
 
   if (mode === "statement" || pan || groupKey || partyName) {
+    const gstinFilter = url.searchParams.get("gstin") || undefined;
     const statement = await getPanPartyLedgerStatement(tenantId, {
       pan: pan || undefined,
       groupKey: groupKey || undefined,
       partyName: partyName || undefined,
+      gstin: gstinFilter,
       entityId: entityId && entityId !== "ALL" ? entityId : null,
     });
     if (!statement) {

@@ -2630,6 +2630,9 @@ export function SalesInvoiceStudio({
   const [newPartyGstHistory, setNewPartyGstHistory] = useState<Array<{ taxpayerType: string; status: string; effectiveFrom: string; source: string }>>([]);
   const [newPartyMsmeHistory, setNewPartyMsmeHistory] = useState<Array<{ classification_year?: string; enterprise_type?: string; classification_date?: string }>>([]);
   const [partyExtraLocations, setPartyExtraLocations] = useState<Array<{ id: string; label: string; trade_name: string; address: string; state: string; pincode: string; country: string; gstin: string; taxpayer_type: string; gst_status: string; is_default: boolean }>>([]);
+  const [pendingPartyLocations, setPendingPartyLocations] = useState<Array<{ label: string; tradeName: string; address: string; state: string; pincode: string; country: string; gstin: string; taxpayerType: string; gstStatus: string }>>([]);
+  const [entryPartyLocations, setEntryPartyLocations] = useState<Array<{ id: string; label: string; trade_name: string; address: string; state: string; pincode: string; country: string; gstin: string; taxpayer_type: string; gst_status: string; is_default: boolean }>>([]);
+  const [selectedEntryLocationId, setSelectedEntryLocationId] = useState("");
   const [locDraftLabel, setLocDraftLabel] = useState("");
   const [locDraftTradeName, setLocDraftTradeName] = useState("");
   const [locDraftGstin, setLocDraftGstin] = useState("");
@@ -3291,6 +3294,16 @@ export function SalesInvoiceStudio({
     );
     const resolvedAlterGstin = (alteringVoucher.party_gstin || matchedAlterParty?.gstin || "").trim().toUpperCase();
     setSelectedPartyId(matchedAlterParty?.id || "");
+    setSelectedEntryLocationId("");
+    setEntryPartyLocations([]);
+    if (matchedAlterParty?.id && tenantId) {
+      void fetch(`/api/accounting/party-locations?tenantId=${encodeURIComponent(tenantId)}&partyId=${encodeURIComponent(matchedAlterParty.id)}`)
+        .then((r) => r.json().catch(() => null))
+        .then((j) => {
+          if (j?.ok && Array.isArray(j.locations)) setEntryPartyLocations(j.locations);
+        })
+        .catch(() => {});
+    }
     setPartyName(alteringVoucher.party_name || "");
     setPartyQuery(alteringVoucher.party_name || "");
     setPartyRegType(
@@ -4479,6 +4492,7 @@ export function SalesInvoiceStudio({
     setNewPartyGstHistory([]);
     setNewPartyMsmeHistory([]);
     setPartyExtraLocations([]);
+    setPendingPartyLocations([]);
     setShowNewPartyModal(true);
     if (p.id && tenantId) {
       void fetch(`/api/accounting/party-locations?tenantId=${encodeURIComponent(tenantId)}&partyId=${encodeURIComponent(p.id)}`)
@@ -4752,6 +4766,19 @@ export function SalesInvoiceStudio({
     );
     setPartyGlId(matchedGl ? matchedGl.id : "");
     setPartyDropdownOpen(false);
+    setSelectedEntryLocationId("");
+    setEntryPartyLocations([]);
+    if (p.id && tenantId) {
+      const targetPartyId = p.id;
+      void fetch(`/api/accounting/party-locations?tenantId=${encodeURIComponent(tenantId)}&partyId=${encodeURIComponent(targetPartyId)}`)
+        .then((r) => r.json().catch(() => null))
+        .then((j) => {
+          if (j?.ok && Array.isArray(j.locations)) {
+            setEntryPartyLocations(j.locations);
+          }
+        })
+        .catch(() => {});
+    }
     if (openDetailsPopup) {
       setShowPartyDetailsPopup(true);
     }
@@ -5068,6 +5095,30 @@ export function SalesInvoiceStudio({
         }
         setPendingPartyDocs([]);
       }
+      let attachedLocCount = 0;
+      if (json.party?.id && pendingPartyLocations.length > 0) {
+        for (const loc of pendingPartyLocations) {
+          const lr = await fetch("/api/accounting/party-locations", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              tenantId,
+              partyId: json.party.id,
+              label: loc.label || "Branch",
+              tradeName: loc.tradeName || "",
+              gstin: loc.gstin || "",
+              address: loc.address || "",
+              state: loc.state || "",
+              pincode: loc.pincode || "",
+              country: loc.country || "India",
+              taxpayerType: loc.taxpayerType || "",
+              gstStatus: loc.gstStatus || "",
+            }),
+          }).catch(() => null);
+          if (lr?.ok) attachedLocCount += 1;
+        }
+        setPendingPartyLocations([]);
+      }
       await onReloadWorkspace();
       selectExistingParty(json.party);
       if (newPartyAddress.trim()) setBuyerAddress(newPartyAddress.trim());
@@ -5080,7 +5131,7 @@ export function SalesInvoiceStudio({
       setEditingPartyId(null);
       setShowNewPartyModal(false);
       const savedParty = json.party as PartyProfile;
-      const partyMsg = `${isEdit ? "Updated" : "Created"} Party "${savedParty.name}"${attachedDocCount > 0 ? ` • ${attachedDocCount} doc(s) attached ✓` : ""}`;
+      const partyMsg = `${isEdit ? "Updated" : "Created"} Party "${savedParty.name}"${attachedDocCount > 0 ? ` • ${attachedDocCount} doc(s) attached` : ""}${attachedLocCount > 0 ? ` • ${attachedLocCount} branch(es) saved` : ""}${attachedDocCount > 0 || attachedLocCount > 0 ? " ✓" : ""}`;
       onStatus(`${partyMsg}!`);
       dispatch(setRecentSavedIds({ partyId: savedParty.id }));
       dispatch(
@@ -12729,6 +12780,14 @@ export function SalesInvoiceStudio({
                       setNewPartyGstHistory([]);
                       setNewPartyMsmeHistory([]);
                       setPartyExtraLocations([]);
+                      setPendingPartyLocations([]);
+                      setLocDraftLabel("");
+                      setLocDraftTradeName("");
+                      setLocDraftGstin("");
+                      setLocDraftAddress("");
+                      setLocDraftState("");
+                      setLocDraftPincode("");
+                      setLocDraftCountry("India");
                       setShowNewPartyModal(true);
                     }}
                     className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-indigo-200 bg-indigo-50/70 px-2 py-0.5 text-[11px] font-semibold text-[#4c3cce] hover:bg-indigo-100"
@@ -12804,6 +12863,8 @@ export function SalesInvoiceStudio({
                       if (exact.address) setBuyerAddress(exact.address);
                     } else {
                       setSelectedPartyId("");
+                      setEntryPartyLocations([]);
+                      setSelectedEntryLocationId("");
                     }
                     setPartyDropdownOpen(true);
                     setRightPanelMode("PARTIES");
@@ -12889,6 +12950,97 @@ export function SalesInvoiceStudio({
                   </div>
                 )}
               </div>
+
+              {entryPartyLocations.length > 0 && (
+                <div className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px] flex flex-wrap items-center gap-2">
+                  <span className="font-bold text-indigo-900 whitespace-nowrap">
+                    Branch Address / GSTIN ({entryPartyLocations.length + 1}):
+                  </span>
+                  <select
+                    value={selectedEntryLocationId}
+                    onChange={(e) => {
+                      const locId = e.target.value;
+                      setSelectedEntryLocationId(locId);
+                      const baseParty = parties.find((p) => p.id === selectedPartyId);
+                      if (!locId) {
+                        if (baseParty) {
+                          const basePin = normalizePincode(baseParty.pincode || extractPincodeFromText(baseParty.address));
+                          const baseState = indianPincodeToState(basePin)?.stateName || baseParty.state || "";
+                          setPartyGstin(baseParty.gstin || "");
+                          setPartyPan(baseParty.pan || (baseParty.gstin ? baseParty.gstin.slice(2, 12) : ""));
+                          setBuyerAddress(baseParty.address || "");
+                          if (baseState) setBuyerState(baseState);
+                          setPartyPincode(basePin);
+                          if (!isSales && syncDispatchWithReg) {
+                            setDispatchFromName(baseParty.name);
+                            setDispatchFromGstin(baseParty.gstin || "");
+                            setDispatchFromAddress(baseParty.address || "");
+                            setDispatchFromState(baseState);
+                            setDispatchFromPincode(basePin);
+                          } else if (isSales && syncShipWithReg) {
+                            setConsigneeName(baseParty.name);
+                            setConsigneeGstin(baseParty.gstin || "");
+                            setConsigneeAddress(baseParty.address || "");
+                            setConsigneeState(baseState);
+                            setConsigneePincode(basePin);
+                          }
+                          if (isValidIndianPincode(basePin)) {
+                            if (isSales) setToPincode(basePin);
+                            else setFromPincode(basePin);
+                          }
+                        }
+                        return;
+                      }
+                      const loc = entryPartyLocations.find((x) => x.id === locId);
+                      if (!loc) return;
+                      const locPin = normalizePincode(loc.pincode || extractPincodeFromText(loc.address));
+                      const locState = loc.state || indianPincodeToState(locPin)?.stateName || buyerState;
+                      const locGstin = (loc.gstin || baseParty?.gstin || "").trim().toUpperCase();
+                      setPartyGstin(locGstin);
+                      if (locGstin.length === 15) setPartyPan(locGstin.slice(2, 12));
+                      setBuyerAddress(loc.address || "");
+                      if (locState) setBuyerState(locState);
+                      setPartyPincode(locPin);
+                      if (loc.country) setBuyerCountry(normalizeCountryOption(loc.country));
+                      if (locGstin.length === 15) {
+                        applyPartyAccountingRules({
+                          regType: "Regular",
+                          gstin: locGstin,
+                          country: loc.country || "India",
+                          stateName: locState,
+                          partyNameStr: loc.trade_name || partyName,
+                        });
+                      }
+                      if (!isSales) {
+                        setDispatchFromName(loc.trade_name || baseParty?.name || partyName);
+                        setDispatchFromGstin(locGstin);
+                        setDispatchFromAddress(loc.address || "");
+                        setDispatchFromState(locState);
+                        setDispatchFromPincode(locPin);
+                        if (isValidIndianPincode(locPin)) setFromPincode(locPin);
+                      } else {
+                        setConsigneeName(loc.trade_name || baseParty?.name || partyName);
+                        setConsigneeGstin(locGstin);
+                        setConsigneeAddress(loc.address || "");
+                        setConsigneeState(locState);
+                        setConsigneePincode(locPin);
+                        if (isValidIndianPincode(locPin)) setToPincode(locPin);
+                      }
+                    }}
+                    className="flex-1 min-w-[220px] rounded border border-indigo-200 bg-indigo-50/40 px-2 py-1 text-[11px] font-semibold text-slate-900"
+                    aria-label="Select Party Branch Address or GSTIN"
+                  >
+                    <option value="">
+                      Primary — {partyGstin && !selectedEntryLocationId ? partyGstin : parties.find((p) => p.id === selectedPartyId)?.gstin || "No GSTIN"} • {(parties.find((p) => p.id === selectedPartyId)?.address || buyerAddress || "Registered Address").slice(0, 48)}
+                    </option>
+                    {entryPartyLocations.map((loc) => (
+                      <option key={loc.id} value={loc.id}>
+                        {loc.label}{loc.trade_name ? ` (${loc.trade_name})` : ""} — {loc.gstin || "Same/No GSTIN"} • {[loc.state, loc.pincode].filter(Boolean).join(" ") || loc.address.slice(0, 40)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {(buyerAddress || partyGstin || partyRegType || buyerState) && (
                 <div className="rounded-lg border border-indigo-100 bg-indigo-50/50 px-2.5 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
@@ -19765,10 +19917,12 @@ export function SalesInvoiceStudio({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="font-bold text-slate-900">
-                    Additional Party Names, GSTINs &amp; Addresses ({partyExtraLocations.length})
+                    Additional Party Names, GSTINs &amp; Addresses ({editingPartyId ? partyExtraLocations.length : pendingPartyLocations.length})
                   </div>
                   <div className="text-[10px] text-slate-600">
-                    Same 10-char PAN across multiple GSTINs / trade names automatically consolidates into one unified PAN ledger view.
+                    {editingPartyId
+                      ? "Same 10-char PAN across multiple GSTINs / trade names automatically consolidates into one unified PAN ledger view."
+                      : "Add extra Trade Names, GSTINs & Branch Addresses right now — they save automatically when you click Save Party & Create Ledger."}
                   </div>
                 </div>
                 {newPartyPan.trim().length === 10 && (
@@ -19873,9 +20027,87 @@ export function SalesInvoiceStudio({
                   </div>
                 </>
               ) : (
-                <div className="text-[10px] text-slate-500">
-                  Save this party first to attach additional Trade Names, GSTINs, and Branch Addresses (same PAN automatically groups into one consolidated ledger).
-                </div>
+                <>
+                  {pendingPartyLocations.length > 0 && (
+                    <div className="space-y-1">
+                      {pendingPartyLocations.map((loc, idx) => (
+                        <div key={`${loc.label}-${loc.gstin}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5">
+                          <div className="min-w-0">
+                            <span className="font-bold text-slate-900">{loc.label}</span>
+                            {loc.tradeName && <span className="ml-1.5 text-slate-600">• {loc.tradeName}</span>}
+                            {loc.gstin && <span className="ml-1.5 font-mono text-[10px] font-bold text-[#4c3cce]">{loc.gstin}</span>}
+                            <span className="ml-1.5 rounded bg-amber-100 px-1 text-[9.5px] font-semibold text-amber-800">
+                              Queued
+                            </span>
+                            <div className="text-[10px] text-slate-500">
+                              {[loc.address, loc.state, loc.pincode, loc.country].filter(Boolean).join(", ") || "—"}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setPendingPartyLocations((prev) => prev.filter((_, i) => i !== idx))}
+                            className="text-[10px] font-semibold text-rose-600 hover:underline"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-6 gap-1.5 pt-1">
+                    <input value={locDraftLabel} onChange={(e) => setLocDraftLabel(e.target.value)} placeholder="Label (e.g. Mumbai Branch)" className="rounded border border-slate-300 bg-white px-2 py-1 text-[10.5px]" />
+                    <input value={locDraftTradeName} onChange={(e) => setLocDraftTradeName(e.target.value)} placeholder="Alt Trade / Party Name" className="rounded border border-slate-300 bg-white px-2 py-1 text-[10.5px]" />
+                    <input value={locDraftGstin} onChange={(e) => setLocDraftGstin(e.target.value.toUpperCase())} maxLength={15} placeholder="Branch GSTIN (opt.)" className="rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[10.5px] uppercase" />
+                    <input value={locDraftAddress} onChange={(e) => setLocDraftAddress(e.target.value)} placeholder="Address" className="rounded border border-slate-300 bg-white px-2 py-1 text-[10.5px]" />
+                    <div className="flex gap-1">
+                      <input value={locDraftState} onChange={(e) => setLocDraftState(e.target.value)} placeholder="State" className="w-1/2 rounded border border-slate-300 bg-white px-1.5 py-1 text-[10.5px]" />
+                      <input value={locDraftPincode} onChange={(e) => setLocDraftPincode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="PIN" className="w-1/2 rounded border border-slate-300 bg-white px-1.5 py-1 font-mono text-[10.5px]" />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={locBusy || (!locDraftAddress.trim() && !locDraftGstin.trim() && !locDraftTradeName.trim())}
+                      onClick={async () => {
+                        setLocBusy(true);
+                        try {
+                          let tp = "";
+                          let st = "";
+                          const g = locDraftGstin.trim().toUpperCase();
+                          if (g.length === 15) {
+                            const lr = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(g)}&mode=local&tenantId=${encodeURIComponent(tenantId)}`).then((r) => r.json().catch(() => null));
+                            if (lr?.taxpayerType) tp = String(lr.taxpayerType);
+                            if (lr?.status) st = String(lr.status);
+                          }
+                          setPendingPartyLocations((prev) => [
+                            ...prev,
+                            {
+                              label: locDraftLabel.trim() || `Branch ${prev.length + 1}`,
+                              tradeName: locDraftTradeName.trim(),
+                              gstin: g,
+                              address: locDraftAddress.trim(),
+                              state: locDraftState.trim(),
+                              pincode: locDraftPincode,
+                              country: locDraftCountry.trim() || "India",
+                              taxpayerType: tp,
+                              gstStatus: st,
+                            },
+                          ]);
+                          setLocDraftLabel("");
+                          setLocDraftTradeName("");
+                          setLocDraftGstin("");
+                          setLocDraftAddress("");
+                          setLocDraftState("");
+                          setLocDraftPincode("");
+                          setLocDraftCountry("India");
+                        } finally {
+                          setLocBusy(false);
+                        }
+                      }}
+                      className="rounded bg-[#4c3cce] px-2.5 py-1 text-[10.5px] font-bold text-white disabled:opacity-40"
+                    >
+                      {locBusy ? "Checking..." : "+ Queue Branch"}
+                    </button>
+                  </div>
+                </>
               )}
             </div>
 

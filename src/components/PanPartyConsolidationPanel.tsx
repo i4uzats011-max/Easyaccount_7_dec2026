@@ -18,10 +18,12 @@ import {
 } from "lucide-react";
 import type {
   ConsolidatedPanPartyRow,
+  PanGstinBreakdownSlice,
   PanPartyStatementEntry,
   PanSubsidiarySlice,
   SameGstinMatchPreview,
 } from "@/lib/pan-party-consolidation";
+import type { FifoDischargeSummary } from "@/lib/fifo-payment-discharge";
 
 function fmtInr(n: number): string {
   return Math.abs(n).toLocaleString("en-IN", {
@@ -55,11 +57,14 @@ export function PanPartyConsolidationPanel({
     pan: string;
     canonicalName: string;
     gstins: string[];
+    gstinBreakdown?: PanGstinBreakdownSlice[];
     subsidiaries: PanSubsidiarySlice[];
     openingBalance: number;
     closingBalance: number;
+    fifoDischarge?: FifoDischargeSummary;
     entries: PanPartyStatementEntry[];
   } | null>(null);
+  const [stmtGstinFilter, setStmtGstinFilter] = useState<string>("ALL");
   const [statementLoading, setStatementLoading] = useState(false);
   const [standardizeTarget, setStandardizeTarget] = useState<ConsolidatedPanPartyRow | null>(null);
   const [gstinModalOpen, setGstinModalOpen] = useState(false);
@@ -247,6 +252,7 @@ export function PanPartyConsolidationPanel({
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok && json.statement) {
+        setStmtGstinFilter("ALL");
         setStatementModal(json.statement);
       } else {
         setError(json.error || "Failed to load combined PAN party statement.");
@@ -260,6 +266,10 @@ export function PanPartyConsolidationPanel({
 
   function downloadStatementCsv() {
     if (!statementModal) return;
+    const filtered =
+      stmtGstinFilter === "ALL"
+        ? statementModal.entries
+        : statementModal.entries.filter((e) => (e.partyGstin || "UNREGISTERED") === stmtGstinFilter);
     const headers = [
       "Date",
       "Subsidiary",
@@ -272,12 +282,17 @@ export function PanPartyConsolidationPanel({
       "Credit",
       "Running Balance",
       "Dr/Cr",
+      "FIFO Paid",
+      "FIFO Unpaid",
+      "Days Old",
+      "Rule 37 ITC Risk",
       "Narration",
     ];
     const lines = [
       headers.join(","),
-      ...statementModal.entries.map((e) =>
-        [
+      ...filtered.map((e) => {
+        const fb = statementModal.fifoDischarge?.byVoucherId?.[e.voucherId];
+        return [
           e.postingDate,
           e.entityName,
           e.companyCode,
@@ -289,17 +304,21 @@ export function PanPartyConsolidationPanel({
           e.credit.toFixed(2),
           Math.abs(e.runningBalance).toFixed(2),
           e.runningBalance >= 0 ? "Dr" : "Cr",
+          fb ? fb.paidFifo.toFixed(2) : "",
+          fb ? fb.unpaidFifo.toFixed(2) : "",
+          fb ? String(fb.daysOld) : "",
+          fb && fb.itcAtRisk > 0 ? fb.itcAtRisk.toFixed(2) : "",
           e.narration || "",
         ]
           .map(csvSafeCell)
-          .join(",")
-      ),
+          .join(",");
+      }),
     ];
     const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `PAN_LEDGER_${statementModal.pan || statementModal.canonicalName.replace(/\W+/g, "_")}.csv`;
+    a.download = `PAN_LEDGER_${statementModal.pan || statementModal.canonicalName.replace(/\W+/g, "_")}${stmtGstinFilter !== "ALL" ? `_${stmtGstinFilter}` : ""}.csv`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -981,16 +1000,16 @@ export function PanPartyConsolidationPanel({
             </div>
 
             {/* Per-Subsidiary Breakdown Cards */}
-            <div className="p-4 border-b border-slate-200 bg-indigo-50/40 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+            <div className="p-3 border-b border-slate-200 bg-indigo-50/40 grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
               {statementModal.subsidiaries.map((s) => (
-                <div key={s.entityId} className="rounded-lg border border-indigo-200 bg-white p-2.5 space-y-1">
+                <div key={s.entityId} className="rounded-lg border border-indigo-200 bg-white p-2 space-y-0.5">
                   <div className="font-bold text-slate-900">
                     [{s.companyCode}] {s.entityName}
                   </div>
-                  <div className="text-[11px] text-slate-500">
+                  <div className="text-[10.5px] text-slate-500 truncate">
                     Ledger(s): {s.partyLedgerNames.join(", ")}
                   </div>
-                  <div className="flex items-center justify-between font-mono text-[11px] pt-1 border-t border-slate-100">
+                  <div className="flex items-center justify-between font-mono text-[10.5px] pt-1 border-t border-slate-100">
                     <span>Net Balance:</span>
                     <span className={`font-bold ${s.netBalance >= 0 ? "text-emerald-700" : "text-rose-700"}`}>
                       ₹{fmtInr(s.netBalance)} {s.netBalance >= 0 ? "Dr" : "Cr"}
@@ -1000,6 +1019,72 @@ export function PanPartyConsolidationPanel({
               ))}
             </div>
 
+            {/* GSTIN-wise Filter Pills (All GSTINs PAN Consolidated | Individual GSTIN) */}
+            {statementModal.gstinBreakdown && statementModal.gstinBreakdown.length > 0 && (
+              <div className="px-4 py-2 border-b border-slate-200 bg-white flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="font-bold text-slate-600 mr-1">Filter GSTIN:</span>
+                <button
+                  type="button"
+                  onClick={() => setStmtGstinFilter("ALL")}
+                  className={`rounded-full border px-2.5 py-0.5 font-semibold transition ${
+                    stmtGstinFilter === "ALL"
+                      ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                      : "bg-slate-50 text-slate-700 border-slate-300 hover:border-indigo-400"
+                  }`}
+                >
+                  All GSTINs (PAN Consolidated) • {statementModal.entries.length}
+                </button>
+                {statementModal.gstinBreakdown.map((g) => (
+                  <button
+                    key={g.gstin}
+                    type="button"
+                    onClick={() => setStmtGstinFilter(g.gstin)}
+                    className={`rounded-full border px-2.5 py-0.5 font-mono text-[10.5px] font-semibold transition ${
+                      stmtGstinFilter === g.gstin
+                        ? "bg-emerald-600 text-white border-emerald-600"
+                        : "bg-white text-slate-700 border-slate-300 hover:border-emerald-400"
+                    }`}
+                  >
+                    {g.gstin} ({g.voucherCount}) • ₹{fmtInr(g.netBalance)} {g.netBalance >= 0 ? "Dr" : "Cr"}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* PAN-Wide FIFO Payment Discharge & Rule 37 (>180d) Summary Bar */}
+            {statementModal.fifoDischarge && statementModal.fifoDischarge.totalPurchased > 0 && (
+              <div className="px-4 py-2 border-b border-slate-200 bg-slate-50/90 grid grid-cols-2 sm:grid-cols-5 gap-2 text-[10.5px]">
+                <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+                  <div className="text-slate-500">Total Purchased (PAN)</div>
+                  <div className="font-mono font-bold text-slate-900">₹{fmtInr(statementModal.fifoDischarge.totalPurchased)}</div>
+                </div>
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-2.5 py-1.5">
+                  <div className="text-emerald-800">FIFO Paid Pool</div>
+                  <div className="font-mono font-bold text-emerald-900">₹{fmtInr(statementModal.fifoDischarge.totalPaidPool)}</div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+                  <div className="text-slate-500">FIFO Unpaid Balance</div>
+                  <div className="font-mono font-bold text-slate-900">₹{fmtInr(statementModal.fifoDischarge.totalUnpaidFifo)}</div>
+                </div>
+                <div className={`rounded-lg border px-2.5 py-1.5 ${statementModal.fifoDischarge.overdue180BillsCount > 0 ? "border-rose-300 bg-rose-50" : "border-slate-200 bg-white"}`}>
+                  <div className={statementModal.fifoDischarge.overdue180BillsCount > 0 ? "text-rose-800 font-bold" : "text-slate-500"}>
+                    &gt;180d Unpaid Bills
+                  </div>
+                  <div className={`font-mono font-bold ${statementModal.fifoDischarge.overdue180BillsCount > 0 ? "text-rose-700" : "text-slate-700"}`}>
+                    {statementModal.fifoDischarge.overdue180BillsCount} • ₹{fmtInr(statementModal.fifoDischarge.overdue180Amount)}
+                  </div>
+                </div>
+                <div className={`rounded-lg border px-2.5 py-1.5 ${statementModal.fifoDischarge.itcAtRisk180 > 0 ? "border-rose-400 bg-rose-100/80" : "border-slate-200 bg-white"}`}>
+                  <div className={statementModal.fifoDischarge.itcAtRisk180 > 0 ? "text-rose-900 font-bold" : "text-slate-500"}>
+                    Sec 16(2) / Rule 37 ITC Risk
+                  </div>
+                  <div className={`font-mono font-bold ${statementModal.fifoDischarge.itcAtRisk180 > 0 ? "text-rose-800" : "text-slate-700"}`}>
+                    ₹{fmtInr(statementModal.fifoDischarge.itcAtRisk180)}
+                  </div>
+                </div>
+              </div>
+            )}
+
             <div className="flex-1 overflow-auto">
               <table className="w-full text-xs">
                 <thead className="sticky top-0 bg-slate-100 border-b border-slate-200 text-slate-700 font-semibold text-left">
@@ -1008,7 +1093,7 @@ export function PanPartyConsolidationPanel({
                     <th className="py-2 px-3">Subsidiary</th>
                     <th className="py-2 px-3">Voucher No</th>
                     <th className="py-2 px-3">Type</th>
-                    <th className="py-2 px-3">Party Ledger / GSTIN</th>
+                    <th className="py-2 px-3">Party Ledger / GSTIN / FIFO</th>
                     <th className="py-2 px-3 text-right">Debit (₹)</th>
                     <th className="py-2 px-3 text-right">Credit (₹)</th>
                     <th className="py-2 px-3 text-right">Group Running Bal</th>
@@ -1024,37 +1109,66 @@ export function PanPartyConsolidationPanel({
                       {statementModal.openingBalance >= 0 ? "Dr" : "Cr"}
                     </td>
                   </tr>
-                  {statementModal.entries.map((e) => (
-                    <tr key={`${e.voucherId}_${e.entityId}`} className="hover:bg-slate-50">
-                      <td className="py-2 px-3 font-mono">{e.postingDate}</td>
-                      <td className="py-2 px-3 font-semibold text-[#4c3cce]">
-                        [{e.companyCode}] {e.entityName}
-                      </td>
-                      <td className="py-2 px-3 font-mono">{e.voucherNumber}</td>
-                      <td className="py-2 px-3">{e.voucherType}</td>
-                      <td className="py-2 px-3">
-                        <div className="font-medium text-slate-800">{e.partyNameInSub}</div>
-                        {e.partyGstin && (
-                          <div className="font-mono text-[10px] text-slate-500">{e.partyGstin}</div>
-                        )}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono text-emerald-700">
-                        {e.debit > 0 ? fmtInr(e.debit) : "—"}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono text-rose-700">
-                        {e.credit > 0 ? fmtInr(e.credit) : "—"}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono font-bold">
-                        ₹{fmtInr(e.runningBalance)} {e.runningBalance >= 0 ? "Dr" : "Cr"}
-                      </td>
-                    </tr>
-                  ))}
+                  {statementModal.entries
+                    .filter((e) => stmtGstinFilter === "ALL" || (e.partyGstin || "UNREGISTERED") === stmtGstinFilter)
+                    .map((e) => {
+                      const fb = statementModal.fifoDischarge?.byVoucherId?.[e.voucherId];
+                      return (
+                        <tr
+                          key={`${e.voucherId}_${e.entityId}`}
+                          className={fb?.isOver180Days ? "bg-rose-50/70 hover:bg-rose-100/60" : "hover:bg-slate-50"}
+                        >
+                          <td className="py-2 px-3 font-mono">{e.postingDate}</td>
+                          <td className="py-2 px-3 font-semibold text-[#4c3cce]">
+                            [{e.companyCode}] {e.entityName}
+                          </td>
+                          <td className="py-2 px-3 font-mono">{e.voucherNumber}</td>
+                          <td className="py-2 px-3">{e.voucherType}</td>
+                          <td className="py-2 px-3">
+                            <div className="font-medium text-slate-800">{e.partyNameInSub}</div>
+                            <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                              {e.partyGstin && (
+                                <span className="font-mono text-[10px] text-slate-500">{e.partyGstin}</span>
+                              )}
+                              {fb && (
+                                fb.unpaidFifo <= 1 ? (
+                                  <span className="rounded bg-emerald-100 px-1.5 py-0.2 text-[9.5px] font-bold text-emerald-800">
+                                    FIFO Paid ✓
+                                  </span>
+                                ) : fb.isOver180Days ? (
+                                  <span className="rounded bg-rose-200 px-1.5 py-0.2 text-[9.5px] font-bold text-rose-900">
+                                    Unpaid ₹{fmtInr(fb.unpaidFifo)} • {fb.daysOld}d (&gt;180d{fb.itcAtRisk > 0 ? ` • ITC Risk ₹${fmtInr(fb.itcAtRisk)}` : ""})
+                                  </span>
+                                ) : (
+                                  <span className="rounded bg-amber-100 px-1.5 py-0.2 text-[9.5px] font-semibold text-amber-900">
+                                    FIFO Open ₹{fmtInr(fb.unpaidFifo)} • {fb.daysOld}d
+                                  </span>
+                                )
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono text-emerald-700">
+                            {e.debit > 0 ? fmtInr(e.debit) : "—"}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono text-rose-700">
+                            {e.credit > 0 ? fmtInr(e.credit) : "—"}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono font-bold">
+                            ₹{fmtInr(e.runningBalance)} {e.runningBalance >= 0 ? "Dr" : "Cr"}
+                          </td>
+                        </tr>
+                      );
+                    })}
                 </tbody>
               </table>
             </div>
 
-            <div className="p-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs font-bold">
-              <span>Total Entries Shown: {statementModal.entries.length}</span>
+            <div className="p-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
+              <span>
+                Entries Shown:{" "}
+                {statementModal.entries.filter((e) => stmtGstinFilter === "ALL" || (e.partyGstin || "UNREGISTERED") === stmtGstinFilter).length}
+                {stmtGstinFilter !== "ALL" ? ` (filtered: ${stmtGstinFilter})` : ""}
+              </span>
               <span className={statementModal.closingBalance >= 0 ? "text-emerald-700" : "text-rose-700"}>
                 Group Closing Balance: ₹{fmtInr(statementModal.closingBalance)}{" "}
                 {statementModal.closingBalance >= 0 ? "Dr (Receivable)" : "Cr (Payable)"}

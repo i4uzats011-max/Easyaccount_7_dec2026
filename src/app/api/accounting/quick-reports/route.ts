@@ -10,6 +10,11 @@ import {
   FULL_GSTIN_REGEX,
   type GstinNameVariantInput,
 } from "@/lib/same-gstin-matcher";
+import {
+  computeFifoPurchaseDischarge,
+  type FifoBillDischargeRow,
+  type FifoLedgerInputEntry,
+} from "@/lib/fifo-payment-discharge";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -41,6 +46,212 @@ function todayIstStr(): string {
 function entityInClause(col: SQL, entityIds: string[]): SQL {
   if (entityIds.length === 0) return sql`TRUE`;
   return sql`${col} IN (${sql.join(entityIds.map((id) => sql`${id}::uuid`), sql`, `)})`;
+}
+
+const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+
+function extractPanKey(gstin: string, profilePan: string, fallbackName: string): string {
+  const g = String(gstin || "").trim().toUpperCase();
+  if (g.length === 15 && PAN_RE.test(g.slice(2, 12))) return `PAN:${g.slice(2, 12)}`;
+  const p = String(profilePan || "").trim().toUpperCase();
+  if (p.length === 10 && PAN_RE.test(p)) return `PAN:${p}`;
+  const n = String(fallbackName || "").trim().toUpperCase();
+  return n ? `NAME:${n}` : "";
+}
+
+async function computeOverdue180FifoByPan(
+  tenantId: string,
+  entityIds: string[],
+  vchEntCond: SQL,
+  today: string
+): Promise<{
+  overdueBills: Array<FifoBillDischargeRow & { panKey: string }>;
+  totalOverdueAmount: number;
+  totalItcAtRisk: number;
+}> {
+  const [profRes, purRes, payRes] = await Promise.all([
+    db.execute(sql`
+      SELECT
+        lower(trim(p.name)) AS lk,
+        UPPER(TRIM(COALESCE(p.pan, ''))) AS pan,
+        UPPER(TRIM(COALESCE(p.gstin, ''))) AS gstin,
+        LOWER(TRIM(COALESCE(p.gst_registration_type, ''))) AS reg_type
+      FROM party_profiles p
+      WHERE p.tenant_id = ${tenantId}::uuid
+        AND COALESCE(TRIM(p.name), '') <> ''
+    `),
+    db.execute(sql`
+      SELECT
+        v.id AS voucher_id,
+        v.entity_id,
+        COALESCE(e.company_code, '') AS company_code,
+        COALESCE(e.name, '') AS entity_name,
+        v.voucher_number,
+        v.posting_date,
+        COALESCE(v.supplier_invoice_no, '') AS supplier_invoice_no,
+        COALESCE(v.supplier_invoice_date, '') AS supplier_invoice_date,
+        COALESCE(v.party_name, '') AS party_name,
+        UPPER(TRIM(COALESCE(v.party_gstin, ''))) AS party_gstin,
+        LOWER(TRIM(COALESCE(v.gst_registration_type, ''))) AS reg_type,
+        COALESCE(v.is_import, false) AS is_import,
+        COALESCE(v.is_rcm, false) AS is_rcm,
+        COALESCE(v.is_eligible_for_itc, true) AS is_eligible_for_itc,
+        COALESCE(v.is_itc_reversed, false) AS is_itc_reversed,
+        COALESCE(v.gst_amount::numeric, 0)::float8 AS gst_amount,
+        COALESCE(v.cgst_amount::numeric, 0)::float8 AS cgst_amount,
+        COALESCE(v.sgst_amount::numeric, 0)::float8 AS sgst_amount,
+        COALESCE(v.igst_amount::numeric, 0)::float8 AS igst_amount,
+        ABS(COALESCE(v.total_amount::numeric, 0))::float8 AS total_amount
+      FROM vouchers v
+      LEFT JOIN entities e ON e.id = v.entity_id
+      WHERE v.tenant_id = ${tenantId}::uuid
+        AND ${vchEntCond}
+        AND v.status = 'POSTED'
+        AND v.voucher_type = 'PURCHASE'
+        AND COALESCE(TRIM(v.party_name), '') <> ''
+    `),
+    db.execute(sql`
+      WITH pur_names AS (
+        SELECT DISTINCT lower(trim(v.party_name)) AS lk
+        FROM vouchers v
+        WHERE v.tenant_id = ${tenantId}::uuid
+          AND ${vchEntCond}
+          AND v.status = 'POSTED'
+          AND v.voucher_type = 'PURCHASE'
+          AND COALESCE(TRIM(v.party_name), '') <> ''
+        UNION
+        SELECT DISTINCT lower(trim(p.name)) AS lk
+        FROM party_profiles p
+        WHERE p.tenant_id = ${tenantId}::uuid
+          AND p.party_type IN ('VENDOR', 'BOTH')
+      )
+      SELECT
+        v.id AS voucher_id,
+        v.entity_id,
+        v.voucher_number,
+        v.voucher_type,
+        v.posting_date,
+        lower(trim(coa.name)) AS lk,
+        MAX(UPPER(TRIM(COALESCE(v.party_gstin, '')))) AS party_gstin,
+        COALESCE(SUM(jl.debit::numeric), 0)::float8 AS dr_amt
+      FROM journal_lines jl
+      JOIN vouchers v ON v.id = jl.voucher_id
+      JOIN chart_of_accounts coa ON coa.id = jl.account_id
+      JOIN pur_names pn ON pn.lk = lower(trim(coa.name))
+      WHERE jl.tenant_id = ${tenantId}::uuid
+        AND v.tenant_id = ${tenantId}::uuid
+        AND ${vchEntCond}
+        AND v.status = 'POSTED'
+        AND v.voucher_type IN ('PAYMENT', 'DEBIT_NOTE', 'BANK', 'CASH_PAYMENT', 'JOURNAL', 'CONTRA')
+        AND jl.debit::numeric > 0.01
+      GROUP BY v.id, v.entity_id, v.voucher_number, v.voucher_type, v.posting_date, lower(trim(coa.name))
+    `),
+  ]);
+
+  const profMap = new Map<string, { pan: string; gstin: string; isOverseas: boolean }>();
+  for (const r of rowsOf(profRes)) {
+    const lk = String(r.lk || "");
+    if (!lk) continue;
+    const gstin = String(r.gstin || "");
+    const rawPan = String(r.pan || "");
+    const pan = PAN_RE.test(rawPan) ? rawPan : gstin.length === 15 && PAN_RE.test(gstin.slice(2, 12)) ? gstin.slice(2, 12) : "";
+    const isOverseas = String(r.reg_type || "") === "overseas";
+    const prev = profMap.get(lk);
+    if (!prev || (!prev.pan && pan)) {
+      profMap.set(lk, { pan, gstin: prev?.gstin || gstin, isOverseas: prev?.isOverseas || isOverseas });
+    }
+  }
+
+  const buckets = new Map<string, { entries: FifoLedgerInputEntry[]; isOverseas: boolean }>();
+  const ensureBucket = (key: string) => {
+    let b = buckets.get(key);
+    if (!b) {
+      b = { entries: [], isOverseas: false };
+      buckets.set(key, b);
+    }
+    return b;
+  };
+
+  const activePanKeys = new Set<string>();
+  for (const r of rowsOf(purRes)) {
+    const partyName = String(r.party_name || "").trim();
+    const lk = partyName.toLowerCase();
+    const prof = profMap.get(lk);
+    const gstin = String(r.party_gstin || "").trim().toUpperCase();
+    const key = extractPanKey(gstin || prof?.gstin || "", prof?.pan || "", partyName);
+    if (!key) continue;
+    activePanKeys.add(key);
+    const b = ensureBucket(key);
+    const isOv = Boolean(r.is_import) || String(r.reg_type || "") === "overseas" || Boolean(prof?.isOverseas);
+    if (isOv && !gstin) b.isOverseas = true;
+    const amt = Number(r.total_amount || 0);
+    if (amt <= 0.01) continue;
+    b.entries.push({
+      voucherId: String(r.voucher_id || ""),
+      entityId: String(r.entity_id || ""),
+      entityName: String(r.entity_name || ""),
+      companyCode: String(r.company_code || ""),
+      voucherNumber: String(r.voucher_number || ""),
+      voucherType: "PURCHASE",
+      postingDate: String(r.posting_date || ""),
+      supplierInvoiceNo: String(r.supplier_invoice_no || ""),
+      supplierInvoiceDate: String(r.supplier_invoice_date || ""),
+      partyName,
+      partyGstin: gstin,
+      debit: 0,
+      credit: amt,
+      gstAmount: Number(r.gst_amount || 0),
+      cgstAmount: Number(r.cgst_amount || 0),
+      sgstAmount: Number(r.sgst_amount || 0),
+      igstAmount: Number(r.igst_amount || 0),
+      isImport: Boolean(r.is_import) || String(r.reg_type || "") === "overseas",
+      isRcm: Boolean(r.is_rcm),
+      isEligibleForItc: r.is_eligible_for_itc !== false,
+      isItcReversed: Boolean(r.is_itc_reversed),
+    });
+  }
+
+  for (const r of rowsOf(payRes)) {
+    const lk = String(r.lk || "");
+    const prof = profMap.get(lk);
+    const gstin = String(r.party_gstin || "").trim().toUpperCase();
+    const key = extractPanKey(gstin || prof?.gstin || "", prof?.pan || "", lk);
+    if (!key || !activePanKeys.has(key)) continue;
+    const dr = Number(r.dr_amt || 0);
+    if (dr <= 0.01) continue;
+    ensureBucket(key).entries.push({
+      voucherId: String(r.voucher_id || ""),
+      entityId: String(r.entity_id || ""),
+      voucherNumber: String(r.voucher_number || ""),
+      voucherType: String(r.voucher_type || "PAYMENT"),
+      postingDate: String(r.posting_date || ""),
+      partyName: lk,
+      partyGstin: gstin,
+      debit: dr,
+      credit: 0,
+    });
+  }
+
+  const overdueBills: Array<FifoBillDischargeRow & { panKey: string }> = [];
+  let totalOverdueAmount = 0;
+  let totalItcAtRisk = 0;
+
+  for (const [panKey, b] of buckets.entries()) {
+    const res = computeFifoPurchaseDischarge(b.entries, {
+      asOfDate: today,
+      isOverseasParty: b.isOverseas,
+    });
+    for (const bill of res.overdue180Bills) {
+      // Strictly flag domestic GST ITC purchases (exclude foreign imports/RCM/already-reversed)
+      if (!bill.isDomesticGstItc) continue;
+      overdueBills.push({ ...bill, panKey });
+      totalOverdueAmount = Number((totalOverdueAmount + bill.unpaidFifo).toFixed(2));
+      totalItcAtRisk = Number((totalItcAtRisk + bill.itcAtRisk).toFixed(2));
+    }
+  }
+
+  overdueBills.sort((a, b) => b.itcAtRisk - a.itcAtRisk || b.daysOverdue180 - a.daysOverdue180 || b.unpaidFifo - a.unpaidFifo);
+  return { overdueBills, totalOverdueAmount, totalItcAtRisk };
 }
 
 function xmlEsc(v: unknown): string {
@@ -1760,7 +1971,7 @@ export async function GET(request: Request) {
 
     // ── 5. EXCEPTIONS SUMMARY (SQL counts only across ALL 57k+ vouchers & 21k+ items) ──
     if (mode === "exceptions_summary") {
-      const [vxRes, stkRes, nlRes, dupRes, msmeRes] = await Promise.all([
+      const [vxRes, stkRes, nlRes, dupRes, msmeRes, fifo180Res] = await Promise.all([
         db.execute(sql`
           SELECT
             COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type IN ('SALES','PURCHASE') AND ABS(COALESCE(v.total_amount::numeric,0)) >= 50000 AND COALESCE(v.eway_bill_no,'') = '')::int AS missing_eway,
@@ -1819,6 +2030,7 @@ export async function GET(request: Request) {
             AND COALESCE(TRIM(p.udyam_reg_no), '') = ''
             AND LOWER(COALESCE(TRIM(p.msme_enterprise_type), 'unknown')) IN ('', 'unknown')
         `),
+        computeOverdue180FifoByPan(tenantId, entityIds, vchEntCond, today),
       ]);
 
       const vx = rowsOf(vxRes)[0] ?? {};
@@ -1836,6 +2048,7 @@ export async function GET(request: Request) {
         duplicate_supplier_inv: Number(dp.duplicate_supp_inv || 0),
         doc_not_linked: Number(vx.doc_not_linked || 0),
         msme_not_linked: Number(ms.msme_not_linked || 0),
+        overdue_180_fifo: fifo180Res.overdueBills.length,
         uncertain_gst: Number(vx.uncertain_gst || 0),
         missing_hsn: Number(st.missing_hsn || 0),
         optional: Number(vx.optional_vch || 0),
@@ -1848,6 +2061,10 @@ export async function GET(request: Request) {
         ok: true,
         mode: "exceptions_summary",
         counts,
+        overdue180Meta: {
+          totalOverdueAmount: fifo180Res.totalOverdueAmount,
+          totalItcAtRisk: fifo180Res.totalItcAtRisk,
+        },
         totalAlerts: Object.values(counts).reduce((a, b) => a + b, 0),
       });
     }
@@ -1989,6 +2206,65 @@ export async function GET(request: Request) {
           );
         }
         return NextResponse.json({ ok: true, category, page, pageSize, totalCount: Number(rowsOf(cntRes)[0]?.cnt || 0), rows: items });
+      }
+
+      if (category === "overdue_180_fifo") {
+        const fifoRes = await computeOverdue180FifoByPan(tenantId, entityIds, vchEntCond, today);
+        const sLower = search.trim().toLowerCase();
+        const filtered = sLower
+          ? fifoRes.overdueBills.filter(
+              (b) =>
+                b.partyName.toLowerCase().includes(sLower) ||
+                b.partyGstin.toLowerCase().includes(sLower) ||
+                b.panKey.toLowerCase().includes(sLower) ||
+                b.voucherNumber.toLowerCase().includes(sLower) ||
+                b.supplierInvoiceNo.toLowerCase().includes(sLower) ||
+                b.companyCode.toLowerCase().includes(sLower)
+            )
+          : fifoRes.overdueBills;
+        const paged = filtered.slice(rowOffset, rowOffset + rowLimit);
+        const items = paged.map((b) => ({
+          id: b.voucherId,
+          kind: "VOUCHER",
+          title: b.partyName || b.voucherNumber,
+          subText: `${b.panKey.startsWith("PAN:") ? `${b.panKey} • ` : ""}${b.partyGstin ? `${b.partyGstin} • ` : ""}Vch ${b.voucherNumber}${b.supplierInvoiceNo ? ` • Bill ${b.supplierInvoiceNo}` : ""} • Age ${b.daysOld}d (+${b.daysOverdue180}d past 180d) • Bill ₹${b.billAmount.toLocaleString("en-IN", { minimumFractionDigits: 2 })} • Paid FIFO ₹${b.paidFifo.toLocaleString("en-IN", { minimumFractionDigits: 2 })} • Rule 37 ITC Risk ₹${b.itcAtRisk.toLocaleString("en-IN", { minimumFractionDigits: 2 })}`,
+          entityCode: b.companyCode,
+          date: b.effectiveBillDate,
+          metric: `Unpaid ₹${b.unpaidFifo.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (ITC ₹${b.itcAtRisk.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`,
+          amount: b.unpaidFifo,
+        }));
+        if (exportCsv) {
+          return csvResponse(
+            `Exception_overdue_180_fifo_${today}.csv`,
+            ["Party Name", "PAN Key", "GSTIN", "Subsidiary", "Voucher No", "Supplier Inv No", "Bill Date", "Age (Days)", "Days >180", "Bill Amount", "Paid FIFO", "Unpaid FIFO", "GST Amount", "Rule 37 ITC Risk"],
+            filtered.map((b) => [
+              b.partyName,
+              b.panKey,
+              b.partyGstin,
+              b.companyCode,
+              b.voucherNumber,
+              b.supplierInvoiceNo,
+              b.effectiveBillDate,
+              String(b.daysOld),
+              String(b.daysOverdue180),
+              b.billAmount.toFixed(2),
+              b.paidFifo.toFixed(2),
+              b.unpaidFifo.toFixed(2),
+              b.gstAmount.toFixed(2),
+              b.itcAtRisk.toFixed(2),
+            ])
+          );
+        }
+        return NextResponse.json({
+          ok: true,
+          category,
+          page,
+          pageSize,
+          totalCount: filtered.length,
+          totalOverdueAmount: fifoRes.totalOverdueAmount,
+          totalItcAtRisk: fifoRes.totalItcAtRisk,
+          rows: items,
+        });
       }
 
       if (category === "msme_not_linked") {
