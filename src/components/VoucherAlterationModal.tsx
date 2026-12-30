@@ -20,6 +20,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { downloadEwayBillPdf } from "@/lib/eway-pdf";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import { InterCompanyMirrorModal, INTERCOMPANY_MIRROR_TYPES } from "./InterCompanyMirrorModal";
 import { parseApiFieldErrors } from "@/lib/format-error";
 
@@ -895,7 +896,7 @@ export function VoucherAlterationModal({
                 Voucher Inspection &amp; Alteration — {v?.voucher_number || voucherId.slice(0, 8)}
               </h3>
               <div className="text-[11px] text-slate-300 font-mono truncate">
-                {postingDate || v?.posting_date || ""} {partyName ? `• ${partyName}` : ""}{" "}
+                {formatDateDdMmYy(postingDate || v?.posting_date || "")} {partyName ? `• ${partyName}` : ""}{" "}
                 {partyGstin ? `• ${partyGstin}` : ""}
                 {isDualCurrency && currencyCode !== "INR" ? ` • ${currencyCode} @ ₹${exchangeRate.toFixed(4)}` : ""}
               </div>

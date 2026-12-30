@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Download, ExternalLink, FileCheck2, FileWarning, Loader2, Paperclip, Search, UserCheck, X } from "lucide-react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 
 type BucketKey = "system_linked" | "user_linked" | "unlinked";
 type GroupByKey = "transaction" | "party";
@@ -329,7 +330,7 @@ export function DocumentAuditPanel(props: {
                     </td>
                     <td className="py-1.5 px-2 font-mono text-[10px] text-slate-600">{p.entityCodes}</td>
                     <td className="py-1.5 px-2 text-[10px] text-slate-600">{p.voucherTypes}</td>
-                    <td className="py-1.5 px-2 text-center font-mono text-[10px] text-slate-500 whitespace-nowrap">{p.minDate} → {p.maxDate}</td>
+                    <td className="py-1.5 px-2 text-center font-mono text-[10px] text-slate-500 whitespace-nowrap">{formatDateDdMmYy(p.minDate)} → {formatDateDdMmYy(p.maxDate)}</td>
                     <td className="py-1.5 px-2 text-right font-mono font-bold text-slate-900">{fmtCount(p.voucherCount)}</td>
                     <td className="py-1.5 px-2 text-right font-mono text-emerald-700 font-bold">{fmtCount(p.docCount)}</td>
                     <td className="py-1.5 px-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap">{fmtInr(p.totalAmount)}</td>
@@ -372,7 +373,7 @@ export function DocumentAuditPanel(props: {
               ) : (
                 txRows.map((r) => (
                   <tr key={r.id} className="hover:bg-indigo-50/40 align-top">
-                    <td className="py-1.5 px-2.5 font-mono whitespace-nowrap">{r.postingDate}</td>
+                    <td className="py-1.5 px-2.5 font-mono whitespace-nowrap">{formatDateDdMmYy(r.postingDate)}</td>
                     <td className="py-1.5 px-2 font-mono text-[10px] text-slate-600 whitespace-nowrap">{r.entityCode}</td>
                     <td className="py-1.5 px-2 whitespace-nowrap">
                       <div className="font-bold text-[#4c3cce] font-mono">{r.voucherNumber}</div>

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { csvSafeCell } from "@/lib/csv-safe";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import {
   AlertTriangle,
   Building2,
@@ -1118,7 +1119,7 @@ export function PanPartyConsolidationPanel({
                           key={`${e.voucherId}_${e.entityId}`}
                           className={fb?.isOver180Days ? "bg-rose-50/70 hover:bg-rose-100/60" : "hover:bg-slate-50"}
                         >
-                          <td className="py-2 px-3 font-mono">{e.postingDate}</td>
+                          <td className="py-2 px-3 font-mono">{formatDateDdMmYy(e.postingDate)}</td>
                           <td className="py-2 px-3 font-semibold text-[#4c3cce]">
                             [{e.companyCode}] {e.entityName}
                           </td>

@@ -23,6 +23,7 @@ import {
 import { downloadLedgerStatementPdf } from "@/lib/ledger-pdf";
 import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 import { csvSafeCell } from "@/lib/csv-safe";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import type { FifoDischargeSummary } from "@/lib/fifo-payment-discharge";
 
 export type QuickReportMode =
@@ -381,7 +382,7 @@ export function QuickReportsHome({
   const [ledPage, setLedPage] = useState(1);
   const [ledPageSize, setLedPageSize] = useState(50);
   const [ledFocusIdx, setLedFocusIdx] = useState(0);
-  const [stmtPageSize, setStmtPageSize] = useState(100);
+  const [stmtPageSize, setStmtPageSize] = useState(5000);
   const [stmtAllDates, setStmtAllDates] = useState(false);
   const [stmtFxOnly, setStmtFxOnly] = useState(false);
   const [stmtCurrencyMode, setStmtCurrencyMode] = useState<"INR" | "FOREX" | "BOTH">("INR");
@@ -2210,7 +2211,7 @@ export function QuickReportsHome({
                       <td className="py-1.5 px-3 font-semibold text-slate-900 underline decoration-rose-200 underline-offset-2">{r.title}</td>
                       <td className="py-1.5 px-2 text-slate-600">{r.subText}</td>
                       <td className="py-1.5 px-2 text-center font-mono text-[10px] text-slate-500">{r.entityCode}</td>
-                      <td className="py-1.5 px-2 text-center font-mono text-slate-600 whitespace-nowrap">{r.date || "—"}</td>
+                      <td className="py-1.5 px-2 text-center font-mono text-slate-600 whitespace-nowrap">{formatDateDdMmYy(r.date, "—")}</td>
                       <td className="py-1.5 px-3 text-right font-mono font-bold text-rose-700 whitespace-nowrap">{r.metric}</td>
                     </tr>
                   ))
@@ -2496,11 +2497,11 @@ export function QuickReportsHome({
                   {stmtData?.ledger.parentGroupName} •{" "}
                   {stmtAllDates ? (
                     <span className="text-emerald-300 font-bold">
-                      All Dates: {stmtData?.period?.from || "Start"} → {stmtData?.period?.to || "Latest"}
+                      All Dates: {formatDateDdMmYy(stmtData?.period?.from, "Start")} → {formatDateDdMmYy(stmtData?.period?.to, "Latest")}
                     </span>
                   ) : (
                     <span>
-                      Period: {stmtData?.period?.from || stmtFrom} → {stmtData?.period?.to || stmtTo}
+                      Period: {formatDateDdMmYy(stmtData?.period?.from || stmtFrom)} → {formatDateDdMmYy(stmtData?.period?.to || stmtTo)}
                     </span>
                   )}{" "}
                   • F1: Detailed/Condensed • F4: Switch Ledger • Esc: Back
@@ -2598,12 +2599,12 @@ export function QuickReportsHome({
                       companyName: stmtData.ledger.entityName || stmtData.ledger.entityCode || "EasyAccount ERP",
                       gstin: stmtData.ledger.gstin || null,
                       ledgerName: stmtData.ledger.name,
-                      periodLabel: `${stmtData.period?.from || stmtFrom} to ${stmtData.period?.to || stmtTo}`,
+                      periodLabel: `${formatDateDdMmYy(stmtData.period?.from || stmtFrom)} to ${formatDateDdMmYy(stmtData.period?.to || stmtTo)}`,
                       currencyCode: useFxPdf ? fxSummary!.currencyCode : "INR",
                       openingBalance: useFxPdf ? fxSummary!.openingForex : stmtData.summary.openingNet,
                       closingBalance: useFxPdf ? fxSummary!.closingForex : stmtData.summary.closingNet,
                       rows: stmtData.rows.map((row) => ({
-                        date: row.postingDate,
+                        date: formatDateDdMmYy(row.postingDate),
                         voucherNo: row.voucherNumber,
                         voucherType: row.voucherType,
                         particulars: row.particulars || row.partyName || "",
@@ -2970,7 +2971,7 @@ export function QuickReportsHome({
                                 }}
                                 className="rounded-lg bg-[#4c3cce] px-3 py-1 text-[11px] font-bold text-white"
                               >
-                                View All {stmtData.availableRange.totalCount} Entries ({stmtData.availableRange.minDate} → {stmtData.availableRange.maxDate})
+                                View All {stmtData.availableRange.totalCount} Entries ({formatDateDdMmYy(stmtData.availableRange.minDate)} → {formatDateDdMmYy(stmtData.availableRange.maxDate)})
                               </button>
                             )}
                           </td>
@@ -3131,7 +3132,7 @@ export function QuickReportsHome({
                                   }}
                                   className="rounded-lg bg-[#4c3cce] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#3f31b8]"
                                 >
-                                  View All {stmtData.availableRange.totalCount} Entries ({stmtData.availableRange.minDate} → {stmtData.availableRange.maxDate})
+                                  View All {stmtData.availableRange.totalCount} Entries ({formatDateDdMmYy(stmtData.availableRange.minDate)} → {formatDateDdMmYy(stmtData.availableRange.maxDate)})
                                 </button>
                               )}
                             </td>
@@ -3152,7 +3153,7 @@ export function QuickReportsHome({
                                 idx === stmtRowIdx ? "bg-indigo-100/75" : "hover:bg-indigo-50/60"
                               }`}
                             >
-                              <td className="py-1.5 px-2.5 font-mono whitespace-nowrap">{ln.postingDate}</td>
+                              <td className="py-1.5 px-2.5 font-mono whitespace-nowrap">{formatDateDdMmYy(ln.postingDate)}</td>
                               {stmtData.isCombined && (
                                 <td className="py-1.5 px-2 text-center font-mono text-[10px] font-bold text-[#4c3cce] whitespace-nowrap">
                                   {ln.entityCode}
@@ -3519,7 +3520,7 @@ export function QuickReportsHome({
                         ) : (
                           histData!.vouchers.map((v) => (
                             <tr key={v.voucherId} onClick={() => onOpenVoucher(v.voucherId, "alter")} className="hover:bg-indigo-50/70 cursor-pointer">
-                              <td className="py-1.5 px-2.5 font-mono whitespace-nowrap">{v.postingDate}</td>
+                              <td className="py-1.5 px-2.5 font-mono whitespace-nowrap">{formatDateDdMmYy(v.postingDate)}</td>
                               <td className="py-1.5 px-2 font-mono font-bold text-[#4c3cce] whitespace-nowrap">{v.voucherNumber}</td>
                               <td className="py-1.5 px-2 whitespace-nowrap">{v.voucherType}</td>
                               <td className="py-1.5 px-2 text-center whitespace-nowrap">
@@ -3788,7 +3789,7 @@ export function QuickReportsHome({
                         onClick={() => e.voucherId && onOpenVoucher(e.voucherId, "alter")}
                         className={`cursor-pointer ${fb?.isOver180Days ? "bg-rose-50/75 hover:bg-rose-100/70" : "hover:bg-indigo-50/40"}`}
                       >
-                        <td className="py-2 px-3 font-mono whitespace-nowrap">{e.postingDate}</td>
+                        <td className="py-2 px-3 font-mono whitespace-nowrap">{formatDateDdMmYy(e.postingDate)}</td>
                         <td className="py-2 px-3 font-semibold text-[#4c3cce] whitespace-nowrap">[{e.companyCode}] {e.entityName}</td>
                         <td className="py-2 px-3 font-mono whitespace-nowrap underline decoration-indigo-200">{e.voucherNumber}</td>
                         <td className="py-2 px-3 whitespace-nowrap">{e.voucherType}</td>

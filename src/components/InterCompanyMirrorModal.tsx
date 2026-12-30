@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ArrowLeftRight, CheckCircle2, Loader2, ShieldAlert, X } from "lucide-react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 
 export interface InterCompanyMirrorSuccess {
   ok: true;
@@ -222,7 +223,7 @@ export function InterCompanyMirrorModal({
                 <div className="text-[11px] text-slate-600">
                   Party: <strong>{info.source.party_name || "—"}</strong>
                   {info.source.party_gstin ? ` • ${info.source.party_gstin}` : ""}
-                  {" "}• Date: {info.source.posting_date}
+                  {" "}• Date: {formatDateDdMmYy(info.source.posting_date)}
                 </div>
               </div>
 

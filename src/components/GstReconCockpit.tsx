@@ -25,6 +25,7 @@ import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-acti
 import { VoucherAlterationModal } from "./VoucherAlterationModal";
 import { GstMlExceptionsPanel } from "./GstMlExceptionsPanel";
 import { csvSafeCell } from "@/lib/csv-safe";
+import { formatDateDdMmYy } from "@/lib/date-format";
 
 function suggestGstSyncFix(note: string, period: string): string {
   const s = (note || "").toLowerCase();
@@ -105,8 +106,7 @@ function isoToMmYyyy(iso: string): string {
 }
 
 function isoToDmy(iso: string): string {
-  const m = (iso || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  return m ? `${m[3]}-${m[2]}-${m[1]}` : iso;
+  return formatDateDdMmYy(iso);
 }
 
 function monthEndIso(yy: number, mm: number): string {

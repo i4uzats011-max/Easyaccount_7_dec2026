@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { buildSafeCsv } from "@/lib/csv-safe";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import {
   Activity,
   AlertTriangle,
@@ -1524,7 +1525,7 @@ export function FinancialsAndRegistersPanel({
                               <div key={uv.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-yellow-400 bg-yellow-100 px-2.5 py-1 text-[10px]">
                                 <span className="font-semibold text-amber-950">
                                   <span className="rounded bg-yellow-300 px-1 py-0.5 mr-1 font-mono text-[9px]">{uv.status}</span>
-                                  {uv.voucher_number} • {uv.posting_date} • {uv.party_name || uv.voucher_type} — <span className="font-mono">₹{fmt(Number(uv.total_amount || 0))}</span>
+                                  {uv.voucher_number} • {formatDateDdMmYy(uv.posting_date)} • {uv.party_name || uv.voucher_type} — <span className="font-mono">₹{fmt(Number(uv.total_amount || 0))}</span>
                                 </span>
                                 <span className="inline-flex items-center gap-1">
                                   <button
@@ -2640,7 +2641,7 @@ export function FinancialsAndRegistersPanel({
                       const isCancelled = v.status === "CANCELLED" || v.status === "OPTIONAL";
                       return (
                       <tr key={v.id} className={`hover:bg-slate-50 ${isCancelled ? "opacity-60 bg-rose-50/40" : ""}`}>
-                        <td className="px-4 py-2.5 font-mono text-slate-600">{v.supplier_invoice_date || v.posting_date}</td>
+                        <td className="px-4 py-2.5 font-mono text-slate-600">{formatDateDdMmYy(v.supplier_invoice_date || v.posting_date)}</td>
                         <td className="px-4 py-2.5 font-mono font-bold text-[#4c3cce]">
                           <div className={isCancelled ? "line-through text-rose-700" : ""}>
                             {v.voucher_number} {v.supplier_invoice_no ? `(${v.supplier_invoice_no})` : ""}
@@ -2904,7 +2905,7 @@ export function FinancialsAndRegistersPanel({
                   {drillVoucher.voucher.voucher_type} — {drillVoucher.voucher.voucher_number}
                 </h3>
                 <p className="text-slate-500">
-                  {drillVoucher.voucher.posting_date} • {drillVoucher.voucher.party_name || "Internal"} • Status:{" "}
+                  {formatDateDdMmYy(drillVoucher.voucher.posting_date)} • {drillVoucher.voucher.party_name || "Internal"} • Status:{" "}
                   <strong className="text-slate-800">{drillVoucher.voucher.status}</strong>
                 </p>
               </div>

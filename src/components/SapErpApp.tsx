@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { matchEntityByDocument } from "@/lib/entity-matcher";
 import { csvSafeCell } from "@/lib/csv-safe";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 import type { SealedLiveQuery } from "@neon/realtime/client";
 import {
@@ -3982,7 +3983,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           .trim();
                         return (
                           <tr key={v.id} className="hover:bg-slate-50">
-                            <td className="py-2.5 px-3 font-mono text-slate-600 whitespace-nowrap">{v.posting_date}</td>
+                            <td className="py-2.5 px-3 font-mono text-slate-600 whitespace-nowrap">{formatDateDdMmYy(v.posting_date)}</td>
                             <td className="py-2.5 px-3 font-mono font-bold text-[#4c3cce] whitespace-nowrap">
                               <button
                                 type="button"
@@ -4396,10 +4397,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         return (
                           <tr key={v.id} className="hover:bg-slate-50">
                             <td className="py-2.5 px-4 font-mono whitespace-nowrap">
-                              <div>{v.posting_date}</div>
+                              <div>{formatDateDdMmYy(v.posting_date)}</div>
                               {activeTab === "purchases_list" && (
                                 <div className="text-[10px] text-[#4c3cce]">
-                                  Party Date: {v.supplier_invoice_date || v.posting_date}
+                                  Party Date: {formatDateDdMmYy(v.supplier_invoice_date || v.posting_date)}
                                 </div>
                               )}
                             </td>
@@ -7890,7 +7891,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 </div>
                 <div className="text-[11px] opacity-90">
                   {editLogTargetVoucher.voucher_type} • Party: {editLogTargetVoucher.party_name || "Cash"} • Posting:{" "}
-                  {editLogTargetVoucher.posting_date}
+                  {formatDateDdMmYy(editLogTargetVoucher.posting_date)}
                 </div>
               </div>
               <button type="button" onClick={() => setShowEditLogModal(false)} className="rounded p-1 hover:bg-white/20">
@@ -8785,7 +8786,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                                 <span className="font-mono text-[#4c3cce]">{v.voucher_number}</span> • {v.party_name || v.voucher_type}
                               </div>
                               <div className="text-[10px] text-slate-500">
-                                {v.voucher_type} • {v.posting_date} • {v.status} • {v.scorePct}% match
+                                {v.voucher_type} • {formatDateDdMmYy(v.posting_date)} • {v.status} • {v.scorePct}% match
                               </div>
                             </div>
                             <span className="font-mono font-bold text-slate-900 shrink-0">

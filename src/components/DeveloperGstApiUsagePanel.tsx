@@ -13,6 +13,7 @@ import {
   Users,
   Zap,
 } from "lucide-react";
+import { formatDateTimeDdMmYyIst } from "@/lib/date-format";
 
 interface DayRow {
   date: string;
@@ -108,10 +109,7 @@ function fmtInr(n: number): string {
 }
 
 function fmtIstTime(iso: string): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return new Date(d.getTime() + 5.5 * 3600 * 1000).toISOString().replace("T", " ").slice(0, 19);
+  return formatDateTimeDdMmYyIst(iso, "—");
 }
 
 export function DeveloperGstApiUsagePanel() {
