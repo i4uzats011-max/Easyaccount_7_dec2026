@@ -2424,6 +2424,9 @@ export function SalesInvoiceStudio({
     url: string;
     fileName: string;
   } | null>(null);
+  const [alterLinkedAttachments, setAlterLinkedAttachments] = useState<
+    Array<{ id: string; file_name: string; web_view_link: string; provider?: string }>
+  >([]);
   const [uploadFiles, setUploadFiles] = useState<FileList | null>(null);
   const [shareDocName, setShareDocName] = useState("");
   const [shareDocUrl, setShareDocUrl] = useState("");
@@ -3180,16 +3183,25 @@ export function SalesInvoiceStudio({
     features.invoiceFormatConfig?.companyPhone,
   ]);
 
-  // Hydrate optional Sales Order / Dispatch / Export metadata saved in import_document_archives JSONB when altering a Sales voucher
+  // Hydrate linked attachments for ANY opened voucher (and optional Sales Order metadata for SALES)
   useEffect(() => {
-    if (!alteringVoucher?.id || !tenantId || alteringVoucher.voucher_type !== "SALES") return;
+    const activeVchId = alteringVoucher?.id || savedInvoice?.id || "";
+    if (!activeVchId || !tenantId) {
+      setAlterLinkedAttachments([]);
+      return;
+    }
     let cancelled = false;
     fetch(
-      `/api/accounting/vouchers?tenantId=${encodeURIComponent(tenantId)}&voucherId=${encodeURIComponent(alteringVoucher.id)}`
+      `/api/accounting/vouchers?tenantId=${encodeURIComponent(tenantId)}&voucherId=${encodeURIComponent(activeVchId)}`,
+      { cache: "no-store" }
     )
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => {
-        if (cancelled || !j?.salesOrderMeta || typeof j.salesOrderMeta !== "object") return;
+        if (cancelled || !j) return;
+        if (Array.isArray(j.attachments)) {
+          setAlterLinkedAttachments(j.attachments);
+        }
+        if (alteringVoucher?.voucher_type !== "SALES" || !j.salesOrderMeta || typeof j.salesOrderMeta !== "object") return;
         const m = j.salesOrderMeta as Record<string, string>;
         if (m.buyerCountry) setBuyerCountry(m.buyerCountry);
         if (m.poNo) setReferenceNo(m.poNo);
@@ -3225,7 +3237,7 @@ export function SalesInvoiceStudio({
     return () => {
       cancelled = true;
     };
-  }, [alteringVoucher?.id, alteringVoucher?.voucher_type, tenantId]);
+  }, [alteringVoucher?.id, alteringVoucher?.voucher_type, savedInvoice?.id, tenantId, savedOfficialEwbPdf?.id]);
 
   const alterKey = alteringVoucher
     ? `${alteringVoucher.id}::${alteringInventoryLines.length}::${alteringLines.length}`
@@ -16687,7 +16699,49 @@ export function SalesInvoiceStudio({
             );
           })()}
 
-          <div className="sticky bottom-0 z-10 bg-white/95 backdrop-blur-sm border border-t-2 border-indigo-200 rounded-xl px-3 py-2 shadow-lg flex flex-wrap items-center justify-between gap-2">
+          <div className="sticky bottom-0 z-10 bg-white/95 backdrop-blur-sm border border-t-2 border-indigo-200 rounded-xl px-3 py-2 shadow-lg space-y-1.5">
+            {(alteringVoucher || alterLinkedAttachments.length > 0 || savedOfficialEwbPdf) && (
+              <div className="flex flex-wrap items-center gap-1.5 pb-1.5 border-b border-indigo-100 text-[10.5px]">
+                <span className={`inline-flex items-center gap-1 font-bold whitespace-nowrap ${alterLinkedAttachments.length > 0 || savedOfficialEwbPdf ? "text-emerald-800" : "text-slate-400"}`}>
+                  <Paperclip className="h-3 w-3 shrink-0" />
+                  Attached Docs ({alterLinkedAttachments.length > 0 ? alterLinkedAttachments.length : savedOfficialEwbPdf ? 1 : 0}):
+                </span>
+                {alterLinkedAttachments.length === 0 && !savedOfficialEwbPdf ? (
+                  <span className="text-slate-400 italic">No supporting document linked yet</span>
+                ) : (
+                  <>
+                    {alterLinkedAttachments.map((att) => (
+                      <a
+                        key={att.id}
+                        href={att.web_view_link}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 max-w-[240px] truncate rounded-full border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-0.5 font-semibold text-emerald-900 transition"
+                        title={`Open ${att.file_name}`}
+                      >
+                        <Paperclip className="h-2.5 w-2.5 shrink-0 text-emerald-700" />
+                        <span className="truncate">{att.file_name}</span>
+                        <span className="shrink-0 text-emerald-700">↗</span>
+                      </a>
+                    ))}
+                    {savedOfficialEwbPdf && !alterLinkedAttachments.some((a) => a.id === savedOfficialEwbPdf.id || a.file_name === savedOfficialEwbPdf.fileName) && (
+                      <a
+                        href={savedOfficialEwbPdf.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 max-w-[240px] truncate rounded-full border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-0.5 font-semibold text-indigo-900 transition"
+                        title={`Open ${savedOfficialEwbPdf.fileName}`}
+                      >
+                        <Paperclip className="h-2.5 w-2.5 shrink-0 text-[#4c3cce]" />
+                        <span className="truncate">{savedOfficialEwbPdf.fileName}</span>
+                        <span className="shrink-0">↗</span>
+                      </a>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-[11px] text-slate-500 hidden md:block truncate">
               Double-entry balanced automatically across Party, Items &amp; Tax accounts.
             </div>
@@ -16776,6 +16830,7 @@ export function SalesInvoiceStudio({
                         ? "Save Debit Note (Enter)"
                         : "Save Invoice (Enter)"}
               </button>
+            </div>
             </div>
           </div>
 

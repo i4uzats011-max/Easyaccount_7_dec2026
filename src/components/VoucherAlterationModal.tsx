@@ -1877,7 +1877,30 @@ export function VoucherAlterationModal({
         )}
 
         {/* Bottom Action Bar */}
-        <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+        <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 space-y-2">
+          {(data?.attachments?.length ?? 0) > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pb-1.5 border-b border-slate-200 text-[10.5px]">
+              <span className="inline-flex items-center gap-1 font-bold text-emerald-800 whitespace-nowrap">
+                <Paperclip className="h-3 w-3 shrink-0" />
+                Attached Docs ({data!.attachments!.length}):
+              </span>
+              {data!.attachments!.map((att) => (
+                <a
+                  key={att.id}
+                  href={att.web_view_link}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 max-w-[230px] truncate rounded-full border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-0.5 font-semibold text-emerald-900"
+                  title={`Open ${att.file_name}`}
+                >
+                  <Paperclip className="h-2.5 w-2.5 shrink-0 text-emerald-700" />
+                  <span className="truncate">{att.file_name}</span>
+                  <span className="shrink-0 text-emerald-700">↗</span>
+                </a>
+              ))}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
           {!isReadOnly ? (
             <div className="flex flex-wrap items-center gap-1.5">
               <button
@@ -2141,6 +2164,7 @@ export function VoucherAlterationModal({
                 {busy ? "Saving..." : "Accept & Save Alteration"}
               </button>
             )}
+          </div>
           </div>
         </div>
       </div>
