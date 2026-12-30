@@ -137,10 +137,11 @@ function normalizeDateToken(raw: string): string {
 export function parseWrappedMoney(tokens: string[], allowSigned = false): number | null {
   if (tokens.length === 0) return null;
   const rawJoined = tokens.map((t) => cleanPdfGlyphs(t)).join(" ");
-  const isDrSuffix = /\bDR\b\.?|\(\s*\d[\d,.]*\s*\)|^\s*-/i.test(rawJoined.trim());
-  const isCrSuffix = /\bCR\b\.?/i.test(rawJoined);
+  const isDrSuffix = /\bDR\b\.?|(?:\d|\.)\s*DR\.?\s*$|\(\s*\d[\d,.]*\s*\)|^\s*-/i.test(rawJoined.trim());
+  const isCrSuffix = /\bCR\b\.?|(?:\d|\.)\s*CR\.?\s*$/i.test(rawJoined.trim());
   const joined = rawJoined
-    .replace(/\b(?:Rs\.?|INR|CR|DR)\b\.?/gi, "")
+    .replace(/\b(?:Rs\.?|INR)\b\.?/gi, "")
+    .replace(/(?:^|\b|(?<=\d|\.))(?:\s*)(?:CR|DR)\.?(?=$|\s|\b)/gi, "")
     .replace(/[₹,\s()]/g, "");
   if (!joined || joined === "-" || joined === "." || !/\d/.test(joined)) return null;
   // Match canonical monetary amount (prefer ending .XX)
@@ -527,8 +528,8 @@ function classifyHeaderText(raw: string): ColKind | null {
   if (/transaction\s*date|tran\s*date|txn\s*date|posting\s*date|^date$/.test(s)) return "txndate";
   if (/cheque|chq|ref\s*no|utr|instrument/.test(s)) return "refno";
   if (/remarks?|narration|particulars?|perticulars?|description|details?/.test(s)) return "remarks";
-  if (/withdra|debit|\bdr\b|paid\s*out/.test(s)) return "debit";
-  if (/deposit|credit|\bcr\b|paid\s*in/.test(s)) return "credit";
+  if (/withdra|debit|\bdr\b|\bwdl\b|paid\s*out|money\s*out|outflow/.test(s)) return "debit";
+  if (/deposit|credit|\bcr\b|paid\s*in|money\s*in|inflow/.test(s)) return "credit";
   if (/balance|\bbal\b/.test(s)) return "balance";
   return null;
 }
@@ -601,8 +602,8 @@ function detectColumnsFromPageLines(lines: VisualLine[]): {
     // Cheque / Ref anchor
     pickFirst("refno", /^(cheque|chq\.?|ref\.?|utr|instrument)$/i);
     // Money anchors (note ICICI splits "Withdra" + "wal" + "(Dr)" and "Deposit" + "(Cr)")
-    addAnchor("debit", /^(withdra\w*|withdrawal|withdrawl|debit|\(dr\)|dr\.?)$/i);
-    addAnchor("credit", /^(deposit\w*|credit|\(cr\)|cr\.?)$/i);
+    addAnchor("debit", /^(withdra\w*|withdrawal|withdrawl|withdrawals|debit|wdl|\(dr\)|dr\.?)$/i);
+    addAnchor("credit", /^(deposit\w*|deposits|credit|\(cr\)|cr\.?)$/i);
     addAnchor("balance", /^(balance\w*|bal\.?)$/i);
 
     // Date anchor (pick Date/Transaction word NOT overlapping valuedate/posteddate/remarks)

@@ -230,6 +230,46 @@ export function extractBankRefAndParty(
   return { refNo, suggestedParty, paymentMode };
 }
 
+export interface IndianBankFormatSpec {
+  bankName: string;
+  ifscPrefixes: string[];
+  dateHeaders: string[];
+  descHeaders: string[];
+  refHeaders: string[];
+  debitHeaders: string[];
+  creditHeaders: string[];
+  singleAmountHeaders?: string[];
+  drCrHeaders?: string[];
+  balanceHeaders: string[];
+  notes: string;
+}
+
+/**
+ * Researched native Excel/CSV/PDF header specifications across 19 major Indian banks
+ * (public, private & small finance banks, plus merged legacy formats like OBC/Andhra/Corp/Syndicate/Allahabad).
+ */
+export const INDIAN_BANK_FORMAT_REGISTRY: IndianBankFormatSpec[] = [
+  { bankName: "HDFC Bank", ifscPrefixes: ["HDFC0"], dateHeaders: ["Date", "Value Dt"], descHeaders: ["Narration"], refHeaders: ["Chq./Ref.No."], debitHeaders: ["Withdrawal Amt."], creditHeaders: ["Deposit Amt."], balanceHeaders: ["Closing Balance"], notes: "DD/MM/YY or DD/MM/YYYY; header often at row 21." },
+  { bankName: "ICICI Bank", ifscPrefixes: ["ICIC0"], dateHeaders: ["Transaction Date", "Value Date"], descHeaders: ["Transaction Remarks", "Particulars"], refHeaders: ["Cheque Number", "Ref No"], debitHeaders: ["Withdrawal (Dr)", "Withdrawal Amt (INR)"], creditHeaders: ["Deposit (Cr)", "Deposit Amt (INR)"], balanceHeaders: ["Balance", "Balance (INR)"], notes: "Some e-statements list Deposit before Withdrawal; S No. column first." },
+  { bankName: "Axis Bank", ifscPrefixes: ["UTIB0"], dateHeaders: ["Tran Date", "Txn Date", "Value Date"], descHeaders: ["Particulars"], refHeaders: ["Chq No", "Chq No / Ref No"], debitHeaders: ["Debit"], creditHeaders: ["Credit"], singleAmountHeaders: ["Amount"], drCrHeaders: ["Dr/Cr", "DR|CR"], balanceHeaders: ["Balance"], notes: "DD-MM-YYYY; includes Init. Br column; supports dual or Amount+Dr/Cr." },
+  { bankName: "Kotak Mahindra Bank", ifscPrefixes: ["KKBK0"], dateHeaders: ["Transaction Date", "Value Date"], descHeaders: ["Description", "Narration"], refHeaders: ["Chq/Ref Number", "Chq / Ref No."], debitHeaders: ["Amount (Withdrawal)", "Debit"], creditHeaders: ["Amount (Deposit)", "Credit"], singleAmountHeaders: ["Amount"], drCrHeaders: ["Dr / Cr", "Dr/Cr"], balanceHeaders: ["Closing Balance", "Balance"], notes: "Supports both Amount (Withdrawal)/(Deposit) and Amount + Dr/Cr layouts." },
+  { bankName: "State Bank of India (SBI)", ifscPrefixes: ["SBIN0"], dateHeaders: ["Txn Date", "Value Date"], descHeaders: ["Description"], refHeaders: ["Ref No./Cheque No."], debitHeaders: ["Debit"], creditHeaders: ["Credit"], balanceHeaders: ["Balance"], notes: "DD Mon YYYY (e.g. 01 Mar 2026) or DD/MM/YYYY; tab-delimited .xls/.tsv exports." },
+  { bankName: "Punjab National Bank (PNB)", ifscPrefixes: ["PUNB0"], dateHeaders: ["Txn Date", "Transaction Date", "Value Date"], descHeaders: ["Description", "Narration"], refHeaders: ["Instrument / Cheque No.", "Cheque No."], debitHeaders: ["Withdrawal (Debit)", "Withdrawal"], creditHeaders: ["Deposit (Credit)", "Deposit"], singleAmountHeaders: ["Amount"], drCrHeaders: ["DR/CR"], balanceHeaders: ["Balance"], notes: "Includes OBC/United legacy single Amount + DR/CR indicator format." },
+  { bankName: "Bank of Baroda (BOB)", ifscPrefixes: ["BARB0"], dateHeaders: ["TRAN DATE", "Transaction Date", "VALUE DATE"], descHeaders: ["NARRATION", "Particulars"], refHeaders: ["CHQ.NO.", "Cheque / Ref Number"], debitHeaders: ["WITHDRAWAL(DR)", "Withdrawal (Debit)"], creditHeaders: ["DEPOSIT(CR)", "Deposit (Credit)"], balanceHeaders: ["BALANCE(INR)", "Balance"], notes: "OpTransactionHistoryUX5: merged columns, header row 13, attached Cr/Dr, newest-first descending, .xls/.xlsx/XML2003." },
+  { bankName: "Canara Bank", ifscPrefixes: ["CNRB0"], dateHeaders: ["Txn Date", "Value Date"], descHeaders: ["Description", "Narration"], refHeaders: ["Cheque No."], debitHeaders: ["Debit"], creditHeaders: ["Credit"], balanceHeaders: ["Balance"], notes: "Often includes Branch Code column; Syndicate Bank legacy compatible." },
+  { bankName: "Union Bank of India", ifscPrefixes: ["UBIN0"], dateHeaders: ["Date", "Tran Date"], descHeaders: ["Remarks", "Description", "Particulars"], refHeaders: ["Transaction ID", "Tran Id"], debitHeaders: ["Debit Amount", "Debit"], creditHeaders: ["Credit Amount", "Credit"], singleAmountHeaders: ["Amount"], drCrHeaders: ["Dr/Cr", "Indicator"], balanceHeaders: ["Balance"], notes: "Supports Andhra/Corp legacy layouts & Transaction ID ref extraction." },
+  { bankName: "IndusInd Bank", ifscPrefixes: ["INDB0"], dateHeaders: ["Date", "Txn Date"], descHeaders: ["Particulars", "Narration"], refHeaders: ["Chq. / Ref. No."], debitHeaders: ["Withdrawal"], creditHeaders: ["Deposit"], balanceHeaders: ["Balance"], notes: "Multi-line wrapped narrations across continuation rows stitched automatically." },
+  { bankName: "Yes Bank", ifscPrefixes: ["YESB0"], dateHeaders: ["Transaction Date", "Value Date"], descHeaders: ["Narration", "Description"], refHeaders: ["Cheque / Ref Number"], debitHeaders: ["Debit"], creditHeaders: ["Credit"], balanceHeaders: ["Balance"], notes: "YES Online CSV/XLS exports." },
+  { bankName: "IDFC First Bank", ifscPrefixes: ["IDFB0"], dateHeaders: ["Transaction Date", "Value Date"], descHeaders: ["Particulars", "Narration"], refHeaders: ["Cheque No. / Ref No."], debitHeaders: ["Debit"], creditHeaders: ["Credit"], balanceHeaders: ["Balance"], notes: "Clean split Transaction Date / Value Date / Debit / Credit columns." },
+  { bankName: "Federal Bank", ifscPrefixes: ["FDRL0"], dateHeaders: ["Date", "Txn Date"], descHeaders: ["Narration", "Particulars"], refHeaders: ["Reference No."], debitHeaders: ["Debit (Payment)", "Debit"], creditHeaders: ["Credit (Receipt)", "Credit"], balanceHeaders: ["Balance"], notes: "FedNet / FedMobile exports." },
+  { bankName: "Bank of India (BOI)", ifscPrefixes: ["BKID0"], dateHeaders: ["Posting Date", "Date"], descHeaders: ["Particulars"], refHeaders: ["Chq/Ref Number"], debitHeaders: ["Debit"], creditHeaders: ["Credit"], balanceHeaders: ["Balance"], notes: "StarToken / NetBanking PDF/CSV/XLS exports." },
+  { bankName: "Indian Bank", ifscPrefixes: ["IDIB0", "ALLA0"], dateHeaders: ["Txn Date", "Value Date"], descHeaders: ["Description", "Particulars"], refHeaders: ["Ref/Cheque No."], debitHeaders: ["Debit"], creditHeaders: ["Credit"], balanceHeaders: ["Balance"], notes: "IndSMART / Allahabad Bank legacy compatible." },
+  { bankName: "RBL Bank", ifscPrefixes: ["RATN0"], dateHeaders: ["Transaction Date", "Value Date"], descHeaders: ["Narration"], refHeaders: ["Cheque/Ref Number"], debitHeaders: ["Withdrawal (Dr)"], creditHeaders: ["Deposit (Cr)"], balanceHeaders: ["Closing Balance", "Balance"], notes: "RBL MyBank Excel/CSV exports." },
+  { bankName: "IDBI Bank", ifscPrefixes: ["IBKL0"], dateHeaders: ["Posting Date", "Txn Date"], descHeaders: ["Transaction Particulars", "Particulars"], refHeaders: ["Document/Ref No.", "Doc No"], debitHeaders: ["Debit"], creditHeaders: ["Credit"], balanceHeaders: ["Balance"], notes: "IDBI NetBanking Excel/Text/PDF exports." },
+  { bankName: "AU Small Finance Bank", ifscPrefixes: ["AUBL0"], dateHeaders: ["Date", "Txn Date"], descHeaders: ["Description"], refHeaders: ["Reference Number"], debitHeaders: ["Withdrawals", "Debit"], creditHeaders: ["Deposits", "Credit"], balanceHeaders: ["Balance"], notes: "AU 0101 XLS/CSV exports." },
+  { bankName: "Bandhan Bank", ifscPrefixes: ["BDBL0"], dateHeaders: ["Transaction Date", "Date"], descHeaders: ["Description", "Narration"], refHeaders: ["Ref No."], debitHeaders: ["Debit", "Withdrawal"], creditHeaders: ["Credit", "Deposit"], balanceHeaders: ["Balance"], notes: "Standard Indian dual-column layout." },
+];
+
 const RBI_BANK_PATTERNS: Array<[string, RegExp]> = [
   ["State Bank of India (SBI)", /\bSTATE BANK OF INDIA\b|\bSBIN0|\bSBI\b/],
   ["Punjab National Bank (PNB)", /\bPUNJAB NATIONAL BANK\b|\bPUNJAB NATIONAL\b|\bPUNB0|\bPNB\b/],
@@ -282,6 +322,21 @@ const RBI_BANK_PATTERNS: Array<[string, RegExp]> = [
 
 export function detectIndianBankName(text: string, hint = ""): string {
   const hay = `${text.slice(0, 5000)}\n${hint}`.toUpperCase();
+  // Priority 1: explicit own-account IFSC label in header (avoids matching counterparty SBIN0/HDFC0 inside NEFT narrations!)
+  const ownIfsc =
+    hay.match(/\b(?:IFSC|IFS|RTGS\/NEFT\s*IFSC)(?:\s*CODE)?[\s:|\-]+([A-Z]{4}0[A-Z0-9]{6})\b/)?.[1] ??
+    hay.slice(0, 600).match(/\b([A-Z]{4}0[A-Z0-9]{6})\b/)?.[1] ??
+    "";
+  if (ownIfsc) {
+    const prefix5 = ownIfsc.slice(0, 5);
+    const hit = INDIAN_BANK_FORMAT_REGISTRY.find((b) => b.ifscPrefixes.includes(prefix5));
+    if (hit) return hit.bankName;
+  }
+  // Priority 2: explicit bank name in top 800 chars (before transaction rows) or hint
+  const topHeader = `${text.slice(0, 800)}\n${hint}`.toUpperCase();
+  for (const [name, re] of RBI_BANK_PATTERNS) {
+    if (re.test(topHeader)) return name;
+  }
   for (const [name, re] of RBI_BANK_PATTERNS) {
     if (re.test(hay)) return name;
   }
@@ -489,29 +544,37 @@ function detectDelimiter(lines: string[]): string {
   return counts[0][1] > 2 ? counts[0][0] : ",";
 }
 
-function splitDelimitedLine(line: string, preferredDelim?: string): string[] {
+function splitDelimitedRecords(text: string, preferredDelim?: string): string[][] {
   const delim = preferredDelim || ",";
-  const cols: string[] = [];
+  const rows: string[][] = [];
+  let row: string[] = [];
   let cur = "";
   let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
     if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
+      if (inQuotes && text[i + 1] === '"') {
         cur += '"';
         i++;
       } else {
         inQuotes = !inQuotes;
       }
     } else if (!inQuotes && (ch === delim || (delim === "," && ch === "\t"))) {
-      cols.push(cur.trim());
+      row.push(cur.trim());
+      cur = "";
+    } else if (!inQuotes && (ch === "\n" || ch === "\r")) {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cur.trim());
+      if (row.some((c) => c !== "")) rows.push(row);
+      row = [];
       cur = "";
     } else {
       cur += ch;
     }
   }
-  cols.push(cur.trim());
-  return cols;
+  row.push(cur.trim());
+  if (row.some((c) => c !== "")) rows.push(row);
+  return rows;
 }
 
 function extractXlsxGridFallback(buffer: Buffer): string[][] {
@@ -811,11 +874,19 @@ function parseTabularGrid(
 
   for (let rIdx = 0; rIdx < grid.length; rIdx++) {
     const row = grid[rIdx];
-    const lower = row.map((c) => (c ?? "").toLowerCase().trim());
+    // Normalize embedded newlines/tabs/double-spaces in Excel headers (Kotak/ICICI/Axis/HDFC/IDFC)
+    const lower = row.map((c) => (c ?? "").replace(/\s+/g, " ").toLowerCase().trim());
 
     if (
       dateCol < 0 &&
-      lower.some((c) => c.includes("date") || c.includes("txn dt") || c.includes("tran dt") || c === "dt") &&
+      lower.some(
+        (c) =>
+          c.includes("date") ||
+          c.includes("txn dt") ||
+          c.includes("tran dt") ||
+          c.includes("value dt") ||
+          c === "dt"
+      ) &&
       lower.some(
         (c) =>
           c.includes("narration") ||
@@ -824,11 +895,15 @@ function parseTabularGrid(
           c.includes("description") ||
           c.includes("remark") ||
           c.includes("detail") ||
+          c.includes("memo") ||
           c.includes("party") ||
           c.includes("debit") ||
           c.includes("credit") ||
           c.includes("withdrawal") ||
-          c.includes("deposit")
+          c.includes("withdrawl") ||
+          c.includes("deposit") ||
+          c.includes("money out") ||
+          c.includes("money in")
       )
     ) {
       headerRowIdx = rIdx;
@@ -838,39 +913,76 @@ function parseTabularGrid(
           c.includes("tran date") ||
           c.includes("transaction date") ||
           c.includes("posting date") ||
+          c.includes("post date") ||
+          c.includes("booking date") ||
+          c.includes("entry date") ||
+          c.includes("trn date") ||
+          c.includes("trn. date") ||
+          c.includes("trans date") ||
+          c.includes("trans. date") ||
+          c.includes("date of transaction") ||
           c.includes("txn_date") ||
           c === "date" ||
-          c.includes("date") ||
+          (c.includes("date") && !c.includes("value date") && !c.includes("val dt")) ||
           c === "dt"
       );
+      if (dateCol < 0) {
+        dateCol = lower.findIndex((c) => c.includes("date") || c.includes("value dt"));
+      }
       valueDateCol = lower.findIndex((c) => c.includes("value date") || c.includes("val dt"));
       descCol = lower.findIndex(
         (c) =>
+          c.includes("transaction remark") ||
+          c.includes("transaction particular") ||
+          c.includes("txn remark") ||
+          c.includes("tran particular") ||
           c.includes("narration") ||
           c.includes("particular") ||
           c.includes("perticular") ||
           c.includes("description") ||
           c.includes("remark") ||
-          c.includes("detail")
+          c.includes("detail") ||
+          c.includes("memo") ||
+          c.includes("history")
       );
       partyCol = lower.findIndex((c) => c.includes("party") || c.includes("beneficiary") || c.includes("payee") || c.includes("counterparty"));
       refCol = lower.findIndex(
-        (c) => c.includes("chq") || c.includes("ref") || c.includes("utr") || c.includes("cheque") || c.includes("instrument") || c.includes("rrn")
+        (c) =>
+          c.includes("chq") ||
+          c.includes("ref") ||
+          c.includes("utr") ||
+          c.includes("cheque") ||
+          c.includes("instrument") ||
+          c.includes("rrn") ||
+          c.includes("transaction id") ||
+          c.includes("tran id") ||
+          c.includes("tran. id") ||
+          c.includes("txnid") ||
+          c.includes("document") ||
+          c.includes("doc no") ||
+          c.includes("doc. no")
       );
       const isNonAmountSideCol = (c: string) =>
         /\b(card|indicator|flag|mode|code|status)\b/.test(c) ||
-        /debit\s*[/\\-]\s*credit|credit\s*[/\\-]\s*debit|dr\s*[/\\-]\s*cr|cr\s*[/\\-]\s*dr/.test(c) ||
+        /debit\s*[/\\|\-]\s*credit|credit\s*[/\\|\-]\s*debit|dr\s*[/\\|\-]\s*cr|cr\s*[/\\|\-]\s*dr/.test(c) ||
         c === "type" ||
-        c === "txn type";
+        c === "txn type" ||
+        c === "d/c";
       drCol = lower.findIndex(
         (c) =>
           !isNonAmountSideCol(c) &&
           (c.includes("debit") ||
             c.includes("withdrawal") ||
             c.includes("withdrawl") ||
-            c === "dr" ||
+            c.includes("money out") ||
             c.includes("paid out") ||
-            c.includes("outflow"))
+            c.includes("outflow") ||
+            c.includes("outward") ||
+            c.includes("dr amt") ||
+            c.includes("dr amount") ||
+            c.includes("amt debit") ||
+            /\bwdl\b/.test(c) ||
+            c === "dr")
       );
       if (drCol < 0) {
         drCol = lower.findIndex(
@@ -882,9 +994,14 @@ function parseTabularGrid(
           !isNonAmountSideCol(c) &&
           (c.includes("credit") ||
             c.includes("deposit") ||
-            c === "cr" ||
+            c.includes("money in") ||
             c.includes("paid in") ||
-            c.includes("inflow"))
+            c.includes("inflow") ||
+            c.includes("inward") ||
+            c.includes("cr amt") ||
+            c.includes("cr amount") ||
+            c.includes("amt credit") ||
+            c === "cr")
       );
       if (crCol < 0) {
         crCol = lower.findIndex(
@@ -894,14 +1011,32 @@ function parseTabularGrid(
       amtCol = lower.findIndex(
         (c) =>
           c === "amount" ||
+          c === "amt" ||
           c.includes("amount (inr)") ||
           c.includes("amount(inr)") ||
+          c.includes("amount (rs)") ||
+          c.includes("amount(rs)") ||
+          c.includes("amount (dr/cr)") ||
           c.includes("txn amount") ||
+          c.includes("txn amt") ||
+          c.includes("tran amount") ||
+          c.includes("tran amt") ||
           c.includes("transaction amount") ||
-          c === "amt"
+          c.includes("inr amount")
       );
       typeCol = lower.findIndex(
-        (c) => c.includes("dr/cr") || c.includes("dr / cr") || c.includes("cr/dr") || c === "type" || c === "d/c" || c.includes("txn type") || c.includes("voucher_type")
+        (c) =>
+          /dr\s*[/\\|\-]\s*cr|cr\s*[/\\|\-]\s*dr|debit\s*[/\\|\-]\s*credit|credit\s*[/\\|\-]\s*debit/.test(c) ||
+          c.includes("indicator") ||
+          c.includes("dr/cr ind") ||
+          c.includes("cr/dr ind") ||
+          c.includes("dr/cr flag") ||
+          c.includes("cr/dr flag") ||
+          c === "type" ||
+          c === "d/c" ||
+          c === "txn side" ||
+          c.includes("txn type") ||
+          c.includes("voucher_type")
       );
       balCol = lower.findIndex((c) => c.includes("balance") || c === "bal");
       continue;
@@ -924,7 +1059,25 @@ function parseTabularGrid(
 
     const dIdx = dateCol >= 0 ? dateCol : 0;
     const txnDate = normalizeIndianBankDate(row[dIdx] || "");
-    if (!txnDate) continue;
+    if (!txnDate) {
+      // Stitch wrapped multi-line narration continuation rows (common in IndusInd / HDFC / SBI Excel exports)
+      if (
+        headerRowIdx >= 0 &&
+        candidates.length > 0 &&
+        descCol >= 0 &&
+        (row[descCol] || "").trim() &&
+        (drCol < 0 || parseCleanMoney(row[drCol]) === 0) &&
+        (crCol < 0 || parseCleanMoney(row[crCol]) === 0) &&
+        (balCol < 0 || !parseSignedMoney(row[balCol]).present) &&
+        !/^\s*\*+\s*$|end\s*of\s*statement|page\s+\d+|computer[\s-]*generated/i.test(rowJoined)
+      ) {
+        const extraLine = row[descCol].replace(/\s+/g, " ").trim();
+        if (extraLine.length <= 200) {
+          candidates[candidates.length - 1].rawDesc = `${candidates[candidates.length - 1].rawDesc} ${extraLine}`.trim();
+        }
+      }
+      continue;
+    }
 
     let debit = drCol >= 0 ? parseCleanMoney(row[drCol]) : 0;
     let credit = crCol >= 0 ? parseCleanMoney(row[crCol]) : 0;
@@ -1497,7 +1650,7 @@ export function parseUniversalIndianBankStatement(params: {
 
   const rawLines = utfText.split(/\r?\n/).filter((l) => l.trim().length > 0);
   const delim = detectDelimiter(rawLines);
-  const grid = rawLines.map((l) => splitDelimitedLine(l, delim));
+  const grid = splitDelimitedRecords(utfText, delim);
   const bName = detectIndianBankName(utfText.slice(0, 5000), bankHint);
   const { txns, headerText, reconciliation } = parseTabularGrid(grid, bName);
   const format: BankStatementFormat = /\.(csv|tsv|xls)$/i.test(lowerName) ? "CSV_EXCEL" : "TEXT";
