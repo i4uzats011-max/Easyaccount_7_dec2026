@@ -277,7 +277,7 @@ export function GstGstr1SummaryReconCard({
             <div className="flex items-center gap-1.5">
               <Sparkles className="h-3.5 w-3.5 text-amber-700 shrink-0" />
               <span>
-                ERP Books <strong>Table 12 (HSN)</strong> aur <strong>Table 13 (Docs)</strong> live load hain. Portal ke liye GSP table mapping fix ho chuki hai (<code>hsnsum</code> / <code>dociss</code>) — ab <strong>Force Re-fetch</strong> tick karke Sync karein ya official <strong>{returnType} JSON</strong> import karein.
+                ERP Books <strong>Table 12 (HSN)</strong> aur <strong>Table 13 (Docs)</strong> live load hain. Portal ke liye GSP table mapping fix ho chuki hai (<code>hsnsum</code> / <code>dociss</code>) — <strong>Sync HSN/Docs/Nil</strong> dabakar sirf ye 3 missing tables pull karein (API credits save honge) ya official <strong>{returnType} JSON</strong> import karein.
               </span>
             </div>
             {onSyncPortalTables && (
@@ -288,7 +288,7 @@ export function GstGstr1SummaryReconCard({
                 className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-2.5 py-1 text-[10.5px] font-bold text-white disabled:opacity-50"
               >
                 <RefreshCw className={`h-3 w-3 ${syncBusy ? "animate-spin" : ""}`} />
-                Open Sync
+                Sync HSN / Docs / Nil
               </button>
             )}
           </div>

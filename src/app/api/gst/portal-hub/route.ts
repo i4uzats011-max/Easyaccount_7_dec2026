@@ -467,21 +467,25 @@ export async function POST(request: Request) {
           cess: safeAmt(h.cess),
         };
       };
+      const snaps = Array.isArray(store.ledgerSnapshots) ? [...store.ledgerSnapshots] : [];
+      const idx = snaps.findIndex((s) => s.period === period);
+      const prev = idx >= 0 ? snaps[idx] : undefined;
       const snap: GstMonthlyPortalSnapshot = {
         period,
         credit: mkHead(rec.credit),
         cash: mkHead(rec.cash),
         liability: mkHead(rec.liability),
+        reversal: prev?.reversal,
+        rcm: prev?.rcm,
+        entriesCount: prev?.entriesCount,
         portalSource: pickEnum<GstMonthlyPortalSnapshot["portalSource"]>(
-          new Set(["MANUAL", "GSTR1_2B_JSON", "GSP_API"]),
+          new Set(["MANUAL", "GSTR1_2B_JSON", "GSP_API", "PORTAL_LEDGER_FILE"]),
           rec.portalSource,
           "MANUAL"
         ),
         notes: cleanStr(rec.notes, 200) || undefined,
         savedAt: nowIso,
       };
-      const snaps = Array.isArray(store.ledgerSnapshots) ? [...store.ledgerSnapshots] : [];
-      const idx = snaps.findIndex((s) => s.period === period);
       if (idx >= 0) snaps[idx] = snap;
       else snaps.unshift(snap);
       snaps.sort((a, b) => (b.period.slice(2) + b.period.slice(0, 2)).localeCompare(a.period.slice(2) + a.period.slice(0, 2)));

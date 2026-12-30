@@ -1225,6 +1225,49 @@ export async function POST(request: Request) {
       return NextResponse.json({ action: body.action, retPeriod, gstin: effectiveGstin, testMode, tableStatus, gspResponse: merged, status: 200 });
     }
 
+    case "gstr1_fetch_extras": {
+      // Credit-saving backfill: fetches ONLY GSTR-1 Table 12 (hsnsum), Table 13 (dociss), and Table 8 (nil)
+      // without re-fetching b2b/cdnr/b2cs/exp or touching existing invoice rows in gst_portal_records.
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
+      const blocked = await guardReturnPeriod("GSTR1", retPeriod);
+      if (blocked) return blocked;
+      const tables = ["hsnsum", "dociss", "nil"];
+      const results = await Promise.all(
+        tables.map((t) =>
+          callGstinApi(
+            "/v1/gstr1/fetch",
+            "POST",
+            { gstin: effectiveGstin, ret_period: retPeriod, table: t, test_mode: testMode },
+            effectiveApiKey
+          )
+        )
+      );
+      const merged: Record<string, unknown> = { gstin: effectiveGstin, fp: retPeriod };
+      const tableStatus: Record<string, string> = {};
+      tables.forEach((t, i) => {
+        const r = results[i];
+        const canonicalKey = t === "hsnsum" ? "hsn" : t === "dociss" ? "doc_issue" : t;
+        if (!r.ok) {
+          tableStatus[canonicalKey] = `HTTP_${r.status}`;
+          return;
+        }
+        tableStatus[canonicalKey] = "OK";
+        const d = (r.data as Record<string, unknown>) ?? {};
+        const inner = (d.data as Record<string, unknown>) ?? d;
+        merged[canonicalKey] = inner[canonicalKey] ?? inner[t] ?? inner;
+      });
+      merged._tableStatus = tableStatus;
+      const anyOk = results.some((r) => r.ok);
+      if (!anyOk && !testMode) {
+        const firstErr = results.find((r) => !r.ok);
+        return NextResponse.json(
+          { action: body.action, retPeriod, gstin: effectiveGstin, testMode, tableStatus, gspResponse: firstErr?.data ?? {}, status: firstErr?.status ?? 502 },
+          { status: firstErr?.status && firstErr.status >= 400 ? firstErr.status : 502 }
+        );
+      }
+      return NextResponse.json({ action: body.action, retPeriod, gstin: effectiveGstin, testMode, tableStatus, gspResponse: merged, status: 200 });
+    }
+
     case "gstin_returns_history":
     case "gstr1_fetch": {
       const fy = String(body.fy ?? currentIndianFy());
@@ -2665,7 +2708,17 @@ export async function POST(request: Request) {
           const rp = String(resJson.retPeriod ?? ctxRetPeriod ?? currentGstRetPeriod());
           let dbSaved: Record<string, unknown> | null = null;
 
-          if (act === "gstr1_fetch_all" || (act === "gstr1_fetch" && body.table)) {
+          const tblLower = String(body.table || "").trim().toLowerCase();
+          const isGstr1SummaryOnly = ["hsn", "hsnsum", "doc_issue", "dociss", "nil"].includes(tblLower);
+          if (act === "gstr1_fetch_extras" || (act === "gstr1_fetch" && isGstr1SummaryOnly)) {
+            dbSaved = {
+              persisted: true,
+              summarySaved: true,
+              table: "gst_portal_api_snapshots",
+              returnType: "GSTR1",
+              retPeriod: rp,
+            };
+          } else if (act === "gstr1_fetch_all" || (act === "gstr1_fetch" && body.table)) {
             const p = await persistPortalReturnRowsToDb({
               tenantId: loadedTenantId,
               entityId: loadedEntityId,

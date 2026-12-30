@@ -3,16 +3,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
+  CloudDownload,
   Download,
   RefreshCw,
   Trash2,
   Upload,
 } from "lucide-react";
-import type {
-  GstElectronicLedgerType,
-  GstImportedLedgerEntry,
-  GstMonthlyPortalSnapshot,
-  GstTaxHeadMatrix,
+import {
+  parsePortalLedgerBalances,
+  type GstElectronicLedgerType,
+  type GstImportedLedgerEntry,
+  type GstMonthlyPortalSnapshot,
+  type GstTaxHeadMatrix,
 } from "@/lib/gst-portal-hub";
 import {
   clampMmYyyyToCurrentIst,
@@ -49,6 +51,7 @@ interface GstElectronicLedgersImportCardProps {
   booksMonthlySummary?: BooksMonthly3bSummary[];
   cachedGstr3bCount?: number;
   defaultFocus?: "OVERVIEW" | GstElectronicLedgerType;
+  onCallGsp?: (action: string, extra?: Record<string, unknown>) => Promise<unknown>;
   onStatus: (msg: string) => void;
   onError: (msg: string | null) => void;
 }
@@ -157,6 +160,7 @@ export function GstElectronicLedgersImportCard({
   booksMonthlySummary = [],
   cachedGstr3bCount = 0,
   defaultFocus = "OVERVIEW",
+  onCallGsp,
   onStatus,
   onError,
 }: GstElectronicLedgersImportCardProps) {
@@ -165,6 +169,8 @@ export function GstElectronicLedgersImportCard({
   const [entries, setEntries] = useState<GstImportedLedgerEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyType, setBusyType] = useState<GstElectronicLedgerType | null>(null);
+  const [fetchBusy, setFetchBusy] = useState<string | null>(null);
+  const [fetchHint, setFetchHint] = useState<string | null>(null);
   const [tab, setTab] = useState<WorkbenchTab>(defaultFocus);
   const [periodInput, setPeriodInput] = useState(() => clampMmYyyyToCurrentIst(activePeriod));
   const [entryFilter, setEntryFilter] = useState<GstElectronicLedgerType | "ALL">("ALL");
@@ -232,6 +238,80 @@ export function GstElectronicLedgersImportCard({
       onError(err instanceof Error ? err.message : "Ledger import failed");
     } finally {
       setBusyType(null);
+    }
+  }
+
+  async function handleFetchLedgerFromPortal(target: "LIVE_CASH_CREDIT" | GstElectronicLedgerType) {
+    if (!onCallGsp) {
+      onError("Live GSP Fetch handler not connected.");
+      return;
+    }
+    const safePeriod = clampMmYyyyToCurrentIst(periodInput);
+    const fyStart = Number(safePeriod.slice(0, 2)) >= 4 ? Number(safePeriod.slice(2)) : Number(safePeriod.slice(2)) - 1;
+    const fy = `${fyStart}-${String((fyStart + 1) % 100).padStart(2, "0")}`;
+    setFetchBusy(target);
+    setFetchHint(null);
+    onError(null);
+    try {
+      const actionMap: Record<GstElectronicLedgerType, string> = {
+        CREDIT: "gst_ledgers_fetch",
+        CASH: "gst_ledgers_fetch",
+        LIABILITY: "gst_liability_ledger_fetch",
+        REVERSAL: "gst_reversal_ledger_fetch",
+        RCM: "gst_rcm_ledger_fetch",
+      };
+      const act = target === "LIVE_CASH_CREDIT" ? "gst_ledgers_fetch" : actionMap[target];
+      const res = (await onCallGsp(act, { retPeriod: safePeriod, fy, _wantErrorDetail: true })) as Record<string, unknown> | null | undefined;
+      if (!res || typeof res.__gspError === "string") {
+        throw new Error(typeof res?.__gspError === "string" ? res.__gspError : "Live Portal Fetch failed — verify OTP session.");
+      }
+      if (res.providerUnsupported === true) {
+        const msg = String(
+          res.note ||
+            `GSP API does not expose ${target} ledger statement directly — download CSV/JSON from GST Portal (${String(res.portalPath || "Services → Ledgers")}) and click Import.`
+        );
+        setFetchHint(msg);
+        onStatus(msg);
+        return;
+      }
+      const gsp = (res.gspResponse && typeof res.gspResponse === "object" ? res.gspResponse : res) as Record<string, unknown>;
+      const rawLedg = gsp.cashAndCreditLedgers ?? gsp;
+      const parsed = parsePortalLedgerBalances(rawLedg);
+      if (!parsed) {
+        const statusHint = gsp.ledgersHttpStatus ? ` (HTTP ${String(gsp.ledgersHttpStatus)})` : "";
+        setFetchHint(`Live API responded${statusHint}, but no Credit/Cash balance fields were returned (check active GST Portal OTP session or import CSV/JSON).`);
+        return;
+      }
+      const saveRes = await fetch("/api/gst/portal-hub", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "save_ledger_snapshot",
+          tenantId,
+          entityId,
+          snapshot: {
+            period: safePeriod,
+            credit: parsed.credit,
+            cash: parsed.cash,
+            liability: { igst: parsed.liabilityTotal, cgst: 0, sgst: 0, cess: 0 },
+            portalSource: "GSP_API",
+            notes: `${parsed.sourceLabel} fetched live`,
+          },
+        }),
+      });
+      const sj = await saveRes.json().catch(() => ({}));
+      if (saveRes.ok && sj.store) {
+        setSnapshots(Array.isArray(sj.store.ledgerSnapshots) ? sj.store.ledgerSnapshots : []);
+        setEntries(Array.isArray(sj.store.ledgerEntries) ? sj.store.ledgerEntries : []);
+      }
+      setTab(target === "CASH" ? "CASH" : "CREDIT");
+      const credTot = headSum(parsed.credit);
+      const cashTot = headSum(parsed.cash);
+      onStatus(`Live Portal Ledgers fetched & saved for ${safePeriod}: Credit ₹${fmtInr(credTot)} • Cash ₹${fmtInr(cashTot)} ✓`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Live Portal ledger fetch failed");
+    } finally {
+      setFetchBusy(null);
     }
   }
 
@@ -438,6 +518,18 @@ export function GstElectronicLedgersImportCard({
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </button>
+          {onCallGsp && (
+            <button
+              type="button"
+              disabled={fetchBusy !== null}
+              onClick={() => void handleFetchLedgerFromPortal("LIVE_CASH_CREDIT")}
+              className="inline-flex items-center gap-1 rounded bg-emerald-500 hover:bg-emerald-400 px-2.5 py-1 text-[10.5px] font-bold text-slate-950 disabled:opacity-50"
+              title="Fetch live Credit (PMT-02) & Cash (PMT-05) Ledger balances directly via GSP API (/v1/gstr3b/ledgers)"
+            >
+              <CloudDownload className={`h-3 w-3 ${fetchBusy === "LIVE_CASH_CREDIT" ? "animate-pulse" : ""}`} />
+              {fetchBusy === "LIVE_CASH_CREDIT" ? "Fetching..." : "Fetch Live Ledgers"}
+            </button>
+          )}
           <button
             type="button"
             onClick={exportOverviewCsv}
@@ -517,6 +609,11 @@ export function GstElectronicLedgersImportCard({
       </div>
 
       <div className="p-3.5 space-y-3">
+        {fetchHint && (
+          <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
+            <strong>Portal Note:</strong> {fetchHint}
+          </div>
+        )}
         {/* Top 5-Ledger KPI Strip */}
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-2">
           <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 px-2.5 py-2">
@@ -643,7 +740,18 @@ export function GstElectronicLedgersImportCard({
                 </div>
                 <div className="text-[10.5px] text-slate-600">{activeSpec.matchDesc}</div>
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {onCallGsp && (
+                  <button
+                    type="button"
+                    disabled={fetchBusy !== null}
+                    onClick={() => void handleFetchLedgerFromPortal(activeSpec.type)}
+                    className="inline-flex items-center gap-1 rounded-md border border-emerald-500 bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 text-[10.5px] font-bold text-white disabled:opacity-50"
+                  >
+                    <CloudDownload className="h-3 w-3" />
+                    {fetchBusy === activeSpec.type ? "Fetching..." : `Fetch ${activeSpec.short} (API)`}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={busyType !== null}
@@ -661,6 +769,51 @@ export function GstElectronicLedgersImportCard({
                 </button>
               </div>
             </div>
+
+            {activeSpec.type === "CREDIT" && (() => {
+              const latestCredSnap = snapshots.find((s) => headSum(s.credit) > 0);
+              const credHead = latestCredSnap?.credit ?? { igst: 0, cgst: 0, sgst: 0, cess: 0 };
+              const totCredImp = headSum(credHead);
+              return (
+                <div className="rounded-lg border border-emerald-300 bg-emerald-50/50 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold text-emerald-950">
+                      Direct Electronic Credit Ledger (PMT-02) Reconciliation Bridge
+                    </div>
+                    <span className="font-mono text-[10px] text-emerald-800">
+                      {latestCredSnap
+                        ? `Source: ${latestCredSnap.portalSource} (${latestCredSnap.period})`
+                        : "Fetch Live or Import PMT-02 CSV/JSON to compare IGST/CGST/SGST"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-[11px] font-mono">
+                    <div className="rounded border border-white bg-white/90 px-2.5 py-1.5">
+                      <div className="text-[9.5px] text-slate-500 font-sans uppercase font-bold">1. ERP Books ITC</div>
+                      <div className="font-bold text-slate-900">₹{fmtInr(kpis.itcBooks)}</div>
+                    </div>
+                    <div className="rounded border border-white bg-white/90 px-2.5 py-1.5">
+                      <div className="text-[9.5px] text-sky-700 font-sans uppercase font-bold">2. GSTR-3B (4C Net)</div>
+                      <div className="font-bold text-sky-900">₹{fmtInr(kpis.itc3b)}</div>
+                    </div>
+                    <div className="rounded border border-emerald-200 bg-white px-2.5 py-1.5">
+                      <div className="text-[9.5px] text-emerald-700 font-sans uppercase font-bold">3. PMT-02 Balance</div>
+                      <div className="font-bold text-emerald-900">₹{fmtInr(totCredImp)}</div>
+                      {totCredImp > 0 && (
+                        <div className="text-[9px] text-slate-600">
+                          I: ₹{fmtInr(credHead.igst)} • C: ₹{fmtInr(credHead.cgst)} • S: ₹{fmtInr(credHead.sgst)}
+                        </div>
+                      )}
+                    </div>
+                    <div className="rounded border border-amber-200 bg-amber-50/70 px-2.5 py-1.5">
+                      <div className="text-[9.5px] text-amber-900 font-sans uppercase font-bold">4. Books − 3B Δ</div>
+                      <div className={`font-bold ${Math.abs(kpis.itcBooks - kpis.itc3b) <= 10 ? "text-emerald-700" : "text-rose-700"}`}>
+                        ₹{fmtInr(kpis.itcBooks - kpis.itc3b)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="overflow-x-auto max-h-72 rounded-lg border border-slate-200">
               <table className="w-full text-[11px] text-left">

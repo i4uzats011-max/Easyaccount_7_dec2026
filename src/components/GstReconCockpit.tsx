@@ -363,7 +363,18 @@ export function GstReconCockpit({
   const [periodSortDir, setPeriodSortDir] = useState<"ASC" | "DESC">("ASC");
   const [searchQuery, setSearchQuery] = useState("");
   const [showExchangeDrawer, setShowExchangeDrawer] = useState(false);
-  const [exchangeCycle, setExchangeCycle] = useState<"ALL" | "ALL_PLUS_LEDGERS" | "GSTR1" | "GSTR2A" | "GSTR2B" | "GSTR3B">("GSTR2B");
+  const [exchangeCycle, setExchangeCycle] = useState<
+    | "ALL"
+    | "ALL_PLUS_LEDGERS"
+    | "GSTR1"
+    | "GSTR1_EXTRAS"
+    | "GSTR1A"
+    | "GSTR2A"
+    | "GSTR2B"
+    | "GSTR3B"
+    | "LEDGERS"
+    | "IMS"
+  >("GSTR2B");
   const [istPeriodDefaults] = useState(() => {
     const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
     const m = ist.getUTCMonth();
@@ -595,7 +606,7 @@ export function GstReconCockpit({
 
   async function runGspSyncForPeriods(
     periodsToSync: string[],
-    cycleOverride?: "ALL" | "ALL_PLUS_LEDGERS" | "GSTR1" | "GSTR2A" | "GSTR2B" | "GSTR3B"
+    cycleOverride?: typeof exchangeCycle
   ) {
     if (bulkSyncing) return;
     if (periodsToSync.length === 0) {
@@ -619,13 +630,21 @@ export function GstReconCockpit({
               { act: "gstr3b_fetch", label: "GSTR-3B" },
               { act: "gst_ledgers_fetch", label: "Ledgers" },
             ]
-          : effCycle === "GSTR2A"
-            ? [{ act: "gstr2a_fetch_all", label: "GSTR-2A", cacheType: "GSTR2A" }]
-            : effCycle === "GSTR2B"
-              ? [{ act: "gstr2b_fetch", label: "GSTR-2B", cacheType: "GSTR2B" }]
-              : effCycle === "GSTR3B"
-                ? [{ act: "gstr3b_fetch", label: "GSTR-3B" }]
-                : [{ act: "gstr1_fetch_all", label: "GSTR-1", cacheType: "GSTR1" }];
+          : effCycle === "GSTR1_EXTRAS"
+            ? [{ act: "gstr1_fetch_extras", label: "GSTR-1 HSN/Docs/Nil" }]
+            : effCycle === "GSTR1A"
+              ? [{ act: "gstr1a_fetch_all", label: "GSTR-1A" }]
+              : effCycle === "LEDGERS"
+                ? [{ act: "gst_ledgers_fetch", label: "Cash/Credit Ledgers" }]
+                : effCycle === "IMS"
+                  ? [{ act: "ims_fetch", label: "IMS", extra: { rtnTyp: "GSTR2B" } }]
+                  : effCycle === "GSTR2A"
+                    ? [{ act: "gstr2a_fetch_all", label: "GSTR-2A", cacheType: "GSTR2A" }]
+                    : effCycle === "GSTR2B"
+                      ? [{ act: "gstr2b_fetch", label: "GSTR-2B", cacheType: "GSTR2B" }]
+                      : effCycle === "GSTR3B"
+                        ? [{ act: "gstr3b_fetch", label: "GSTR-3B" }]
+                        : [{ act: "gstr1_fetch_all", label: "GSTR-1", cacheType: "GSTR1" }];
 
     stopSyncRef.current = false;
     setBulkSyncing(true);
@@ -1912,10 +1931,14 @@ export function GstReconCockpit({
               >
                 <option value="ALL">All Returns (1, 2A, 2B, 3B)</option>
                 <option value="ALL_PLUS_LEDGERS">All Returns + Cash/Credit Ledgers</option>
-                <option value="GSTR1">GSTR-1 (Outward B2B)</option>
-                <option value="GSTR2A">GSTR-2A (Dynamic)</option>
+                <option value="GSTR1">GSTR-1 (All 12 Tables — Outward)</option>
+                <option value="GSTR1_EXTRAS">GSTR-1 (HSN / Docs / Nil Only — Saves Credits)</option>
+                <option value="GSTR1A">GSTR-1A (Amendments — All 12 Tables)</option>
+                <option value="GSTR2A">GSTR-2A (Dynamic — incl. TDS/TCS/E-Com)</option>
                 <option value="GSTR2B">GSTR-2B (Static ITC)</option>
-                <option value="GSTR3B">GSTR-3B / Liability</option>
+                <option value="GSTR3B">GSTR-3B (Monthly Summary / Liability)</option>
+                <option value="LEDGERS">Cash &amp; Credit Ledgers Only (PMT-05 / PMT-02)</option>
+                <option value="IMS">IMS (Invoice Management System)</option>
               </select>
             </div>
             <div>
@@ -2260,7 +2283,7 @@ export function GstReconCockpit({
           data={gstr1ExtraTables}
           syncBusy={bulkSyncing}
           onSyncPortalTables={() => {
-            setForceRefetchStatic(true);
+            setExchangeCycle("GSTR1_EXTRAS");
             setShowExchangeDrawer(true);
           }}
         />
@@ -2274,6 +2297,7 @@ export function GstReconCockpit({
         gstr3bSummaries={gstr3bSummaries}
         booksMonthlySummary={booksMonthlySummary}
         cachedGstr3bCount={staticCacheStatus.GSTR3B.length}
+        onCallGsp={onCallGsp}
         onStatus={onStatus}
         onError={onError}
       />
