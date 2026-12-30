@@ -300,6 +300,7 @@ export function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
       idt: String(
         inv.idt ||
           inv.nt_dt ||
+          inv.dt ||
           inv.boedt ||
           inv.bedt ||
           inv.refdt ||
@@ -344,8 +345,35 @@ export function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
   }
 
   const obj = raw as Record<string, unknown>;
-  const dataRoot = (obj.data as Record<string, unknown> | undefined) || obj;
-  const docdata = (dataRoot.docdata as Record<string, unknown> | undefined) || dataRoot;
+  // Recursively unwrap nested wrappers (e.g. gstinapi.in returns GSTR-2B as { data: { data: { docdata: { b2b, impg, cdnr } } } }!)
+  let dataRoot: Record<string, unknown> = obj;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (dataRoot.docdata && typeof dataRoot.docdata === "object" && !Array.isArray(dataRoot.docdata)) {
+      break;
+    }
+    if (
+      Array.isArray(dataRoot.b2b) ||
+      Array.isArray(dataRoot.cdnr) ||
+      Array.isArray(dataRoot.impg) ||
+      Array.isArray(dataRoot.b2cs) ||
+      Array.isArray(dataRoot.exp)
+    ) {
+      break;
+    }
+    const nextGsp = dataRoot.gspResponse;
+    const nextData = dataRoot.data;
+    if (nextGsp && typeof nextGsp === "object" && !Array.isArray(nextGsp)) {
+      dataRoot = nextGsp as Record<string, unknown>;
+    } else if (nextData && typeof nextData === "object" && !Array.isArray(nextData)) {
+      dataRoot = nextData as Record<string, unknown>;
+    } else {
+      break;
+    }
+  }
+  const docdata =
+    dataRoot.docdata && typeof dataRoot.docdata === "object" && !Array.isArray(dataRoot.docdata)
+      ? (dataRoot.docdata as Record<string, unknown>)
+      : dataRoot;
 
   for (const secKey of ["b2b", "b2ba", "cdnr", "cdn", "cdnra", "isd", "isda"] as const) {
     const groups = docdata[secKey];
@@ -422,6 +450,81 @@ export function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
   }
 
   return out;
+}
+
+/**
+ * Returns verified static return periods (`GSTR1`, `GSTR2B`, `GSTR3B`) already stored
+ * intact in PostgreSQL so paid live GSP API calls are skipped automatically.
+ * (`GSTR2A` is dynamic and intentionally NOT cached as static.)
+ */
+export async function getVerifiedStaticPortalCacheMap(
+  tenantId: string,
+  entityId: string | null
+): Promise<{ GSTR1: string[]; GSTR2B: string[]; GSTR3B: string[] }> {
+  const empty = { GSTR1: [] as string[], GSTR2B: [] as string[], GSTR3B: [] as string[] };
+  if (!UUID_RE.test(tenantId)) return empty;
+  if (entityId && !UUID_RE.test(entityId)) return empty;
+
+  await ensureGstPortalSnapshotsTable();
+  const entCond = entityId ? sql`AND entity_id = ${entityId}::uuid` : sql``;
+
+  const [recRes, snapRes] = await Promise.all([
+    db.execute(sql`
+      SELECT return_type, ret_period, COUNT(*)::int AS cnt
+      FROM gst_portal_records
+      WHERE tenant_id = ${tenantId}::uuid
+        ${entCond}
+        AND return_type IN ('GSTR1', 'GSTR2B')
+        AND ret_period ~ '^(0[1-9]|1[0-2])[0-9]{4}$'
+      GROUP BY 1, 2
+      HAVING COUNT(*) > 0
+    `),
+    db.execute(sql`
+      SELECT DISTINCT return_type, ret_period
+      FROM gst_portal_api_snapshots
+      WHERE tenant_id = ${tenantId}::uuid
+        ${entCond}
+        AND ok = true
+        AND http_status = 200
+        AND is_test_mode = false
+        AND LENGTH(COALESCE(payload_sha256, '')) = 64
+        AND return_type IN ('GSTR1', 'GSTR2B', 'GSTR3B')
+        AND ret_period ~ '^(0[1-9]|1[0-2])[0-9]{4}$'
+    `),
+  ]);
+
+  const rowsOfLocal = (r: unknown): Array<Record<string, unknown>> =>
+    Array.isArray(r) ? (r as Array<Record<string, unknown>>) : (r as { rows?: Array<Record<string, unknown>> })?.rows ?? [];
+
+  const recSet = {
+    GSTR1: new Set<string>(),
+    GSTR2B: new Set<string>(),
+  };
+  for (const row of rowsOfLocal(recRes)) {
+    const rt = String(row.return_type || "").toUpperCase();
+    const rp = String(row.ret_period || "").trim();
+    if (rt === "GSTR1" && rp) recSet.GSTR1.add(rp);
+    if (rt === "GSTR2B" && rp) recSet.GSTR2B.add(rp);
+  }
+
+  const outSets = {
+    GSTR1: new Set<string>(recSet.GSTR1),
+    GSTR2B: new Set<string>(recSet.GSTR2B),
+    GSTR3B: new Set<string>(),
+  };
+  for (const row of rowsOfLocal(snapRes)) {
+    const rt = String(row.return_type || "").toUpperCase();
+    const rp = String(row.ret_period || "").trim();
+    if (!rp) continue;
+    // Only lock GSTR-3B directly from verified snapshot; GSTR-1 / 2B require invoice rows in gst_portal_records (prevents locking an empty/broken parse!)
+    if (rt === "GSTR3B") outSets.GSTR3B.add(rp);
+  }
+
+  return {
+    GSTR1: Array.from(outSets.GSTR1).sort(),
+    GSTR2B: Array.from(outSets.GSTR2B).sort(),
+    GSTR3B: Array.from(outSets.GSTR3B).sort(),
+  };
 }
 
 /**

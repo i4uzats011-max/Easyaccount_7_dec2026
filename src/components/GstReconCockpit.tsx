@@ -334,6 +334,12 @@ export function GstReconCockpit({
     }
   }, [fromDate, toDate, customFrom, customTo]);
   const [availablePeriods, setAvailablePeriods] = useState<string[]>([]);
+  const [staticCacheStatus, setStaticCacheStatus] = useState<{ GSTR1: string[]; GSTR2B: string[]; GSTR3B: string[] }>({
+    GSTR1: [],
+    GSTR2B: [],
+    GSTR3B: [],
+  });
+  const [forceRefetchStatic, setForceRefetchStatic] = useState(false);
   const [periodSyncScope, setPeriodSyncScope] = useState<"ACTIVE" | "ALL">("ACTIVE");
   const [periodSortDir, setPeriodSortDir] = useState<"ASC" | "DESC">("ASC");
   const [searchQuery, setSearchQuery] = useState("");
@@ -536,14 +542,14 @@ export function GstReconCockpit({
             { act: "gstr1_fetch_all", label: "GSTR-1", cacheType: "GSTR1" },
             { act: "gstr2a_fetch_all", label: "GSTR-2A", cacheType: "GSTR2A" },
             { act: "gstr2b_fetch", label: "GSTR-2B", cacheType: "GSTR2B" },
-            { act: "gstr3b_fetch", label: "GSTR-3B", cacheType: "GSTR3B" },
+            { act: "gstr3b_fetch", label: "GSTR-3B" },
           ]
         : effCycle === "ALL_PLUS_LEDGERS"
           ? [
               { act: "gstr1_fetch_all", label: "GSTR-1", cacheType: "GSTR1" },
               { act: "gstr2a_fetch_all", label: "GSTR-2A", cacheType: "GSTR2A" },
               { act: "gstr2b_fetch", label: "GSTR-2B", cacheType: "GSTR2B" },
-              { act: "gstr3b_fetch", label: "GSTR-3B", cacheType: "GSTR3B" },
+              { act: "gstr3b_fetch", label: "GSTR-3B" },
               { act: "gst_ledgers_fetch", label: "Ledgers" },
             ]
           : effCycle === "GSTR2A"
@@ -551,7 +557,7 @@ export function GstReconCockpit({
             : effCycle === "GSTR2B"
               ? [{ act: "gstr2b_fetch", label: "GSTR-2B", cacheType: "GSTR2B" }]
               : effCycle === "GSTR3B"
-                ? [{ act: "gstr3b_fetch", label: "GSTR-3B", cacheType: "GSTR3B" }]
+                ? [{ act: "gstr3b_fetch", label: "GSTR-3B" }]
                 : [{ act: "gstr1_fetch_all", label: "GSTR-1", cacheType: "GSTR1" }];
 
     stopSyncRef.current = false;
@@ -561,6 +567,7 @@ export function GstReconCockpit({
     let okCount = 0;
     let skipCount = 0;
     let cachedCount = 0;
+    let apiSavedCount = 0;
     const totalSteps = periodsToSync.length * actionList.length;
     let step = 0;
     let haltedReason = "";
@@ -590,6 +597,72 @@ export function GstReconCockpit({
           step += 1;
           setBulkProgressPct(Math.round((step / totalSteps) * 90));
           setBulkProgressText(`${item.label} — ${mmYyyyToLabel(p) || p} (${step}/${totalSteps})`);
+          // Static-return API credit lock: GSTR-1, GSTR-2B, and GSTR-3B already saved & SHA-256 verified are SKIPPED unless user checks Force Re-fetch!
+          // GSTR-2A is dynamic so it ALWAYS re-fetches live API.
+          const staticKey =
+            item.cacheType === "GSTR1"
+              ? "GSTR1"
+              : item.cacheType === "GSTR2B"
+                ? "GSTR2B"
+                : item.act === "gstr3b_fetch"
+                  ? "GSTR3B"
+                  : null;
+          if (!forceRefetchStatic && staticKey && staticCacheStatus[staticKey].includes(p)) {
+            okCount += 1;
+            apiSavedCount += 1;
+            setBulkResults((prev) => [
+              ...prev,
+              {
+                period: p,
+                action: item.label,
+                ok: true,
+                note: `✓ ${item.label} Processed — No new data found (SHA-256 intact, API call skipped)`,
+              },
+            ]);
+            continue;
+          }
+          // Statutory GSTR-2B generation gate: GSTR-2B for MMYYYY generates on 14th of NEXT month!
+          // Never call the paid API before it exists on GSTN.
+          if (item.cacheType === "GSTR2B" && /^(0[1-9]|1[0-2])\d{4}$/.test(p)) {
+            const pMm = Number(p.slice(0, 2));
+            const pYy = Number(p.slice(2, 6));
+            const nextY = pMm === 12 ? pYy + 1 : pYy;
+            const nextM = pMm === 12 ? 1 : pMm + 1;
+            const genIso = `${nextY}-${String(nextM).padStart(2, "0")}-14`;
+            if (istPeriodDefaults.todayIso < genIso) {
+              apiSavedCount += 1;
+              setBulkResults((prev) => [
+                ...prev,
+                {
+                  period: p,
+                  action: item.label,
+                  ok: true,
+                  note: `⏳ Not generated yet (available from ${isoToDmy(genIso)}) — API call blocked to save credits`,
+                },
+              ]);
+              continue;
+            }
+          }
+          // Statutory GSTR-3B filing window gate: current unfinished month cannot be filed yet
+          if (item.act === "gstr3b_fetch" && /^(0[1-9]|1[0-2])\d{4}$/.test(p)) {
+            const pMm = Number(p.slice(0, 2));
+            const pYy = Number(p.slice(2, 6));
+            const mEndIso = monthEndIso(pYy, pMm);
+            if (istPeriodDefaults.todayIso <= mEndIso) {
+              apiSavedCount += 1;
+              setBulkResults((prev) => [
+                ...prev,
+                {
+                  period: p,
+                  action: item.label,
+                  ok: true,
+                  note: `⏳ Month still active (GSTR-3B opens after ${isoToDmy(mEndIso)}) — API call blocked to save credits`,
+                },
+              ]);
+              continue;
+            }
+          }
+
           setBulkSubLabel(
             item.act === "gstr2a_fetch_all"
               ? "B2B • B2BA • CDN • ISD • IMPG • IMPGSEZ"
@@ -640,7 +713,9 @@ export function GstReconCockpit({
           let note = testMode ? "Sandbox OK" : "Fetched OK";
           const dbSaved = res.dbSaved && typeof res.dbSaved === "object" ? (res.dbSaved as Record<string, unknown>) : null;
           const payload = res.gspResponse ?? res.results;
-          if (!testMode && dbSaved?.persisted === true && dbSaved.table === "gst_portal_records") {
+          if (!testMode && dbSaved?.summarySaved === true) {
+            note = "Saved 3B Summary in DB ✓";
+          } else if (!testMode && dbSaved?.persisted === true && dbSaved.table === "gst_portal_records") {
             const ins = Number(dbSaved.insertedCount || 0);
             if (ins > 0) cachedCount += ins;
             note = ins > 0 ? `Saved in DB (${ins} row(s))` : "Synced (0 invoice rows)";
@@ -684,7 +759,7 @@ export function GstReconCockpit({
         pendingResumeSyncRef.current = null;
         setPendingResumeCount(0);
         const labelPrefix = periodsToSync.length === 1 ? `Period ${mmYyyyToLabel(periodsToSync[0]) || periodsToSync[0]} sync done` : "Multi-period API sync done";
-        onStatus(`${labelPrefix}: ${okCount}/${totalSteps} OK${skipCount > 0 ? `, ${skipCount} skipped/no data` : ""}, cached ${cachedCount} portal row(s) ✓`);
+        onStatus(`${labelPrefix}: ${okCount}/${totalSteps} OK${apiSavedCount > 0 ? ` (${apiSavedCount} static API call(s) saved via cache)` : ""}${skipCount > 0 ? `, ${skipCount} skipped/no data` : ""}, cached ${cachedCount} portal row(s) ✓`);
       }
     } finally {
       setBulkSyncing(false);
@@ -854,6 +929,13 @@ export function GstReconCockpit({
       setReport(json.report);
       setGstr9And9c(json.gstr9And9c ?? null);
       if (Array.isArray(json.availablePeriods)) setAvailablePeriods(json.availablePeriods);
+      if (json.staticCacheStatus && typeof json.staticCacheStatus === "object") {
+        setStaticCacheStatus({
+          GSTR1: Array.isArray(json.staticCacheStatus.GSTR1) ? json.staticCacheStatus.GSTR1 : [],
+          GSTR2B: Array.isArray(json.staticCacheStatus.GSTR2B) ? json.staticCacheStatus.GSTR2B : [],
+          GSTR3B: Array.isArray(json.staticCacheStatus.GSTR3B) ? json.staticCacheStatus.GSTR3B : [],
+        });
+      }
       if (typeof json.gstRegistrationDate === "string" && json.gstRegistrationDate) {
         setEntityRegDate(parseGstDateToIso(json.gstRegistrationDate) || "");
       }
@@ -892,6 +974,13 @@ export function GstReconCockpit({
           setReport(json.report);
           setGstr9And9c(json.gstr9And9c ?? null);
           if (Array.isArray(json.availablePeriods)) setAvailablePeriods(json.availablePeriods);
+      if (json.staticCacheStatus && typeof json.staticCacheStatus === "object") {
+        setStaticCacheStatus({
+          GSTR1: Array.isArray(json.staticCacheStatus.GSTR1) ? json.staticCacheStatus.GSTR1 : [],
+          GSTR2B: Array.isArray(json.staticCacheStatus.GSTR2B) ? json.staticCacheStatus.GSTR2B : [],
+          GSTR3B: Array.isArray(json.staticCacheStatus.GSTR3B) ? json.staticCacheStatus.GSTR3B : [],
+        });
+      }
           if (typeof json.gstRegistrationDate === "string" && json.gstRegistrationDate) {
             setEntityRegDate(parseGstDateToIso(json.gstRegistrationDate) || "");
           }
@@ -1913,6 +2002,17 @@ export function GstReconCockpit({
                 >
                   Import API ({plannedPeriods.length}M)
                 </button>
+                <label className="flex items-center gap-1.5 text-[9.5px] font-semibold text-slate-700 cursor-pointer" title="By default, already-saved GSTR-1, GSTR-2B, and GSTR-3B periods are skipped to save API credits (only dynamic GSTR-2A re-calls API). Check to override.">
+                  <input
+                    type="checkbox"
+                    checked={forceRefetchStatic}
+                    onChange={(e) => setForceRefetchStatic(e.target.checked)}
+                  />
+                  <span>Force Re-fetch 1/2B/3B</span>
+                </label>
+                <div className="text-[9px] font-mono text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5">
+                  Cached: R1({staticCacheStatus.GSTR1.length}) • 2B({staticCacheStatus.GSTR2B.length}) • 3B({staticCacheStatus.GSTR3B.length})
+                </div>
                 {pendingResumeCount > 0 && (
                   <button
                     type="button"

@@ -25,7 +25,10 @@ import {
   saveEntityGstRegistrationDate,
 } from "@/lib/gst-reg-date-server";
 import { isExplicitInputCreditGstLedger, isOutputGstLedger } from "@/lib/tax-ledger-selector";
-import { extractPortalRowsFromPayload } from "@/lib/gst-portal-persist";
+import {
+  extractPortalRowsFromPayload,
+  getVerifiedStaticPortalCacheMap,
+} from "@/lib/gst-portal-persist";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -279,18 +282,24 @@ export async function GET(request: Request) {
     glTaxSplits,
   });
 
-  const gstr9And9c = buildGstr9And9cArchitecture({
-    vouchers: vRows,
-    portalRecords: strictPortalRows,
-    debitNoteDirections: dnDirMap,
-  });
+  const [reportGstr9And9c, staticCacheStatus] = await Promise.all([
+    Promise.resolve(
+      buildGstr9And9cArchitecture({
+        vouchers: vRows,
+        portalRecords: strictPortalRows,
+        debitNoteDirections: dnDirMap,
+      })
+    ),
+    getVerifiedStaticPortalCacheMap(tenantId, scopedEntityId),
+  ]);
 
   return NextResponse.json({
     ok: true,
     report,
-    gstr9And9c,
+    gstr9And9c: reportGstr9And9c,
     portalRecordsCount: strictPortalRows.length,
     availablePeriods,
+    staticCacheStatus,
     appliedScope: allPeriods ? "ALL_PERIODS" : hasValidPeriod ? periodLabel : "DATE_RANGE",
     gstRegistrationDate,
     gstRegistrationDateSource,

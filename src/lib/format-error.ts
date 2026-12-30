@@ -69,7 +69,7 @@ const REGEX_FIELD_HINTS: Array<{ rx: RegExp; field: string; hint: string }> = [
   { rx: /\bhsn|sac\b/i, field: "hsnCode", hint: "Provide a valid 4-8 digit HSN (Goods) or SAC (Services) code." },
   { rx: /\bsupplier\s*inv.*date|invoice\s*date\b/i, field: "supplierInvoiceDate", hint: "Select a valid YYYY-MM-DD invoice date." },
   { rx: /\bsupplier\s*inv|bill\s*ref\b/i, field: "supplierInvoiceNo", hint: "Enter a valid Supplier Invoice / Bill Ref No." },
-  { rx: /\bposting\s*date|\bdate\b/i, field: "postingDate", hint: "Enter a valid date inside an unlocked financial period." },
+  { rx: /\bposting\s*date\b|\bperiod\s*lock\b|\bbooks\s+locked\b|\blocked\s+period\b/i, field: "postingDate", hint: "Enter a valid date inside an unlocked financial period." },
   { rx: /\bparty\s*name\b/i, field: "partyName", hint: "Select or enter a valid Party Name." },
   { rx: /\bemail\b/i, field: "email", hint: "Enter a valid email address." },
   { rx: /\bexchange\s*rate|\bfx\b/i, field: "exchangeRate", hint: "Enter a positive exchange rate (₹ per 1 unit of foreign currency)." },

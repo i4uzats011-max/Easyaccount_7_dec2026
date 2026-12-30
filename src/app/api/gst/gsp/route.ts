@@ -2572,6 +2572,14 @@ export async function POST(request: Request) {
               onlySections: [String(body.section || "B2B").toUpperCase()],
             });
             dbSaved = { ...p, table: "gst_portal_records", returnType: "IMS", retPeriod: rp };
+          } else if (act === "gstr3b_fetch") {
+            dbSaved = {
+              persisted: Boolean(resJson.gspResponse && typeof resJson.gspResponse === "object"),
+              table: "gst_portal_api_snapshots",
+              returnType: "GSTR3B",
+              retPeriod: rp,
+              summarySaved: true,
+            };
           } else if (act === "gstr3b_ledgers" || act === "gst_ledgers_fetch") {
             const okHub = await persistLedgerSnapshotToHubDb({
               tenantId: loadedTenantId,
