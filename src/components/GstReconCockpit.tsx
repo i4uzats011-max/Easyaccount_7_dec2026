@@ -315,6 +315,12 @@ export function GstReconCockpit({
   const [reconStage, setReconStage] = useState<"periods" | "summary" | "party" | "voucher">("periods");
   const [periodFilter, setPeriodFilter] = useState<string>("ALL");
   const [allPeriodsMode, setAllPeriodsMode] = useState(false);
+  const [customFrom, setCustomFrom] = useState<string | null>(null);
+  const [customTo, setCustomTo] = useState<string | null>(null);
+  const [customFromDraft, setCustomFromDraft] = useState<string>(() => fromDate);
+  const [customToDraft, setCustomToDraft] = useState<string>(() => toDate);
+  const effectiveFrom = customFrom ?? fromDate;
+  const effectiveTo = customTo ?? toDate;
   const [availablePeriods, setAvailablePeriods] = useState<string[]>([]);
   const [periodSyncScope, setPeriodSyncScope] = useState<"ACTIVE" | "ALL">("ACTIVE");
   const [periodSortDir, setPeriodSortDir] = useState<"ASC" | "DESC">("ASC");
@@ -774,8 +780,8 @@ export function GstReconCockpit({
       if (allPeriodsMode) {
         qs.set("allPeriods", "1");
       } else {
-        qs.set("from", fromDate);
-        qs.set("to", toDate);
+        qs.set("from", effectiveFrom);
+        qs.set("to", effectiveTo);
       }
       const res = await fetch(`/api/gst/reconciliation?${qs.toString()}`);
       const json = await res.json().catch(() => ({}));
@@ -791,7 +797,7 @@ export function GstReconCockpit({
     } finally {
       setLoading(false);
     }
-  }, [tenantId, entityId, activeApiReturnType, fromDate, toDate, allPeriodsMode, onError]);
+  }, [tenantId, entityId, activeApiReturnType, effectiveFrom, effectiveTo, allPeriodsMode, onError]);
 
   useEffect(() => {
     if (!tenantId || !entityId) return;
@@ -810,8 +816,8 @@ export function GstReconCockpit({
     if (allPeriodsMode) {
       qs.set("allPeriods", "1");
     } else {
-      qs.set("from", fromDate);
-      qs.set("to", toDate);
+      qs.set("from", effectiveFrom);
+      qs.set("to", effectiveTo);
     }
     fetch(`/api/gst/reconciliation?${qs.toString()}`)
       .then((res) => res.json().catch(() => ({})).then((json) => ({ ok: res.ok, status: res.status, json })))
@@ -834,7 +840,7 @@ export function GstReconCockpit({
     return () => {
       cancelled = true;
     };
-  }, [tenantId, entityId, activeApiReturnType, fromDate, toDate, allPeriodsMode, onError]);
+  }, [tenantId, entityId, activeApiReturnType, effectiveFrom, effectiveTo, allPeriodsMode, onError]);
 
   const periodScopedRows = useMemo(() => {
     if (!report) return [];
@@ -944,8 +950,8 @@ export function GstReconCockpit({
       for (const p of availablePeriods) {
         if (/^(0[1-9]|1[0-2])\d{4}$/.test(p)) ensure(p);
       }
-    } else if (/^\d{4}-\d{2}-\d{2}$/.test(fromDate) && /^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
-      const rangeMonths = expandMmYyyyRange(isoToMmYyyy(fromDate), isoToMmYyyy(toDate), 24);
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom) && /^\d{4}-\d{2}-\d{2}$/.test(effectiveTo)) {
+      const rangeMonths = expandMmYyyyRange(isoToMmYyyy(effectiveFrom), isoToMmYyyy(effectiveTo), 24);
       for (const p of rangeMonths) ensure(p);
     }
     if (report) {
@@ -1006,7 +1012,7 @@ export function GstReconCockpit({
         const kb = Number(b.period.slice(2, 6)) * 12 + Number(b.period.slice(0, 2));
         return periodSortDir === "ASC" ? ka - kb : kb - ka;
       });
-  }, [report, allPeriodsMode, availablePeriods, fromDate, toDate, periodSortDir]);
+  }, [report, allPeriodsMode, availablePeriods, effectiveFrom, effectiveTo, periodSortDir]);
 
   const periodDropdownOptions = useMemo(() => {
     const s = new Set<string>(availablePeriods);
@@ -2004,7 +2010,7 @@ export function GstReconCockpit({
         const uncertainTotal = scopedSummary.uncertain + scopedSummary.masterConflict;
         const activeSectionObj = sectionFilter !== "ALL" ? sectionMatrix.find((s) => s.code === sectionFilter) : null;
         const activePeriodLabel = periodFilter === "ALL"
-          ? (allPeriodsMode ? "All Periods (All Records)" : `${isoToDmy(fromDate)} → ${isoToDmy(toDate)}`)
+          ? (allPeriodsMode ? "All Periods (All Records)" : `${isoToDmy(effectiveFrom)} → ${isoToDmy(effectiveTo)}`)
           : `${mmYyyyToLabel(periodFilter) || periodFilter} (${periodFilter})`;
         const totBooksIgst = scopedSummary.booksIgst;
         const totBooksCgst = scopedSummary.booksCgst;
@@ -2104,7 +2110,7 @@ export function GstReconCockpit({
             <div className="flex flex-wrap items-center gap-1">
               {([
                 ["periods", `1. Periods (${periodMatrix.length})`],
-                ["summary", "2. Summary"],
+                ["summary", "2. Section-Wise"],
                 ["party", "3. Party-wise"],
                 ["voucher", `4. Vouchers (${periodScopedRows.length})`],
               ] as const).map(([st, lbl]) => (
@@ -2159,6 +2165,106 @@ export function GstReconCockpit({
                 </>
               )}
             </div>
+          </div>
+
+          {/* Inline Custom Period Bar (Always 1-click accessible — no digging inside Exchange Drawer!) */}
+          <div className="bg-indigo-50/45 border-b border-indigo-100 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-bold text-indigo-950 uppercase tracking-wide flex items-center gap-1">
+                <Calendar className="h-3 w-3 text-[#4c3cce]" /> Custom Period:
+              </span>
+              <input
+                type="date"
+                value={customFromDraft}
+                onChange={(e) => setCustomFromDraft(e.target.value)}
+                aria-label="Custom reconciliation start date"
+                className="rounded border border-indigo-300 bg-white px-2 py-0.5 font-mono text-[10.5px] font-semibold"
+              />
+              <span className="text-slate-400">→</span>
+              <input
+                type="date"
+                value={customToDraft}
+                onChange={(e) => setCustomToDraft(e.target.value)}
+                aria-label="Custom reconciliation end date"
+                className="rounded border border-indigo-300 bg-white px-2 py-0.5 font-mono text-[10.5px] font-semibold"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (!customFromDraft || !customToDraft) return;
+                  const f = customFromDraft <= customToDraft ? customFromDraft : customToDraft;
+                  const t = customFromDraft <= customToDraft ? customToDraft : customFromDraft;
+                  setAllPeriodsMode(false);
+                  setPeriodFilter("ALL");
+                  setCustomFrom(f);
+                  setCustomTo(t);
+                  setCustomFromDraft(f);
+                  setCustomToDraft(t);
+                }}
+                className="rounded bg-[#4c3cce] hover:bg-[#3f31b8] px-2.5 py-0.5 font-bold text-white"
+              >
+                Apply
+              </button>
+              {(() => {
+                const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+                const y = istNow.getUTCFullYear();
+                const m = istNow.getUTCMonth() + 1;
+                const fyStart = m >= 4 ? y : y - 1;
+                const prevM = m === 1 ? 12 : m - 1;
+                const prevMY = m === 1 ? y - 1 : y;
+                const presets: Array<{ lbl: string; f: string; t: string }> = [
+                  { lbl: "This M", f: `${y}-${String(m).padStart(2, "0")}-01`, t: monthEndIso(y, m) },
+                  { lbl: "Last M", f: `${prevMY}-${String(prevM).padStart(2, "0")}-01`, t: monthEndIso(prevMY, prevM) },
+                  { lbl: "Q1", f: `${fyStart}-04-01`, t: `${fyStart}-06-30` },
+                  { lbl: "Q2", f: `${fyStart}-07-01`, t: `${fyStart}-09-30` },
+                  { lbl: "Q3", f: `${fyStart}-10-01`, t: `${fyStart}-12-31` },
+                  { lbl: "Q4", f: `${fyStart + 1}-01-01`, t: `${fyStart + 1}-03-31` },
+                  { lbl: `FY ${String(fyStart).slice(2)}-${String(fyStart + 1).slice(2)}`, f: `${fyStart}-04-01`, t: `${fyStart + 1}-03-31` },
+                  { lbl: `FY ${String(fyStart - 1).slice(2)}-${String(fyStart).slice(2)}`, f: `${fyStart - 1}-04-01`, t: `${fyStart}-03-31` },
+                ];
+                return presets.map((p) => {
+                  const active = !allPeriodsMode && effectiveFrom === p.f && effectiveTo === p.t;
+                  return (
+                    <button
+                      key={p.lbl}
+                      type="button"
+                      onClick={() => {
+                        setAllPeriodsMode(false);
+                        setPeriodFilter("ALL");
+                        setCustomFrom(p.f);
+                        setCustomTo(p.t);
+                        setCustomFromDraft(p.f);
+                        setCustomToDraft(p.t);
+                      }}
+                      className={`rounded border px-2 py-0.5 font-semibold transition ${
+                        active
+                          ? "bg-[#1c1f2e] text-white border-[#1c1f2e]"
+                          : "bg-white text-slate-700 border-slate-300 hover:bg-indigo-100"
+                      }`}
+                    >
+                      {p.lbl}
+                    </button>
+                  );
+                });
+              })()}
+              {(customFrom !== null || customTo !== null) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomFrom(null);
+                    setCustomTo(null);
+                    setCustomFromDraft(fromDate);
+                    setCustomToDraft(toDate);
+                  }}
+                  className="text-rose-700 font-semibold hover:underline ml-1"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+            <span className="font-mono text-[10px] font-bold text-indigo-900">
+              {allPeriodsMode ? "ALL DATES" : `${isoToDmy(effectiveFrom)} → ${isoToDmy(effectiveTo)}`}
+            </span>
           </div>
 
           <div className="p-3 space-y-2.5">
@@ -2335,79 +2441,82 @@ export function GstReconCockpit({
             </div>
           )}
 
-          {/* Collapsible Schema-Wise Group Tabs (B2B / B2CL / CDNR / IMPG / ...) + Error Category Pills */}
+          {/* Always-Visible Compact Section-Wise Strip (B2B / CDNR / IMPG / EXP / ...) + Toggleable Error Category Pills */}
           {report && (() => {
-            const hasActiveFilter = sectionFilter !== "ALL" || categoryFilter !== "ALL";
-            const filtersExpanded = showInlineFilters || hasActiveFilter;
+            const hasErrFilter = categoryFilter !== "ALL";
+            const errExpanded = showInlineFilters || hasErrFilter;
+            const visibleSections = sectionMatrix.filter((sec) => {
+              const totalSecRows = sec.matched + sec.notMatched + sec.onlyBooks + sec.onlyPortal + sec.uncertain;
+              return totalSecRows > 0 || sectionFilter === sec.code || showInlineFilters;
+            });
             return (
             <div className="space-y-2 pb-2 border-b border-slate-200">
               <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
-                <button
-                  type="button"
-                  onClick={() => setShowInlineFilters((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-bold transition ${
-                    filtersExpanded
-                      ? "border-indigo-300 bg-indigo-50 text-[#4c3cce]"
-                      : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                  }`}
-                >
-                  <Filter className="h-3 w-3" />
-                  {filtersExpanded ? "Hide Group & Error Filters" : "Filter by Group (B2B / CDNR / IMPG) or Error"}
-                  {hasActiveFilter && (
-                    <span className="rounded-full bg-[#4c3cce] px-1.5 py-0 text-[9.5px] text-white">
-                      {(sectionFilter !== "ALL" ? 1 : 0) + (categoryFilter !== "ALL" ? 1 : 0)} active
-                    </span>
-                  )}
-                </button>
-                {hasActiveFilter && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-bold uppercase text-slate-600 mr-0.5">Section-Wise ({returnType}):</span>
                   <button
                     type="button"
                     onClick={() => { setSectionFilter("ALL"); setCategoryFilter("ALL"); }}
-                    className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 font-semibold text-rose-700 hover:bg-rose-100"
+                    className={`rounded-full border px-2.5 py-0.5 font-bold transition ${
+                      sectionFilter === "ALL" ? "bg-[#1c1f2e] text-white border-[#1c1f2e]" : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+                    }`}
                   >
-                    Clear Group / Error Filter
+                    All ({periodScopedRows.length})
                   </button>
-                )}
-              </div>
-              {filtersExpanded && (
-              <>
-              <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
-                <span className="font-bold uppercase text-slate-500 mr-1">Group ({returnType}):</span>
-                <button
-                  type="button"
-                  onClick={() => { setSectionFilter("ALL"); setCategoryFilter("ALL"); }}
-                  className={`rounded-full border px-2.5 py-0.5 font-bold transition ${
-                    sectionFilter === "ALL" ? "bg-[#1c1f2e] text-white border-[#1c1f2e]" : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
-                  }`}
-                >
-                  All Groups ({periodScopedRows.length})
-                </button>
-                {sectionMatrix.map((sec) => {
-                  const totalSecRows = sec.matched + sec.notMatched + sec.onlyBooks + sec.onlyPortal + sec.uncertain;
-                  const active = sectionFilter === sec.code;
-                  return (
+                  {visibleSections.map((sec) => {
+                    const totalSecRows = sec.matched + sec.notMatched + sec.onlyBooks + sec.onlyPortal + sec.uncertain;
+                    const active = sectionFilter === sec.code;
+                    return (
+                      <button
+                        key={sec.code}
+                        type="button"
+                        onClick={() => {
+                          setSectionFilter(sec.code);
+                          setCategoryFilter("ALL");
+                          if (reconStage === "periods") setReconStage("summary");
+                        }}
+                        className={`rounded-full border px-2.5 py-0.5 font-bold transition ${
+                          active
+                            ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                            : totalSecRows > 0
+                              ? "bg-indigo-50/80 text-indigo-950 border-indigo-200 hover:bg-indigo-100"
+                              : "bg-slate-50 text-slate-400 border-slate-200 hover:text-slate-600"
+                        }`}
+                      >
+                        {sec.code === "NIL" ? "EXEMPT / NIL" : sec.code.replace(/_/g, " ")} ({totalSecRows})
+                        {sec.notMatched > 0 && <span className={`ml-1 rounded px-1 text-[9.5px] ${active ? "bg-rose-400/30 text-white" : "bg-rose-100 text-rose-800"}`}>{sec.notMatched}!</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowInlineFilters((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 font-bold transition ${
+                      errExpanded
+                        ? "border-indigo-300 bg-indigo-50 text-[#4c3cce]"
+                        : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    <Filter className="h-3 w-3" />
+                    {errExpanded ? "Hide Error Filters" : "Error Filters"}
+                    {hasErrFilter && (
+                      <span className="rounded-full bg-[#4c3cce] px-1.5 py-0 text-[9.5px] text-white">1</span>
+                    )}
+                  </button>
+                  {(sectionFilter !== "ALL" || hasErrFilter) && (
                     <button
-                      key={sec.code}
                       type="button"
-                      onClick={() => {
-                        setSectionFilter(sec.code);
-                        setCategoryFilter("ALL");
-                        if (reconStage === "periods") setReconStage("summary");
-                      }}
-                      className={`rounded-full border px-2.5 py-0.5 font-bold transition ${
-                        active
-                          ? "bg-[#4c3cce] text-white border-[#4c3cce]"
-                          : totalSecRows > 0
-                            ? "bg-indigo-50/70 text-indigo-950 border-indigo-200 hover:bg-indigo-100"
-                            : "bg-slate-50 text-slate-400 border-slate-200 hover:text-slate-600"
-                      }`}
+                      onClick={() => { setSectionFilter("ALL"); setCategoryFilter("ALL"); }}
+                      className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 font-semibold text-rose-700 hover:bg-rose-100"
                     >
-                      {sec.code === "NIL" ? "EXEMPT / NIL" : sec.code.replace(/_/g, " ")} ({totalSecRows})
-                      {sec.notMatched > 0 && <span className={`ml-1 rounded px-1 text-[9.5px] ${active ? "bg-rose-400/30 text-white" : "bg-rose-100 text-rose-800"}`}>{sec.notMatched}!</span>}
+                      Clear
                     </button>
-                  );
-                })}
+                  )}
+                </div>
               </div>
+              {errExpanded && (
               <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                 <span className="font-bold uppercase text-slate-500 mr-1">Error Category:</span>
                 <button
@@ -2447,7 +2556,6 @@ export function GstReconCockpit({
                   );
                 })}
               </div>
-              </>
               )}
             </div>
             );
