@@ -3499,10 +3499,17 @@ export function GstReconCockpit({
                               {row.portCode && <div className="text-sky-700">{row.portCode}</div>}
                             </td>
                             <td className="px-2 py-1.5 font-mono text-[11px] whitespace-nowrap">
-                              <div className="font-bold text-slate-900">{row.voucherNumber || row.invoiceNumber}</div>
-                              <div className="text-[10px] text-sky-700 italic">
-                                {row.boeNo ? `BOE: ${row.boeNo}` : row.invoiceNumber && row.invoiceNumber !== row.voucherNumber ? row.invoiceNumber : ""}
+                              <div className="font-bold text-slate-900">
+                                {row.voucherNumber || row.invoiceNumber || row.boeNo || "—"}
                               </div>
+                              {row.invoiceNumber && row.invoiceNumber !== row.voucherNumber && row.invoiceNumber !== row.boeNo && (
+                                <div className="text-[10px] text-slate-600">Inv: {row.invoiceNumber}</div>
+                              )}
+                              {row.boeNo && (
+                                <div className="text-[10px] text-sky-700 font-semibold italic">
+                                  BOE: {row.boeNo}
+                                </div>
+                              )}
                             </td>
                             <td className="px-2 py-1.5 text-right font-mono whitespace-nowrap">
                               <div className="text-slate-900">{row.source !== "PORTAL" ? `₹${fmtInr(row.booksTaxable)}` : "—"}</div>

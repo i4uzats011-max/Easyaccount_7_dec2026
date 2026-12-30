@@ -228,7 +228,7 @@ function computeTaxSplit(v: Voucher, ownStateCode: string) {
   };
 }
 
-function classifyOutwardSection(v: Voucher, ownStateCode: string): string {
+function classifyOutwardSection(v: Voucher, ownStateCode: string, hasGlTax = false): string {
   const explicit = (v.gst_return_section || "").trim().toUpperCase();
   if (explicit === "EXPWP" || explicit === "EXPWOP" || explicit === "EXP") return "EXP";
   const g = (v.party_gstin || "").trim().toUpperCase();
@@ -237,7 +237,7 @@ function classifyOutwardSection(v: Voucher, ownStateCode: string): string {
     return g ? "CDNR" : "CDNUR";
   }
   if (v.is_rcm) return g ? "B2B_RCM" : "RCM";
-  if (explicit) return explicit;
+  if (explicit && !(explicit === "NIL" && hasGlTax)) return explicit;
   if (
     ((v.country_of_residence || "India").trim().toLowerCase() !== "india" &&
       (v.country_of_residence || "").trim().toLowerCase() !== "in" &&
@@ -251,11 +251,11 @@ function classifyOutwardSection(v: Voucher, ownStateCode: string): string {
   const total = num(v.total_amount);
   const b2clLimit = !v.posting_date || String(v.posting_date) >= "2024-11-01" ? 100000 : 250000;
   if (ownStateCode && partyState && ownStateCode !== partyState && total > b2clLimit) return "B2CL";
-  if (num(v.gst_amount) === 0 && num(v.taxable_amount) > 0) return "NIL";
+  if (!hasGlTax && num(v.gst_amount) === 0 && num(v.taxable_amount) > 0) return "NIL";
   return "B2CS";
 }
 
-function classifyInwardSection(v: Voucher): string {
+function classifyInwardSection(v: Voucher, hasGlTax = false): string {
   const explicit = (v.gst_return_section || "").trim().toUpperCase();
   if (v.is_import || Boolean(v.bill_of_entry_no)) {
     return explicit === "IMPGSEZ" ? "IMPGSEZ" : "IMPG";
@@ -267,9 +267,9 @@ function classifyInwardSection(v: Voucher): string {
     return hasGstin ? "CDNR" : "CDNUR";
   }
   if (v.is_rcm) return hasGstin ? "B2B_RCM" : "RCM";
-  if (explicit && explicit !== "B2B") return explicit;
+  if (explicit && explicit !== "B2B" && !(explicit === "NIL" && hasGlTax)) return explicit;
   if ((v.gst_registration_type || "").toUpperCase().includes("ISD")) return "ISD";
-  if (num(v.gst_amount) === 0 && num(v.taxable_amount) > 0 && !v.is_import) return "NIL";
+  if (!hasGlTax && num(v.gst_amount) === 0 && num(v.taxable_amount) > 0 && !v.is_import) return "NIL";
   return "B2B";
 }
 
@@ -469,13 +469,15 @@ export function buildGstReconReport(input: {
     const isOutwardDn = v.voucher_type === "DEBIT_NOTE" && dnDirOf(v) === "OUTWARD";
     const vIsOutward = v.voucher_type === "SALES" || v.voucher_type === "CREDIT_NOTE" || isOutwardDn;
     const sign = v.voucher_type === "CREDIT_NOTE" || (v.voucher_type === "DEBIT_NOTE" && !isOutwardDn) ? -1 : 1;
+    const rawIsImport = Boolean(v.is_import || v.bill_of_entry_no);
+    const glFallback = !rawIsImport && num(v.gst_amount) === 0 ? glTaxSplits?.get(v.id) : undefined;
+    const hasGlTax = Boolean(glFallback && glFallback.taxTotal > 0);
     const secCode = vIsOutward
-      ? classifyOutwardSection(v, ownStateCode)
-      : classifyInwardSection(v);
+      ? classifyOutwardSection(v, ownStateCode, hasGlTax)
+      : classifyInwardSection(v, hasGlTax);
     const sec = ensureSection(secCode);
 
-    const isImportRow = secCode === "IMPG" || secCode === "IMPGSEZ" || Boolean(v.is_import || v.bill_of_entry_no);
-    const glFallback = !isImportRow && num(v.gst_amount) === 0 ? glTaxSplits?.get(v.id) : undefined;
+    const isImportRow = secCode === "IMPG" || secCode === "IMPGSEZ" || rawIsImport;
     const rawBooksTaxable = isImportRow && num(v.assessable_value) > 0
       ? num(v.assessable_value)
       : glFallback
