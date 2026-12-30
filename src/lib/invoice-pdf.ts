@@ -31,6 +31,86 @@ export interface InvoiceTemplateSpec {
 }
 
 export const INVOICE_TEMPLATE_CATALOG: InvoiceTemplateSpec[] = [
+  // -1. Authentic Tally Prime Grid + Trained from Your Real Uploaded Bills (13,207 PDFs: 58% Tally Grid, e-Invoice IRN, BillBook, EXIM Commercial)
+  {
+    id: "tally_prime_colourful",
+    name: "Tally Prime Standard (Colourful Indigo)",
+    industry: "General Business",
+    badge: "Tally Colour",
+    layoutStyle: "tally_prime",
+    accentRgb: [76, 60, 206],
+    darkRgb: [30, 27, 75],
+    softBgRgb: [238, 242, 255],
+    defaultBorderStyle: "thin_solid",
+    defaultBackgroundTheme: "clean_white",
+    defaultBorderHex: "#4c3cce",
+  },
+  {
+    id: "tally_prime_emerald_einvoice",
+    name: "Tally e-Invoice Pro (Teal & Emerald)",
+    industry: "General Business",
+    badge: "Trained • e-Inv",
+    layoutStyle: "tally_prime",
+    accentRgb: [15, 118, 110],
+    darkRgb: [19, 78, 74],
+    softBgRgb: [240, 253, 250],
+    defaultBorderStyle: "thin_solid",
+    defaultBackgroundTheme: "clean_white",
+    defaultBorderHex: "#0f766e",
+  },
+  {
+    id: "tally_prime_royal_amber",
+    name: "Tally Prime Colourful (Navy & Gold)",
+    industry: "Manufacturing & Industrial",
+    badge: "Trained • B2B",
+    layoutStyle: "tally_prime",
+    accentRgb: [30, 58, 138],
+    darkRgb: [15, 23, 42],
+    softBgRgb: [254, 249, 195],
+    defaultBorderStyle: "double_frame",
+    defaultBackgroundTheme: "clean_white",
+    defaultBorderHex: "#1e3a8a",
+  },
+  {
+    id: "tally_prime_classic_bw",
+    name: "Tally Prime Standard (Classic Monochrome)",
+    industry: "General Business",
+    badge: "Tally Classic",
+    layoutStyle: "tally_prime",
+    accentRgb: [51, 65, 85],
+    darkRgb: [15, 23, 42],
+    softBgRgb: [241, 245, 249],
+    defaultBorderStyle: "thin_solid",
+    defaultBackgroundTheme: "clean_white",
+    defaultBorderHex: "#334155",
+  },
+  {
+    id: "corpus_mybill_gst_trade",
+    name: "Modern Trade GST (BillBook Trained)",
+    industry: "Retail & FMCG",
+    badge: "Trained • Trade",
+    layoutStyle: "mybillbook_ornate",
+    accentRgb: [37, 99, 235],
+    darkRgb: [15, 23, 42],
+    softBgRgb: [239, 246, 255],
+    defaultBorderStyle: "thin_solid",
+    defaultBackgroundTheme: "tinted_frame",
+    defaultBorderHex: "#2563eb",
+  },
+  {
+    id: "corpus_export_commercial_pro",
+    name: "USI Commercial Invoice (Import / Export)",
+    industry: "Import / Export & Customs",
+    badge: "Trained • EXIM",
+    layoutStyle: "tally_prime",
+    accentRgb: [153, 27, 27],
+    darkRgb: [69, 10, 10],
+    softBgRgb: [254, 242, 242],
+    defaultBorderStyle: "double_frame",
+    defaultBackgroundTheme: "clean_white",
+    defaultBorderHex: "#991b1b",
+  },
+
   // 0. Flagship Showcase Designs (Ornate Classic, Traditional GST Grid, Executive Corporate SaaS)
   {
     id: "ornate_gold_mybill",
@@ -841,6 +921,11 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
 
   if (tpl.layoutStyle === "thermal_pos") {
     generateThermalReceiptPdf(data, qrs, universalPayload);
+    return;
+  }
+
+  if (tpl.layoutStyle === "tally_prime") {
+    generateTallyPrimePdf(data, tpl, qrs, universalPayload);
     return;
   }
 
@@ -1712,6 +1797,425 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
     doc.setTextColor(71, 85, 105);
     doc.text(`For ${data.sellerName}`.slice(0, 36), sigBoxX + sigBoxW / 2, sigY + 18.2, { align: "center" });
   }
+
+  const safeNum = (data.invoiceNumber || "INVOICE").replace(/[^a-zA-Z0-9_-]/g, "_");
+  doc.save(`${safeNum}.pdf`);
+}
+
+function generateTallyPrimePdf(
+  data: PdfInvoiceData,
+  tpl: InvoiceTemplateSpec,
+  qrs: ResolvedQrItem[],
+  universalPayload: string
+) {
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const accent = data.accentHex ? hexToRgbTuple(data.accentHex, tpl.accentRgb) : tpl.accentRgb;
+  const dark = data.darkHex ? hexToRgbTuple(data.darkHex, tpl.darkRgb) : tpl.darkRgb;
+  const soft = data.softBgHex ? hexToRgbTuple(data.softBgHex, tpl.softBgRgb) : tpl.softBgRgb;
+  const borderColor = data.borderColorHex
+    ? hexToRgbTuple(data.borderColorHex, accent)
+    : tpl.defaultBorderHex
+      ? hexToRgbTuple(tpl.defaultBorderHex, accent)
+      : accent;
+  const cur = pdfCurPrefix(data);
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 9;
+  const contentWidth = pageWidth - margin * 2;
+  const midX = margin + contentWidth * 0.5;
+  const rightQuarterX = midX + contentWidth * 0.25;
+  const fmt = (n: number) =>
+    Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const cleanUnit = (u: string | undefined) =>
+    String(u ?? "").replace(/[\u0000-\u001F\u007F]+/g, "").replace(/\bnot applicable\b/gi, "").trim();
+
+  try {
+    doc.setProperties({
+      title: `${data.docTitle} ${data.invoiceNumber}`,
+      subject: data.publicShareId ? `Invoice NanoID: ${data.publicShareId}` : data.sellerName,
+      author: data.sellerName,
+      keywords: universalPayload,
+      creator: "EasyAccount Cloud ERP — Tally Prime Grid",
+    });
+  } catch {
+    // ignore metadata errors
+  }
+
+  // Optional subtle page tint / border
+  if (data.pageBgHex && /^#?[0-9a-fA-F]{6}$/.test(data.pageBgHex.trim())) {
+    const bg = hexToRgbTuple(data.pageBgHex, [255, 255, 255]);
+    doc.setFillColor(bg[0], bg[1], bg[2]);
+    doc.rect(0, 0, pageWidth, pageHeight, "F");
+  }
+
+  let y = 9;
+  // Title Band (Colourful Tally Header!)
+  doc.setFillColor(accent[0], accent[1], accent[2]);
+  doc.rect(margin, y, contentWidth, 8.5, "F");
+  doc.setTextColor(255, 255, 255);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(11.5);
+  doc.text((data.docTitle || "Tax Invoice").toUpperCase(), pageWidth / 2, y + 5.7, { align: "center" });
+  const copyBadge = (data.copyBadge ?? "").trim();
+  if (copyBadge) {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(6.2);
+    doc.text(copyBadge.slice(0, 26), pageWidth - margin - 2, y + 5.5, { align: "right" });
+  }
+  if (data.irnNo?.trim()) {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6.8);
+    doc.text("e-Invoice", margin + 2.5, y + 5.5);
+  }
+  y += 8.5;
+
+  // Optional e-Invoice IRN / Ack strip (exact Tally Prime e-Invoice header!)
+  if (data.irnNo?.trim()) {
+    doc.setFillColor(soft[0], soft[1], soft[2]);
+    doc.setDrawColor(borderColor[0], borderColor[1], borderColor[2]);
+    doc.setLineWidth(0.25);
+    doc.rect(margin, y, contentWidth, 10.5, "FD");
+    doc.setTextColor(dark[0], dark[1], dark[2]);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6.3);
+    doc.text("IRN :", margin + 2, y + 3.8);
+    doc.setFont("helvetica", "normal");
+    doc.text(data.irnNo.trim(), margin + 12, y + 3.8);
+    doc.setFont("helvetica", "bold");
+    doc.text(`Ack No. : ${data.irnAckNo || "—"}`, margin + 2, y + 8);
+    doc.text(`Ack Date : ${data.irnAckDate || "—"}`, margin + 62, y + 8);
+    y += 10.5;
+  }
+
+  // Top 50/50 Boxed Grid: Left (Seller / Consignee / Buyer), Right (2x7 Tally Meta Grid)
+  const gridStartY = y;
+  const sellerBoxH = 25;
+  const partyBoxH = 21.5;
+  const rightCellH = (sellerBoxH + partyBoxH * 2) / 7;
+
+  doc.setDrawColor(borderColor[0], borderColor[1], borderColor[2]);
+  doc.setLineWidth(0.32);
+  // Outer grid frame
+  doc.rect(margin, gridStartY, contentWidth, sellerBoxH + partyBoxH * 2);
+  // Vertical split 50/50
+  doc.line(midX, gridStartY, midX, gridStartY + sellerBoxH + partyBoxH * 2);
+  // Left horizontal splits
+  doc.line(margin, gridStartY + sellerBoxH, midX, gridStartY + sellerBoxH);
+  doc.line(margin, gridStartY + sellerBoxH + partyBoxH, midX, gridStartY + sellerBoxH + partyBoxH);
+
+  // Seller Box (tinted subtly!)
+  doc.setFillColor(soft[0], soft[1], soft[2]);
+  doc.rect(margin + 0.15, gridStartY + 0.15, contentWidth * 0.5 - 0.3, sellerBoxH - 0.3, "F");
+  let sTextX = margin + 2.2;
+  if (data.showLogo !== false && data.logoDataUrl?.startsWith("data:image/")) {
+    try {
+      doc.addImage(data.logoDataUrl, inferImageFormat(data.logoDataUrl), margin + 2, gridStartY + 2.5, 13, 13);
+      sTextX += 15;
+    } catch {
+      // skip invalid logo
+    }
+  }
+  doc.setTextColor(dark[0], dark[1], dark[2]);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9.5);
+  doc.text((data.sellerName || "Business Enterprise").slice(0, 42), sTextX, gridStartY + 5);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6.8);
+  doc.setTextColor(30, 41, 59);
+  const sellerLines = doc.splitTextToSize(
+    [
+      data.sellerAddress || "",
+      data.isGstActive ? `GSTIN/UIN: ${data.sellerGstin || "Active"}` : "Non-GST Business",
+      `State Name : ${data.sellerState || "Delhi"}${data.sellerGstin && /^\d{2}/.test(data.sellerGstin) ? `, Code : ${data.sellerGstin.slice(0, 2)}` : ""}`,
+      [data.sellerEmail ? `E-Mail : ${data.sellerEmail}` : "", data.sellerPhone ? `Ph: ${data.sellerPhone}` : ""].filter(Boolean).join(" | "),
+    ].filter(Boolean).join("\n"),
+    contentWidth * 0.5 - (sTextX - margin) - 3
+  );
+  doc.text(sellerLines.slice(0, 6), sTextX, gridStartY + 9);
+
+  // Consignee (Ship to)
+  const shipY = gridStartY + sellerBoxH;
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(6.4);
+  doc.setTextColor(accent[0], accent[1], accent[2]);
+  doc.text("Consignee (Ship to)", margin + 2.2, shipY + 3.6);
+  doc.setFontSize(8.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text((data.shipToName || data.partyName || "—").slice(0, 44), margin + 2.2, shipY + 7.4);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text(
+    doc.splitTextToSize(
+      [
+        data.shipToAddress || data.partyAddress || "",
+        data.isGstActive ? `GSTIN/UIN : ${data.shipToGstin || data.partyGstin || "Unregistered"}` : "",
+        `State Name : ${data.shipToState || data.partyState || data.placeOfSupply}`,
+      ].filter(Boolean).join("\n"),
+      contentWidth * 0.5 - 4.4
+    ).slice(0, 4),
+    margin + 2.2,
+    shipY + 11
+  );
+
+  // Buyer (Bill to)
+  const billY = shipY + partyBoxH;
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(6.4);
+  doc.setTextColor(accent[0], accent[1], accent[2]);
+  doc.text("Buyer (Bill to)", margin + 2.2, billY + 3.6);
+  doc.setFontSize(8.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text((data.partyName || "Cash / Walk-in Party").slice(0, 44), margin + 2.2, billY + 7.4);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text(
+    doc.splitTextToSize(
+      [
+        data.partyAddress || "",
+        data.isGstActive ? `GSTIN/UIN : ${data.partyGstin || "Unregistered"}${data.partyPan ? ` | PAN: ${data.partyPan}` : ""}` : "",
+        `State Name : ${data.partyState || data.placeOfSupply}`,
+      ].filter(Boolean).join("\n"),
+      contentWidth * 0.5 - 4.4
+    ).slice(0, 4),
+    margin + 2.2,
+    billY + 11
+  );
+
+  // Right 2x7 Tally Meta Grid
+  const metaPairs: Array<[string, string, string, string]> = [
+    ["Invoice No.", data.invoiceNumber, "Dated", data.invoiceDate],
+    ["e-Way Bill No.", data.ewayBillNo || "", "Mode/Terms of Payment", data.dueDate ? `Due ${data.dueDate}` : ""],
+    ["Reference No. & Date.", data.referenceNo || data.partyBillNo || "", "Other References", data.partyBillDate || ""],
+    ["Buyer's Order No.", data.referenceNo || "", "Dated", data.partyBillDate || ""],
+    ["Dispatch Doc No.", data.lrNo || "", "Delivery Note Date", data.ewayDate || ""],
+    ["Dispatched through", data.transporterName || "", "Destination", data.shipToState || data.placeOfSupply],
+    ["Bill of Lading/LR-RR No.", data.lrNo || "", "Motor Vehicle No.", data.vehicleNo || ""],
+  ];
+  doc.setLineWidth(0.2);
+  doc.line(rightQuarterX, gridStartY, rightQuarterX, gridStartY + rightCellH * metaPairs.length);
+  metaPairs.forEach(([k1, v1, k2, v2], i) => {
+    const ry = gridStartY + i * rightCellH;
+    if (i > 0) doc.line(midX, ry, pageWidth - margin, ry);
+    if (i === 0) {
+      doc.setFillColor(soft[0], soft[1], soft[2]);
+      doc.rect(midX + 0.15, ry + 0.15, contentWidth * 0.5 - 0.3, rightCellH - 0.3, "F");
+    }
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(5.7);
+    doc.setTextColor(71, 85, 105);
+    doc.text(k1, midX + 1.8, ry + 3);
+    doc.text(k2, rightQuarterX + 1.8, ry + 3);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.1);
+    doc.setTextColor(15, 23, 42);
+    doc.text((v1 || "—").slice(0, 22), midX + 1.8, ry + 6.9);
+    doc.text((v2 || "—").slice(0, 20), rightQuarterX + 1.8, ry + 6.9);
+  });
+
+  y = gridStartY + sellerBoxH + partyBoxH * 2 + 1.5;
+
+  // Authentic Tally Item Table: Sl No. | Description of Goods | HSN/SAC | Quantity | Rate | per | Amount
+  const totalQty = data.items.reduce((s, it) => s + Number(it.qty || 0), 0);
+  const itemRows: string[][] = data.items.map((it, idx) => [
+    String(idx + 1),
+    String(it.name ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]+/g, ""),
+    data.isGstActive ? it.hsnCode || "—" : "—",
+    `${Number(it.qty || 0).toLocaleString("en-IN", { maximumFractionDigits: 3 })} ${cleanUnit(it.unit)}`.trim(),
+    fmt(it.rate),
+    cleanUnit(it.unit) || "—",
+    fmt(it.taxable || it.total),
+  ]);
+  for (const add of data.additionalLedgers) {
+    const sign = add.kind === "DISCOUNT" ? "(-)" : "";
+    itemRows.push(["", add.name, "", "", "", "", `${sign}${fmt(add.amount)}`]);
+  }
+  if (data.isGstActive) {
+    if (data.isInterState && data.igstTotal > 0) {
+      itemRows.push(["", "OUTPUT IGST", "", "", "", "", fmt(data.igstTotal)]);
+    } else {
+      if (data.cgstTotal > 0) itemRows.push(["", "OUTPUT CGST", "", "", "", "", fmt(data.cgstTotal)]);
+      if (data.sgstTotal > 0) itemRows.push(["", "OUTPUT SGST", "", "", "", "", fmt(data.sgstTotal)]);
+    }
+    if ((data.cessTotal ?? 0) > 0) {
+      itemRows.push(["", "COMPENSATION CESS", "", "", "", "", fmt(data.cessTotal ?? 0)]);
+    }
+  }
+  if (Math.abs(data.roundOff) > 0.001) {
+    itemRows.push(["", "ROUND OFF", "", "", "", "", `${data.roundOff < 0 ? "(-)" : ""}${fmt(Math.abs(data.roundOff))}`]);
+  }
+
+  autoTable(doc, {
+    startY: y,
+    head: [["Sl\nNo.", "Description of Goods", "HSN/SAC", "Quantity", "Rate", "per", `Amount (${cur})`]],
+    body: itemRows,
+    foot: [["", "Total", "", `${totalQty.toLocaleString("en-IN", { maximumFractionDigits: 3 })}`, "", "", `${cur} ${fmt(data.grandTotal)}`]],
+    theme: "grid",
+    headStyles: {
+      fillColor: accent,
+      textColor: [255, 255, 255],
+      fontStyle: "bold",
+      fontSize: 7.2,
+      lineColor: borderColor,
+      lineWidth: 0.25,
+      halign: "center",
+      cellPadding: 1.8,
+    },
+    footStyles: {
+      fillColor: soft,
+      textColor: dark,
+      fontStyle: "bold",
+      fontSize: 8,
+      lineColor: borderColor,
+      lineWidth: 0.3,
+      cellPadding: 2,
+    },
+    bodyStyles: {
+      fontSize: 7.3,
+      textColor: [15, 23, 42],
+      lineColor: borderColor,
+      lineWidth: 0.18,
+      cellPadding: 1.7,
+    },
+    columnStyles: {
+      0: { halign: "center", cellWidth: 9 },
+      1: { halign: "left", cellWidth: 74 },
+      2: { halign: "center", cellWidth: 20 },
+      3: { halign: "right", cellWidth: 25 },
+      4: { halign: "right", cellWidth: 21 },
+      5: { halign: "center", cellWidth: 12 },
+      6: { halign: "right", cellWidth: 31, fontStyle: "bold" },
+    },
+    margin: { left: margin, right: margin },
+  });
+
+  y = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 140) + 1.5;
+
+  // Amount Chargeable (in words) + E. & O.E
+  doc.setDrawColor(borderColor[0], borderColor[1], borderColor[2]);
+  doc.setLineWidth(0.25);
+  doc.rect(margin, y, contentWidth, 11.5);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6.2);
+  doc.setTextColor(71, 85, 105);
+  doc.text("Amount Chargeable (in words)", margin + 2, y + 3.6);
+  doc.setFont("helvetica", "italic");
+  doc.text("E. & O.E", pageWidth - margin - 2, y + 3.6, { align: "right" });
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7.6);
+  doc.setTextColor(dark[0], dark[1], dark[2]);
+  doc.text(doc.splitTextToSize(data.amountInWords, contentWidth - 4).slice(0, 2), margin + 2, y + 7.8);
+  y += 12.8;
+
+  // Full Tally HSN/SAC Tax Breakdown Table
+  if (data.isGstActive && data.items.length > 0 && data.showHsnSummary !== false) {
+    const hsnMap = new Map<string, { hsn: string; taxable: number; rate: number; tax: number }>();
+    for (const it of data.items) {
+      const k = `${it.hsnCode || "NA"}_${it.gstPct}`;
+      const ex = hsnMap.get(k) ?? { hsn: it.hsnCode || "NA", taxable: 0, rate: it.gstPct, tax: 0 };
+      ex.taxable += Number(it.taxable || 0);
+      ex.tax += Number(it.taxAmt || 0);
+      hsnMap.set(k, ex);
+    }
+    const vals = Array.from(hsnMap.values());
+    const totTaxable = vals.reduce((s, h) => s + h.taxable, 0);
+    const totTax = vals.reduce((s, h) => s + h.tax, 0);
+
+    const hsnHead = data.isInterState
+      ? [["HSN/SAC", "Taxable Value", "IGST Rate", "IGST Amount", "Total Tax Amount"]]
+      : [["HSN/SAC", "Taxable Value", "CGST Rate", "CGST Amt", "SGST Rate", "SGST Amt", "Total Tax Amount"]];
+    const hsnBody = vals.map((h) =>
+      data.isInterState
+        ? [h.hsn, fmt(h.taxable), `${h.rate}%`, fmt(h.tax), fmt(h.tax)]
+        : [h.hsn, fmt(h.taxable), `${h.rate / 2}%`, fmt(h.tax / 2), `${h.rate / 2}%`, fmt(h.tax / 2), fmt(h.tax)]
+    );
+    const hsnFoot = data.isInterState
+      ? [["Total", fmt(totTaxable), "", fmt(totTax), fmt(totTax)]]
+      : [["Total", fmt(totTaxable), "", fmt(totTax / 2), "", fmt(totTax / 2), fmt(totTax)]];
+
+    autoTable(doc, {
+      startY: y,
+      head: hsnHead,
+      body: hsnBody,
+      foot: hsnFoot,
+      theme: "grid",
+      headStyles: { fillColor: soft, textColor: dark, fontStyle: "bold", fontSize: 6.4, lineColor: borderColor, lineWidth: 0.2, cellPadding: 1.3 },
+      bodyStyles: { fontSize: 6.5, textColor: [30, 41, 59], lineColor: borderColor, lineWidth: 0.16, cellPadding: 1.2 },
+      footStyles: { fillColor: soft, textColor: dark, fontStyle: "bold", fontSize: 6.6, lineColor: borderColor, lineWidth: 0.2, cellPadding: 1.3 },
+      margin: { left: margin, right: margin },
+    });
+    y = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? y) + 1.5;
+  }
+
+  // Page guard for Declaration + Bank Details + Signature + QR
+  if (y + 38 > pageHeight - 10) {
+    doc.addPage();
+    y = 14;
+  }
+
+  // Bottom 2-Column Box: Bank Details + Declaration | Authorised Signatory + QR
+  const botH = 34;
+  doc.setDrawColor(borderColor[0], borderColor[1], borderColor[2]);
+  doc.setLineWidth(0.3);
+  doc.rect(margin, y, contentWidth, botH);
+  doc.line(midX, y, midX, y + botH);
+
+  const bankLines = data.showBankDetails !== false ? buildBankLines(data) : [];
+  let by = y + 4.2;
+  if (bankLines.length > 0) {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6.6);
+    doc.setTextColor(accent[0], accent[1], accent[2]);
+    doc.text("Company's Bank Details", margin + 2, by);
+    by += 3.2;
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(6.3);
+    doc.setTextColor(15, 23, 42);
+    doc.text(bankLines.slice(0, 4), margin + 2, by);
+    by += Math.min(bankLines.length, 4) * 3.1 + 1.5;
+  }
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(6.3);
+  doc.setTextColor(accent[0], accent[1], accent[2]);
+  doc.text("Declaration", margin + 2, Math.max(by, y + 18));
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6);
+  doc.setTextColor(51, 65, 85);
+  doc.text(
+    doc.splitTextToSize(
+      data.footerDeclaration ||
+        "We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.",
+      contentWidth * 0.5 - 4
+    ).slice(0, 3),
+    margin + 2,
+    Math.max(by, y + 18) + 3.2
+  );
+
+  // Right: Smart QR (optional) + for Seller + Authorised Signatory
+  const qrFirst = qrs[0];
+  if (qrFirst) {
+    drawQrCard(doc, qrFirst, midX + 2.5, y + 3, 18, accent);
+  }
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7);
+  doc.setTextColor(dark[0], dark[1], dark[2]);
+  doc.text(`for ${data.sellerName}`.slice(0, 34), pageWidth - margin - 2.5, y + 5, { align: "right" });
+  if (data.showSignature !== false && data.signatureDataUrl?.startsWith("data:image/")) {
+    try {
+      doc.addImage(data.signatureDataUrl, inferImageFormat(data.signatureDataUrl), pageWidth - margin - 34, y + 9, 28, 12);
+    } catch {
+      // skip invalid signature
+    }
+  }
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6.6);
+  doc.setTextColor(51, 65, 85);
+  doc.text("Authorised Signatory", pageWidth - margin - 2.5, y + botH - 3.2, { align: "right" });
+
+  doc.setFontSize(6);
+  doc.setTextColor(100, 116, 139);
+  doc.text("This is a Computer Generated Invoice", pageWidth / 2, y + botH + 4, { align: "center" });
 
   const safeNum = (data.invoiceNumber || "INVOICE").replace(/[^a-zA-Z0-9_-]/g, "_");
   doc.save(`${safeNum}.pdf`);

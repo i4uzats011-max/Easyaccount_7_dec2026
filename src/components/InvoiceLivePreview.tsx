@@ -197,6 +197,317 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
     </div>
   );
 
+  // Authentic Colourful Tally Prime Tax Invoice / e-Invoice Grid (1:1 match to PDF)
+  if (tpl.layoutStyle === "tally_prime") {
+    const bankInfoLines: Array<{ k: string; v: string }> = [];
+    if (data.bankHolderName) bankInfoLines.push({ k: "A/c Holder", v: data.bankHolderName });
+    if (data.bankName) bankInfoLines.push({ k: "Bank Name", v: `${data.bankName}${data.bankBranch ? `, ${data.bankBranch}` : ""}` });
+    if (data.bankAccountNo) bankInfoLines.push({ k: "A/c No.", v: data.bankAccountNo });
+    if (data.bankIfsc) bankInfoLines.push({ k: "IFS Code", v: data.bankIfsc });
+    const qtySum = data.items.reduce((s, it) => s + Number(it.qty || 0), 0);
+    const hsnMap = new Map<string, { hsn: string; taxable: number; rate: number; tax: number }>();
+    for (const it of data.items) {
+      const k = `${it.hsnCode || "NA"}_${it.gstPct}`;
+      const ex = hsnMap.get(k) ?? { hsn: it.hsnCode || "NA", taxable: 0, rate: it.gstPct, tax: 0 };
+      ex.taxable += Number(it.taxable || 0);
+      ex.tax += Number(it.taxAmt || 0);
+      hsnMap.set(k, ex);
+    }
+    const hsnRows = Array.from(hsnMap.values());
+    const totHsnTax = hsnRows.reduce((s, h) => s + h.tax, 0);
+    const metaGrid: Array<[string, string, string, string]> = [
+      ["Invoice No.", data.invoiceNumber, "Dated", data.invoiceDate],
+      ["e-Way Bill No.", data.ewayBillNo || "—", "Mode/Terms of Payment", data.dueDate ? `Due ${data.dueDate}` : "—"],
+      ["Reference No. & Date", data.referenceNo || data.partyBillNo || "—", "Other References", data.partyBillDate || "—"],
+      ["Buyer's Order No.", data.referenceNo || "—", "Dated", data.partyBillDate || "—"],
+      ["Dispatch Doc No.", data.lrNo || "—", "Delivery Note Date", data.ewayDate || "—"],
+      ["Dispatched through", data.transporterName || "—", "Destination", data.shipToState || data.placeOfSupply],
+      ["LR-RR / BL No.", data.lrNo || "—", "Motor Vehicle No.", data.vehicleNo || "—"],
+    ];
+
+    return (
+      <div
+        className="w-full max-w-2xl mx-auto shadow-xl rounded-sm overflow-hidden text-[9.5px] text-slate-900 border-2"
+        style={{ backgroundColor: data.pageBgHex || "#ffffff", borderColor: borderCss }}
+      >
+        {/* Colourful Tally Title Band */}
+        <div
+          className="px-3 py-1.5 flex items-center justify-between text-white"
+          style={{ backgroundColor: accentCss }}
+        >
+          <span className="text-[8.5px] font-bold uppercase tracking-wide min-w-[70px]">
+            {data.irnNo?.trim() ? "e-Invoice" : ""}
+          </span>
+          <span className="text-xs font-extrabold uppercase tracking-wider">{data.docTitle || "TAX INVOICE"}</span>
+          <span className="text-[8px] font-semibold opacity-90 text-right min-w-[70px] truncate">{copyBadge}</span>
+        </div>
+
+        {/* Optional e-Invoice IRN / Ack Strip */}
+        {data.irnNo?.trim() && (
+          <div
+            className="px-2.5 py-1.5 border-b text-[8.5px] font-mono flex flex-wrap gap-x-4 gap-y-0.5"
+            style={{ backgroundColor: softCss, borderColor: borderCss, color: darkCss }}
+          >
+            <span className="break-all"><strong>IRN:</strong> {data.irnNo.trim()}</span>
+            {data.irnAckNo && <span><strong>Ack No:</strong> {data.irnAckNo}</span>}
+            {data.irnAckDate && <span><strong>Ack Dt:</strong> {data.irnAckDate}</span>}
+          </div>
+        )}
+
+        {/* 50/50 Boxed Tally Header */}
+        <div className="grid grid-cols-1 md:grid-cols-2 border-b" style={{ borderColor: borderCss }}>
+          <div className="md:border-r divide-y" style={{ borderColor: borderCss }}>
+            <div className="p-2 flex items-start gap-2" style={{ backgroundColor: softCss }}>
+              {hasLogo && (
+                <img src={data.logoDataUrl} alt="Logo" className="w-10 h-10 object-contain rounded bg-white p-0.5 shrink-0 border border-slate-200" />
+              )}
+              <div className="min-w-0 leading-tight space-y-0.5">
+                <div className="font-extrabold text-[11px]" style={{ color: darkCss }}>{data.sellerName}</div>
+                {data.sellerAddress && <div className="text-[8.5px] text-slate-700">{data.sellerAddress}</div>}
+                <div className="font-mono text-[8.5px] font-semibold">
+                  {data.isGstActive ? `GSTIN/UIN: ${data.sellerGstin || "Active"}` : "Non-GST Business"}
+                </div>
+                <div className="text-[8px] text-slate-600">
+                  State Name: {data.sellerState || "Delhi"}
+                  {data.sellerEmail ? ` • ${data.sellerEmail}` : ""}
+                </div>
+              </div>
+            </div>
+            <div className="p-2 leading-tight space-y-0.5" style={{ borderColor: borderCss }}>
+              <div className="text-[8px] font-bold uppercase" style={{ color: accentCss }}>Consignee (Ship to)</div>
+              <div className="font-bold">{data.shipToName || data.partyName}</div>
+              <div className="text-[8.5px] text-slate-600">{data.shipToAddress || data.partyAddress || "Same as Buyer"}</div>
+              {data.isGstActive && (
+                <div className="font-mono text-[8px] text-slate-700">GSTIN/UIN: {data.shipToGstin || data.partyGstin || "Unregistered"}</div>
+              )}
+            </div>
+            <div className="p-2 leading-tight space-y-0.5" style={{ borderColor: borderCss }}>
+              <div className="text-[8px] font-bold uppercase" style={{ color: accentCss }}>Buyer (Bill to)</div>
+              <div className="font-bold">{data.partyName}</div>
+              {data.partyAddress && <div className="text-[8.5px] text-slate-600">{data.partyAddress}</div>}
+              {data.isGstActive && (
+                <div className="font-mono text-[8px] text-slate-700">
+                  GSTIN/UIN: {data.partyGstin || "Unregistered"}
+                  {data.partyPan ? ` • PAN: ${data.partyPan}` : ""}
+                </div>
+              )}
+              <div className="text-[8px] text-slate-600">State Name: {data.partyState || data.placeOfSupply}</div>
+            </div>
+          </div>
+
+          <div className="divide-y text-[8.5px]" style={{ borderColor: borderCss }}>
+            {metaGrid.map(([k1, v1, k2, v2], i) => (
+              <div
+                key={i}
+                className="grid grid-cols-2 divide-x"
+                style={{ borderColor: borderCss, backgroundColor: i === 0 ? softCss : undefined }}
+              >
+                <div className="px-2 py-1" style={{ borderColor: borderCss }}>
+                  <div className="text-[7.5px] text-slate-500">{k1}</div>
+                  <div className="font-mono font-bold truncate">{v1}</div>
+                </div>
+                <div className="px-2 py-1">
+                  <div className="text-[7.5px] text-slate-500">{k2}</div>
+                  <div className="font-mono font-bold truncate">{v2}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Tally Prime Items Table */}
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-[8.5px]">
+            <thead style={{ backgroundColor: accentCss, color: "#ffffff" }}>
+              <tr>
+                <th className="p-1 border text-center w-7" style={{ borderColor: borderCss }}>Sl No.</th>
+                <th className="p-1 border text-left" style={{ borderColor: borderCss }}>Description of Goods</th>
+                <th className="p-1 border text-center" style={{ borderColor: borderCss }}>HSN/SAC</th>
+                <th className="p-1 border text-right" style={{ borderColor: borderCss }}>Quantity</th>
+                <th className="p-1 border text-right" style={{ borderColor: borderCss }}>Rate</th>
+                <th className="p-1 border text-center" style={{ borderColor: borderCss }}>per</th>
+                <th className="p-1 border text-right" style={{ borderColor: borderCss }}>Amount</th>
+              </tr>
+            </thead>
+            <tbody className="font-mono">
+              {data.items.map((it, idx) => (
+                <tr key={idx}>
+                  <td className="p-1 border text-center" style={{ borderColor: borderCss }}>{idx + 1}</td>
+                  <td className="p-1 border font-sans font-semibold whitespace-pre-wrap break-words" style={{ borderColor: borderCss }}>{it.name}</td>
+                  <td className="p-1 border text-center" style={{ borderColor: borderCss }}>{it.hsnCode || "—"}</td>
+                  <td className="p-1 border text-right" style={{ borderColor: borderCss }}>{it.qty} {it.unit}</td>
+                  <td className="p-1 border text-right" style={{ borderColor: borderCss }}>{fmtInr(it.rate)}</td>
+                  <td className="p-1 border text-center" style={{ borderColor: borderCss }}>{it.unit}</td>
+                  <td className="p-1 border text-right font-semibold" style={{ borderColor: borderCss }}>{fmtInr(it.taxable || it.total)}</td>
+                </tr>
+              ))}
+              {data.isGstActive && (data.isInterState ? (
+                data.igstTotal > 0 && (
+                  <tr>
+                    <td className="p-1 border" style={{ borderColor: borderCss }} />
+                    <td className="p-1 border text-right font-sans font-bold" colSpan={5} style={{ borderColor: borderCss }}>OUTPUT IGST</td>
+                    <td className="p-1 border text-right font-semibold" style={{ borderColor: borderCss }}>{fmtInr(data.igstTotal)}</td>
+                  </tr>
+                )
+              ) : (
+                <>
+                  {data.cgstTotal > 0 && (
+                    <tr>
+                      <td className="p-1 border" style={{ borderColor: borderCss }} />
+                      <td className="p-1 border text-right font-sans font-bold" colSpan={5} style={{ borderColor: borderCss }}>OUTPUT CGST</td>
+                      <td className="p-1 border text-right font-semibold" style={{ borderColor: borderCss }}>{fmtInr(data.cgstTotal)}</td>
+                    </tr>
+                  )}
+                  {data.sgstTotal > 0 && (
+                    <tr>
+                      <td className="p-1 border" style={{ borderColor: borderCss }} />
+                      <td className="p-1 border text-right font-sans font-bold" colSpan={5} style={{ borderColor: borderCss }}>OUTPUT SGST</td>
+                      <td className="p-1 border text-right font-semibold" style={{ borderColor: borderCss }}>{fmtInr(data.sgstTotal)}</td>
+                    </tr>
+                  )}
+                </>
+              ))}
+              {Math.abs(data.roundOff) > 0.001 && (
+                <tr>
+                  <td className="p-1 border" style={{ borderColor: borderCss }} />
+                  <td className="p-1 border text-right font-sans" colSpan={5} style={{ borderColor: borderCss }}>ROUND OFF</td>
+                  <td className="p-1 border text-right" style={{ borderColor: borderCss }}>{data.roundOff.toFixed(2)}</td>
+                </tr>
+              )}
+            </tbody>
+            <tfoot style={{ backgroundColor: softCss, color: darkCss }}>
+              <tr className="font-extrabold text-[9.5px]">
+                <td className="p-1.5 border" style={{ borderColor: borderCss }} />
+                <td className="p-1.5 border text-right" colSpan={2} style={{ borderColor: borderCss }}>Total</td>
+                <td className="p-1.5 border text-right font-mono" style={{ borderColor: borderCss }}>{Number(qtySum.toFixed(3))}</td>
+                <td className="p-1.5 border" colSpan={2} style={{ borderColor: borderCss }} />
+                <td className="p-1.5 border text-right font-mono" style={{ borderColor: borderCss }}>{curSymbol}{fmtInr(data.grandTotal)}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+
+        {/* Amount in Words */}
+        <div className="px-2.5 py-1.5 border-b flex justify-between items-start gap-2" style={{ borderColor: borderCss }}>
+          <div>
+            <div className="text-[7.5px] text-slate-500">Amount Chargeable (in words)</div>
+            <div className="font-bold text-[9px]" style={{ color: darkCss }}>{data.amountInWords}</div>
+          </div>
+          <span className="italic text-[7.5px] text-slate-500 shrink-0">E. &amp; O.E</span>
+        </div>
+
+        {/* HSN/SAC Tax Summary Table */}
+        {data.isGstActive && data.showHsnSummary !== false && hsnRows.length > 0 && (
+          <div className="overflow-x-auto border-b" style={{ borderColor: borderCss }}>
+            <table className="w-full border-collapse text-[8px] font-mono">
+              <thead style={{ backgroundColor: softCss, color: darkCss }}>
+                <tr>
+                  <th className="p-1 border text-left" style={{ borderColor: borderCss }}>HSN/SAC</th>
+                  <th className="p-1 border text-right" style={{ borderColor: borderCss }}>Taxable Value</th>
+                  {data.isInterState ? (
+                    <>
+                      <th className="p-1 border text-center" style={{ borderColor: borderCss }}>IGST %</th>
+                      <th className="p-1 border text-right" style={{ borderColor: borderCss }}>IGST Amt</th>
+                    </>
+                  ) : (
+                    <>
+                      <th className="p-1 border text-center" style={{ borderColor: borderCss }}>CGST %</th>
+                      <th className="p-1 border text-right" style={{ borderColor: borderCss }}>CGST Amt</th>
+                      <th className="p-1 border text-center" style={{ borderColor: borderCss }}>SGST %</th>
+                      <th className="p-1 border text-right" style={{ borderColor: borderCss }}>SGST Amt</th>
+                    </>
+                  )}
+                  <th className="p-1 border text-right" style={{ borderColor: borderCss }}>Total Tax</th>
+                </tr>
+              </thead>
+              <tbody>
+                {hsnRows.map((h, i) => (
+                  <tr key={i}>
+                    <td className="p-1 border" style={{ borderColor: borderCss }}>{h.hsn}</td>
+                    <td className="p-1 border text-right" style={{ borderColor: borderCss }}>{fmtInr(h.taxable)}</td>
+                    {data.isInterState ? (
+                      <>
+                        <td className="p-1 border text-center" style={{ borderColor: borderCss }}>{h.rate}%</td>
+                        <td className="p-1 border text-right" style={{ borderColor: borderCss }}>{fmtInr(h.tax)}</td>
+                      </>
+                    ) : (
+                      <>
+                        <td className="p-1 border text-center" style={{ borderColor: borderCss }}>{h.rate / 2}%</td>
+                        <td className="p-1 border text-right" style={{ borderColor: borderCss }}>{fmtInr(h.tax / 2)}</td>
+                        <td className="p-1 border text-center" style={{ borderColor: borderCss }}>{h.rate / 2}%</td>
+                        <td className="p-1 border text-right" style={{ borderColor: borderCss }}>{fmtInr(h.tax / 2)}</td>
+                      </>
+                    )}
+                    <td className="p-1 border text-right font-bold" style={{ borderColor: borderCss }}>{fmtInr(h.tax)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot style={{ backgroundColor: softCss, color: darkCss }}>
+                <tr className="font-bold">
+                  <td className="p-1 border text-right" style={{ borderColor: borderCss }}>Total</td>
+                  <td className="p-1 border text-right" style={{ borderColor: borderCss }}>{fmtInr(data.subtotal)}</td>
+                  {data.isInterState ? (
+                    <>
+                      <td className="p-1 border" style={{ borderColor: borderCss }} />
+                      <td className="p-1 border text-right" style={{ borderColor: borderCss }}>{fmtInr(totHsnTax)}</td>
+                    </>
+                  ) : (
+                    <>
+                      <td className="p-1 border" style={{ borderColor: borderCss }} />
+                      <td className="p-1 border text-right" style={{ borderColor: borderCss }}>{fmtInr(totHsnTax / 2)}</td>
+                      <td className="p-1 border" style={{ borderColor: borderCss }} />
+                      <td className="p-1 border text-right" style={{ borderColor: borderCss }}>{fmtInr(totHsnTax / 2)}</td>
+                    </>
+                  )}
+                  <td className="p-1 border text-right" style={{ borderColor: borderCss }}>{fmtInr(totHsnTax)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+
+        {/* Bottom Bank Details + Declaration + Signature + QR */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x" style={{ borderColor: borderCss }}>
+          <div className="p-2 space-y-1.5" style={{ borderColor: borderCss }}>
+            {data.showBankDetails !== false && bankInfoLines.length > 0 && (
+              <div>
+                <div className="text-[8px] font-bold" style={{ color: accentCss }}>Company&apos;s Bank Details</div>
+                {bankInfoLines.map((b) => (
+                  <div key={b.k} className="text-[8px] font-mono">
+                    <span className="font-sans text-slate-500">{b.k}: </span>
+                    <span className="font-semibold">{b.v}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div>
+              <div className="text-[8px] font-bold" style={{ color: accentCss }}>Declaration</div>
+              <div className="text-[7.5px] text-slate-600 leading-snug">
+                {data.footerDeclaration ||
+                  "We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct."}
+              </div>
+            </div>
+          </div>
+          <div className="p-2 flex items-end justify-between gap-2">
+            <div className="shrink-0">{qrs[0] && renderQrCard(qrs[0], true)}</div>
+            <div className="text-right flex flex-col justify-between h-full min-h-[72px]">
+              <div className="font-bold text-[8.5px]" style={{ color: darkCss }}>for {data.sellerName}</div>
+              <div>
+                {data.showSignature !== false && data.signatureDataUrl && (
+                  <img src={data.signatureDataUrl} alt="Signature" className="h-8 ml-auto object-contain" />
+                )}
+                <div className="text-[8px] font-semibold text-slate-700 mt-1">Authorised Signatory</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div className="py-1 text-center text-[7.5px] text-slate-500 border-t" style={{ borderColor: borderCss }}>
+          This is a Computer Generated Invoice
+        </div>
+      </div>
+    );
+  }
+
   // Thermal 80mm POS receipt preview
   if (tpl.layoutStyle === "thermal_pos") {
     const posQrs = qrs.filter((q) => q.key === "payment" || q.key === "company").slice(0, 2);

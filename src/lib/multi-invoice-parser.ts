@@ -2128,10 +2128,14 @@ export function parseInvoiceTextSegment(opts: {
     (vs as { originalInvoiceDate?: string } | null | undefined)?.originalInvoiceDate ||
     (origInvM?.[2] ? normalizeInvoiceDate(origInvM[2]) : undefined);
 
-  const irnM = invoiceOnlyText.match(/\bIRN\s*[:\-]?\s*([0-9a-f]{32,64})/i);
+  // Tally wraps 64-char hex IRN across two lines with a trailing hyphen (e.g. "c296...bde-\na992...43a5")
+  const irnM = invoiceOnlyText.match(/\bIRN\s*[:\-]?\s*([0-9a-f]{20,64}(?:\s*-\s*\r?\n\s*[0-9a-f]{6,44}|\s+[0-9a-f]{8,44})?)/i);
+  const irnRawClean = irnM?.[1] ? irnM[1].replace(/[-\s]+/g, "").toLowerCase() : "";
   const ackM = invoiceOnlyText.match(/\bAck\.?\s*No\.?\s*[:\-]?\s*(\d{10,20})/i);
   const ackDtM = invoiceOnlyText.match(/\bAck\.?\s*Date\s*[:\-]?\s*(\d{1,2}[-/\s][A-Za-z0-9]{2,3}[-/\s](?:20)?\d{2})/i);
-  const irnNo = (vs as { irnNo?: string } | null | undefined)?.irnNo || irnM?.[1]?.toLowerCase() || undefined;
+  const irnNo =
+    (vs as { irnNo?: string } | null | undefined)?.irnNo ||
+    (irnRawClean.length >= 32 ? irnRawClean.slice(0, 64) : undefined);
   const irnAckNo = (vs as { irnAckNo?: string } | null | undefined)?.irnAckNo || ackM?.[1] || undefined;
   const irnAckDate =
     (vs as { irnAckDate?: string } | null | undefined)?.irnAckDate ||
@@ -2157,11 +2161,26 @@ export function parseInvoiceTextSegment(opts: {
   const serviceFromDate = svcPeriodMatch ? normalizeInvoiceDate(svcPeriodMatch[1]) : undefined;
   const serviceToDate = svcPeriodMatch ? normalizeInvoiceDate(svcPeriodMatch[2]) : undefined;
 
-  // Pull vehicleNo & ewayBillNo from full text (including appended E-Way Bill page!)
-  const vehMatch = text.match(/(?:Motor\s+)?Vehic(?:h)?le\s*No\.?\s*[:\-.]?\s*\r?\n?\s*([A-Z]{2}\s*\d{1,2}\s*[A-Z]{0,3}\s*\d{4})/i);
-  const vehicleNo = (vs?.vehicleNo || ewayExtracted?.vehicleNo || vehMatch?.[1] || "").replace(/\s+/g, "").toUpperCase() || undefined;
-  const ewbMatch = text.match(/E-?\s*w\s*a\s*y\s*Bill(?:\s*No\.?)?\s*[:\-.]?\s*\r?\n?\s*(\d{4}\s*\d{4}\s*\d{4}|\d{12})/i);
-  const ewayBillNo = (vs?.ewayBillNo || ewayExtracted?.ewayBillNo || (ewbMatch?.[1] || "").replace(/\s+/g, "")).trim() || undefined;
+  // Pull vehicleNo & ewayBillNo from full text (handles Tally 2-column grid where value is 1–2 lines below label!)
+  const vehDirectMatch = text.match(/(?:Motor\s+)?Vehic(?:h)?le\s*No\.?\s*[:\-.]?\s*\r?\n?\s*([A-Z]{2}\s*\d{1,2}\s*[A-Z]{0,3}\s*\d{4})/i);
+  const vehGridIdx = text.search(/Motor\s+Vehicle\s*No\.?|Bill\s+of\s+Lading\/LR-RR\s*No\.?/i);
+  const vehGridMatch =
+    !vehDirectMatch && vehGridIdx >= 0
+      ? text.slice(vehGridIdx, vehGridIdx + 220).match(/\b([A-Z]{2}\s*\d{1,2}\s*[A-Z]{1,3}\s*\d{4})\b/)
+      : null;
+  const vehicleNo =
+    (vs?.vehicleNo || ewayExtracted?.vehicleNo || vehDirectMatch?.[1] || vehGridMatch?.[1] || "")
+      .replace(/\s+/g, "")
+      .toUpperCase() || undefined;
+  const ewbDirectMatch = text.match(/E-?\s*w\s*a\s*y\s*Bill(?:\s*No\.?)?\s*[:\-.]?\s*\r?\n?\s*(\d{4}\s*\d{4}\s*\d{4}|\d{12})/i);
+  const ewbGridIdx = text.search(/e-?\s*W\s*a\s*y\s*Bill\s*No\.?/i);
+  const ewbGridMatch =
+    !ewbDirectMatch && ewbGridIdx >= 0
+      ? text.slice(ewbGridIdx, ewbGridIdx + 180).match(/(?<!\d)(\d{4}\s*\d{4}\s*\d{4})(?!\d)/)
+      : null;
+  const ewayBillNo =
+    (vs?.ewayBillNo || ewayExtracted?.ewayBillNo || (ewbDirectMatch?.[1] || ewbGridMatch?.[1] || "").replace(/\s+/g, "")).trim() ||
+    undefined;
 
   const numParse = opts.usedOcr || opts.isImage ? parseOcrNum : parseNum;
   const grabAmt = (re: RegExp, src = invoiceOnlyText): number => {

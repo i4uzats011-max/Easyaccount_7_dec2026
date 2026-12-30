@@ -2529,6 +2529,9 @@ export function SalesInvoiceStudio({
   const [ewbTransporterName, setEwbTransporterName] = useState("");
   const [ewbVehicleType, setEwbVehicleType] = useState<"R" | "O">("R");
   const [scannedEwayBillNo, setScannedEwayBillNo] = useState("");
+  const [scannedIrnNo, setScannedIrnNo] = useState("");
+  const [scannedIrnAckNo, setScannedIrnAckNo] = useState("");
+  const [scannedIrnAckDate, setScannedIrnAckDate] = useState("");
   const [showEwayPopup, setShowEwayPopup] = useState(false);
   const [ewayForceOpenCreds, setEwayForceOpenCreds] = useState(false);
   const [invoiceUiMode, setInvoiceUiMode] = useState<"VISUAL" | "CLASSIC">("CLASSIC");
@@ -3620,6 +3623,11 @@ export function SalesInvoiceStudio({
     setSupplierInvoiceNo(alteringVoucher.supplier_invoice_no || alteringVoucher.voucher_number || "");
     syncSupplierDateFromIso(alteringVoucher.supplier_invoice_date || alteringVoucher.posting_date);
     syncEffectiveDateFromIso(alteringVoucher.effective_date || alteringVoucher.posting_date);
+    setScannedEwayBillNo(alteringVoucher.eway_bill_no || "");
+    setEwbVehicleNo((alteringVoucher.vehicle_no || "").replace(/\s+/g, "").toUpperCase());
+    setScannedIrnNo((alteringVoucher as { irn_no?: string }).irn_no || "");
+    setScannedIrnAckNo((alteringVoucher as { irn_ack_no?: string }).irn_ack_no || "");
+    setScannedIrnAckDate((alteringVoucher as { irn_ack_date?: string }).irn_ack_date || "");
 
     const matchedAlterParty = parties.find(
       (p) => p.name.trim().toLowerCase() === (alteringVoucher.party_name || "").trim().toLowerCase()
@@ -5989,7 +5997,17 @@ export function SalesInvoiceStudio({
         method: isAlter ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          ...(isAlter ? { voucherId: alteringVoucher!.id } : { voucherType: "JOURNAL", voucherPrefix: "JRN" }),
+          ...(isAlter
+            ? { voucherId: alteringVoucher!.id }
+            : {
+                voucherType: "JOURNAL",
+                voucherPrefix: "JRN",
+                voucherNumber:
+                  customVoucherNo.trim() ||
+                  (gstMeta && jvGstConfig?.referenceNo?.trim()) ||
+                  supplierInvoiceNo.trim() ||
+                  undefined,
+              }),
           tenantId,
           entityId: currentEntity.id,
           postingDate,
@@ -5997,6 +6015,9 @@ export function SalesInvoiceStudio({
           ewayBillNo: savedInvoice?.eway_bill_no || alteringVoucher?.eway_bill_no || scannedEwayBillNo.trim(),
           ewayDate: savedInvoice?.eway_date || (alteringVoucher as { eway_date?: string } | null)?.eway_date || "",
           ewayValidUntil: savedInvoice?.eway_valid_until || (alteringVoucher as { eway_valid_until?: string } | null)?.eway_valid_until || "",
+          irnNo: savedInvoice?.irn_no || (alteringVoucher as { irn_no?: string } | null)?.irn_no || scannedIrnNo.trim(),
+          irnAckNo: savedInvoice?.irn_ack_no || (alteringVoucher as { irn_ack_no?: string } | null)?.irn_ack_no || scannedIrnAckNo.trim(),
+          irnAckDate: savedInvoice?.irn_ack_date || (alteringVoucher as { irn_ack_date?: string } | null)?.irn_ack_date || scannedIrnAckDate.trim(),
           fromPincode: normalizePincode(fromPincode),
           toPincode: normalizePincode(toPincode),
           distanceKm: Number(ewbDistanceKm) > 0 ? Math.round(Number(ewbDistanceKm)) : null,
@@ -6119,6 +6140,9 @@ export function SalesInvoiceStudio({
       setServiceFromDate("");
       setServiceToDate("");
       setScannedEwayBillNo("");
+      setScannedIrnNo("");
+      setScannedIrnAckNo("");
+      setScannedIrnAckDate("");
       setEwbVehicleNo("");
       setEwbTransporterId("");
       setEwbTransporterName("");
@@ -6570,6 +6594,9 @@ export function SalesInvoiceStudio({
           ewayDate: savedInvoice?.eway_date || (alteringVoucher as { eway_date?: string } | null)?.eway_date || "",
           ewayValidUntil: savedInvoice?.eway_valid_until || (alteringVoucher as { eway_valid_until?: string } | null)?.eway_valid_until || "",
           ewayPartBUpdated: Boolean(ewbVehicleNo.trim()),
+          irnNo: savedInvoice?.irn_no || (alteringVoucher as { irn_no?: string } | null)?.irn_no || scannedIrnNo.trim(),
+          irnAckNo: savedInvoice?.irn_ack_no || (alteringVoucher as { irn_ack_no?: string } | null)?.irn_ack_no || scannedIrnAckNo.trim(),
+          irnAckDate: savedInvoice?.irn_ack_date || (alteringVoucher as { irn_ack_date?: string } | null)?.irn_ack_date || scannedIrnAckDate.trim(),
           taxableAmount: taxableBaseForHeader,
           gstAmount: gstTotalBase,
           igstAmount: autoHeaderIgst,
@@ -6873,6 +6900,9 @@ export function SalesInvoiceStudio({
         setEwbTransporterId("");
         setEwbTransporterName("");
         setScannedEwayBillNo("");
+        setScannedIrnNo("");
+        setScannedIrnAckNo("");
+        setScannedIrnAckDate("");
         setLrNo("");
         setLrDate("");
         setReferenceNo("");
@@ -7393,10 +7423,13 @@ export function SalesInvoiceStudio({
       setBoePortCode(d.portCode || "");
       setExportTaxMode(d.entryMode === "EXPORT_WPAY" ? "WITH_IGST" : "LUT_ZERO");
     }
-    if (d.boeOrShippingBillNo && d.voucherType === "PURCHASE") {
-      setCustomVoucherNo(d.boeOrShippingBillNo);
-    } else if (d.invoiceNo) {
+    // Default Voucher No. = Party Bill No. on Import Purchase too (user may still edit manually)
+    if (d.invoiceNo) {
       setCustomVoucherNo(d.invoiceNo);
+      setVoucherNoCustomized(true);
+    } else if (d.boeOrShippingBillNo && d.voucherType === "PURCHASE") {
+      setCustomVoucherNo(d.boeOrShippingBillNo);
+      setVoucherNoCustomized(true);
     }
 
     const supNorm = (d.partyName || "Overseas Supplier").trim();
@@ -8154,9 +8187,9 @@ export function SalesInvoiceStudio({
       ewayDate: savedInvoice?.eway_date || (alteringVoucher as { eway_date?: string } | null)?.eway_date || undefined,
       ewayValidUntil: savedInvoice?.eway_valid_until || (alteringVoucher as { eway_valid_until?: string } | null)?.eway_valid_until || undefined,
       ewayQrPayload: savedInvoice?.eway_qr_payload || (alteringVoucher as { eway_qr_payload?: string } | null)?.eway_qr_payload || undefined,
-      irnNo: savedInvoice?.irn_no || (alteringVoucher as { irn_no?: string } | null)?.irn_no || undefined,
-      irnAckNo: savedInvoice?.irn_ack_no || (alteringVoucher as { irn_ack_no?: string } | null)?.irn_ack_no || undefined,
-      irnAckDate: savedInvoice?.irn_ack_date || (alteringVoucher as { irn_ack_date?: string } | null)?.irn_ack_date || undefined,
+      irnNo: savedInvoice?.irn_no || (alteringVoucher as { irn_no?: string } | null)?.irn_no || scannedIrnNo.trim() || undefined,
+      irnAckNo: savedInvoice?.irn_ack_no || (alteringVoucher as { irn_ack_no?: string } | null)?.irn_ack_no || scannedIrnAckNo.trim() || undefined,
+      irnAckDate: savedInvoice?.irn_ack_date || (alteringVoucher as { irn_ack_date?: string } | null)?.irn_ack_date || scannedIrnAckDate.trim() || undefined,
       irnSignedQr: savedInvoice?.irn_signed_qr || (alteringVoucher as { irn_signed_qr?: string } | null)?.irn_signed_qr || undefined,
       publicShareId: savedInvoice?.public_share_id || (alteringVoucher as { public_share_id?: string } | null)?.public_share_id || undefined,
       publicShareBaseUrl: publicBase || undefined,
@@ -8324,12 +8357,17 @@ export function SalesInvoiceStudio({
     }
     if (inv.vehicleNo) {
       setEwbVehicleNo(inv.vehicleNo.replace(/\s+/g, "").toUpperCase());
+      setShowTransportBox(true);
     }
     if (inv.ewayBillNo) {
       setScannedEwayBillNo(inv.ewayBillNo.trim());
+      setShowTransportBox(true);
     }
+    if (inv.irnNo) setScannedIrnNo(inv.irnNo.trim());
+    if (inv.irnAckNo) setScannedIrnAckNo(inv.irnAckNo.trim());
+    if (inv.irnAckDate) setScannedIrnAckDate(inv.irnAckDate.trim());
     if (inv.invoiceNo) {
-      if (inv.voucherType === "PURCHASE" || inv.voucherType === "DEBIT_NOTE") {
+      if (inv.voucherType === "PURCHASE" || inv.voucherType === "DEBIT_NOTE" || inv.voucherType === "JOURNAL") {
         setSupplierInvoiceNo(inv.invoiceNo);
         setSupplierBillNoCustomized(true);
         if (partyBillSyncedToVoucherNo) {
@@ -8695,10 +8733,16 @@ export function SalesInvoiceStudio({
       }
       if (ext.vehicleNo) {
         setEwbVehicleNo(ext.vehicleNo.replace(/\s+/g, "").toUpperCase());
+        setShowTransportBox(true);
       }
       if (ext.ewayBillNo) {
         setScannedEwayBillNo(ext.ewayBillNo.trim());
+        setShowTransportBox(true);
       }
+      const extWithIrn = ext as typeof ext & { irnNo?: string; irnAckNo?: string; irnAckDate?: string };
+      if (extWithIrn.irnNo) setScannedIrnNo(extWithIrn.irnNo.trim());
+      if (extWithIrn.irnAckNo) setScannedIrnAckNo(extWithIrn.irnAckNo.trim());
+      if (extWithIrn.irnAckDate) setScannedIrnAckDate(extWithIrn.irnAckDate.trim());
       if (ext.supplierInvoiceNo) {
         if (!isSales) {
           setSupplierInvoiceNo(ext.supplierInvoiceNo);
@@ -14017,6 +14061,47 @@ export function SalesInvoiceStudio({
                   </div>
                 </div>
               </div>
+
+              {(scannedEwayBillNo || scannedIrnNo || ewbVehicleNo) && (
+                <div className="rounded-lg border border-emerald-300 bg-emerald-50/80 px-2.5 py-2 text-[10.5px] space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1 font-bold text-emerald-900">
+                    <span>✓ Auto-Filled E-Way / e-Invoice / Vehicle Details</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowTransportBox(true)}
+                      className="text-[10px] underline text-[#4c3cce]"
+                    >
+                      Edit All Dispatch
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                    <input
+                      value={scannedEwayBillNo}
+                      onChange={(e) => setScannedEwayBillNo(e.target.value.trim())}
+                      placeholder="E-Way Bill No. (12-digit)"
+                      className="rounded border border-emerald-300 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-900"
+                    />
+                    <input
+                      value={ewbVehicleNo}
+                      onChange={(e) => setEwbVehicleNo(e.target.value.replace(/\s+/g, "").toUpperCase())}
+                      placeholder="Vehicle No. (e.g. DL01AB1234)"
+                      className="rounded border border-emerald-300 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-900"
+                    />
+                    <input
+                      value={scannedIrnNo}
+                      onChange={(e) => setScannedIrnNo(e.target.value.trim())}
+                      placeholder="IRN (64-char e-Invoice)"
+                      className="rounded border border-emerald-300 bg-white px-2 py-1 font-mono text-[10px] text-slate-900"
+                    />
+                  </div>
+                  {(scannedIrnAckNo || scannedIrnAckDate) && (
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10px] text-emerald-800">
+                      {scannedIrnAckNo && <span>Ack No: <strong>{scannedIrnAckNo}</strong></span>}
+                      {scannedIrnAckDate && <span>Ack Date: <strong>{scannedIrnAckDate}</strong></span>}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Mandatory-at-a-glance Purchase Fields (ALWAYS visible up front — never buried inside collapsed drawer!) */}
               {!isSales && (

@@ -151,6 +151,7 @@ export interface MasterProfileHistoryEntry {
 export type InvoiceLayoutArchetype =
   | "banner"
   | "mybillbook_ornate"
+  | "tally_prime"
   | "tally_boxed"
   | "billbook_grid"
   | "sidebar_accent"
