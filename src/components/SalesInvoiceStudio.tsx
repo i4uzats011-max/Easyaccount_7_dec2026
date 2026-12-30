@@ -21,6 +21,7 @@ import {
   Landmark,
   Lock,
   MapPin,
+  Paperclip,
   PenTool,
   Plus,
   Printer,
@@ -86,6 +87,7 @@ import { downloadNicEwayJsonBlob, stripBoeDescPrefix } from "@/lib/eway-period-j
 import { InvoiceLivePreview } from "./InvoiceLivePreview";
 import { MyBillBookInvoiceCanvas } from "./MyBillBookInvoiceCanvas";
 import { EwayBillPopupModal } from "./EwayBillPopupModal";
+import { MasterDocumentsModal } from "./MasterDocumentsModal";
 import { PackingListModal } from "./PackingListModal";
 import {
   ExpenseMonthlyAndSharePanel,
@@ -2589,6 +2591,7 @@ export function SalesInvoiceStudio({
 
   const [showNewPartyModal, setShowNewPartyModal] = useState(false);
   const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
+  const [showPartyDocsModal, setShowPartyDocsModal] = useState(false);
   const [newPartyName, setNewPartyName] = useState("");
   const [newPartyCode, setNewPartyCode] = useState("");
   const [newPartyCodeCustom, setNewPartyCodeCustom] = useState(false);
@@ -4431,9 +4434,33 @@ export function SalesInvoiceStudio({
     setNewPartyAddress(p.address || "");
     setNewPartyState(p.state || "");
     setNewPartyPincode(p.pincode || "");
-    const pReg = (p.gst_registration_type || (p.gstin ? "Regular" : "Unregistered")) as typeof newPartyGstRegType;
-    setNewPartyGstRegType(pReg);
-    setNewPartyCountry(p.country_of_residence || "India");
+    const cleanCountry = normalizeCountryOption(
+      String(p.country_of_residence || "").replace(/[\u0000-\u001f\u007f]+/g, "").trim() || "India"
+    );
+    const rawRegClean = String(p.gst_registration_type || "")
+      .replace(/[\u0000-\u001f\u007f]+/g, "")
+      .trim();
+    const isForeignParty = cleanCountry.toLowerCase() !== "india" || /\boid[ar]r?\b/i.test(rawRegClean);
+    const normalizedReg: typeof newPartyGstRegType =
+      p.gstin && p.gstin.trim().length >= 10
+        ? (/composition/i.test(rawRegClean)
+            ? "Composition"
+            : /sez/i.test(rawRegClean)
+              ? "SEZ"
+              : "Regular")
+        : isForeignParty
+          ? "Overseas"
+          : /regular/i.test(rawRegClean)
+            ? "Regular"
+            : /composition/i.test(rawRegClean)
+              ? "Composition"
+              : /sez/i.test(rawRegClean)
+                ? "SEZ"
+                : /overseas/i.test(rawRegClean)
+                  ? "Overseas"
+                  : "Unregistered";
+    setNewPartyGstRegType(normalizedReg);
+    setNewPartyCountry(cleanCountry);
     setNewPartyGstin(p.gstin || "");
     setNewPartyPan(p.pan || "");
     setNewPartyBankName(p.bank_name || "");
@@ -19104,9 +19131,9 @@ export function SalesInvoiceStudio({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
           <form
             onSubmit={handleCreatePartyInline}
-            className="w-full max-w-3xl bg-white rounded-xl shadow-2xl overflow-hidden text-xs my-auto border border-slate-200"
+            className="w-full max-w-3xl max-h-[92vh] bg-white rounded-xl shadow-2xl overflow-hidden text-xs my-auto border border-slate-200 flex flex-col"
           >
-            <div className="bg-[#1c1f2e] text-white px-4 py-3 font-bold flex items-center justify-between">
+            <div className="bg-[#1c1f2e] text-white px-4 py-3 font-bold flex items-center justify-between shrink-0">
               <span>
                 {editingPartyId ? "Alter Party & Ledger Details" : "Party / Client / Vendor Master Creation (GST & Non-GST)"}
               </span>
@@ -19114,6 +19141,7 @@ export function SalesInvoiceStudio({
                 <X className="h-4 w-4" />
               </button>
             </div>
+            <div className="overflow-y-auto flex-1 min-h-0">
             {modalError && (
               <div className="mx-4 mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
                 {modalError}
@@ -19834,7 +19862,33 @@ export function SalesInvoiceStudio({
               )}
             </div>
 
-            <div className="bg-slate-50 px-4 py-2.5 border-t flex justify-end gap-2">
+            {/* Party & Ledger Document Vault (Unlimited KYC, GST Cert, PAN, Aadhaar, Agreements) */}
+            <div className="mx-4 mb-4 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="min-w-0">
+                <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                  <Paperclip className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+                  Party / Ledger Document Vault (GST Certificate, KYC, PAN, Aadhaar, Agreements)
+                </div>
+                <div className="text-[10px] text-slate-600">
+                  {editingPartyId
+                    ? "Attach unlimited documents anytime — stored securely on VPS disk with metadata in PostgreSQL (audit-logged add/remove)."
+                    : "Save this party first to attach unlimited GST Certificate, KYC, PAN, Aadhaar & Agreements."}
+                </div>
+              </div>
+              {editingPartyId && (
+                <button
+                  type="button"
+                  onClick={() => setShowPartyDocsModal(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-[11px] font-bold text-white shrink-0"
+                >
+                  <Paperclip className="h-3.5 w-3.5" /> Manage Documents
+                </button>
+              )}
+            </div>
+
+            </div>
+
+            <div className="bg-slate-50 px-4 py-2.5 border-t flex justify-end gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setShowNewPartyModal(false)}
@@ -19852,6 +19906,19 @@ export function SalesInvoiceStudio({
             </div>
           </form>
         </div>
+      )}
+
+      {showPartyDocsModal && editingPartyId && (
+        <MasterDocumentsModal
+          tenantId={tenantId}
+          entityId={currentEntity?.id ?? null}
+          masterKind="PARTY"
+          masterId={editingPartyId}
+          masterName={newPartyName || "Party"}
+          onClose={() => setShowPartyDocsModal(false)}
+          onStatus={onStatus}
+          onError={onError}
+        />
       )}
 
       {/* ===================== STOCK ITEM CREATION MODAL (CLEAN LAYOUT + ML HSN) ===================== */}
