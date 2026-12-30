@@ -774,19 +774,22 @@ export async function GET(request: Request) {
       if (!groupByGstin) {
         unifiedRows = rawItems.map((r) => toSingle(r));
       } else {
-        const byGstin = new Map<string, RawLedgerRow[]>();
+        // STRICT LEGAL-ENTITY ISOLATION: Never merge ledgers across different subsidiary companies (entity_id)!
+        // Group duplicate ledgers by (entity_id, GSTIN) strictly WITHIN the same company for statutory compliance.
+        const byEntityGstin = new Map<string, { entityId: string; gstin: string; rows: RawLedgerRow[] }>();
         const noGstin: RawLedgerRow[] = [];
         for (const r of rawItems) {
-          if (FULL_GSTIN_REGEX.test(r.gstin)) {
-            const arr = byGstin.get(r.gstin) ?? [];
-            arr.push(r);
-            byGstin.set(r.gstin, arr);
+          if (FULL_GSTIN_REGEX.test(r.gstin) && r.entityId) {
+            const key = `${r.entityId}::${r.gstin}`;
+            const bucket = byEntityGstin.get(key) ?? { entityId: r.entityId, gstin: r.gstin, rows: [] };
+            bucket.rows.push(r);
+            byEntityGstin.set(key, bucket);
           } else {
             noGstin.push(r);
           }
         }
         for (const r of noGstin) unifiedRows.push(toSingle(r));
-        for (const [gstin, list] of byGstin.entries()) {
+        for (const { entityId: scopedEntId, gstin, rows: list } of byEntityGstin.values()) {
           if (list.length === 1) {
             unifiedRows.push(toSingle(list[0]));
             continue;
@@ -818,7 +821,7 @@ export async function GET(request: Request) {
             for (const item of list) unifiedRows.push(toSingle(item, true, cluster.collisionLabel));
             continue;
           }
-          // Safe or Already Uniform -> Unify ALL same-GSTIN ledgers into 1 consolidated row!
+          // Safe or Already Uniform -> Unify same-(company, GSTIN) duplicate ledgers into 1 row strictly inside this company
           unifiedGroupCount += 1;
           const openingNet = list.reduce((s, x) => s + x.openingNet, 0);
           const periodDr = list.reduce((s, x) => s + x.periodDr, 0);
@@ -829,22 +832,22 @@ export async function GET(request: Request) {
           const aliases = Array.from(new Set(list.map((x) => x.name))).filter(
             (n) => n.trim().toLowerCase() !== canonical.trim().toLowerCase()
           );
-          const entityCodes = Array.from(new Set(list.map((x) => x.entityCode).filter(Boolean))).sort();
           const primary = list.reduce((best, x) => (x.voucherCount > best.voucherCount ? x : best), list[0]);
+          const singleCode = primary.entityCode || "";
           unifiedRows.push({
-            id: `gstin::${gstin}`,
+            id: `gstin::${scopedEntId}::${gstin}`,
             glCode: primary.glCode,
             name: canonical,
             accountGroup: primary.accountGroup,
             subGroup: primary.subGroup,
             parentGroupName: primary.parentGroupName,
             isBankAccount: list.some((x) => x.isBankAccount),
-            entityId: primary.entityId,
-            entityCode: entityCodes.length > 1 ? `${entityCodes.length} Co.` : entityCodes[0] || "",
-            entityName: Array.from(new Set(list.map((x) => x.entityName).filter(Boolean))).join(", "),
-            entityRole: list.some((x) => x.entityRole === "SUBSIDIARY") ? "SUBSIDIARY" : primary.entityRole,
+            entityId: scopedEntId,
+            entityCode: singleCode,
+            entityName: primary.entityName,
+            entityRole: primary.entityRole,
             parentEntityName: primary.parentEntityName,
-            entityCodes,
+            entityCodes: singleCode ? [singleCode] : [],
             gstin,
             gstinProtectedCollision: false,
             gstinCollisionLabel: "",
@@ -3091,7 +3094,7 @@ export async function GET(request: Request) {
         : sql`TRUE`;
       const searchPat = search ? `%${search}%` : "";
       const sCond: SQL = search
-        ? sql`(v.party_name ILIKE ${searchPat} OR v.party_gstin ILIKE ${searchPat} OR v.voucher_number ILIKE ${searchPat} OR v.supplier_invoice_no ILIKE ${searchPat} OR v.bill_of_entry_no ILIKE ${searchPat} OR v.voucher_type ILIKE ${searchPat})`
+        ? sql`(v.party_name ILIKE ${searchPat} OR v.party_gstin ILIKE ${searchPat} OR v.voucher_number ILIKE ${searchPat} OR v.supplier_invoice_no ILIKE ${searchPat} OR v.bill_of_entry_no ILIKE ${searchPat} OR v.bill_of_lading_no ILIKE ${searchPat} OR v.port_code ILIKE ${searchPat} OR v.voucher_type ILIKE ${searchPat})`
         : sql`TRUE`;
 
       const rowLimit = exportCsv ? 5000 : pageSize;
@@ -3188,11 +3191,24 @@ export async function GET(request: Request) {
         db.execute(sql`
           SELECT
             v.id,
+            v.entity_id,
             v.posting_date,
             v.voucher_type,
             v.voucher_number,
             v.supplier_invoice_no,
             v.bill_of_entry_no,
+            v.bill_of_entry_date,
+            v.port_code,
+            v.bill_of_lading_no,
+            v.bill_of_lading_date,
+            COALESCE((
+              SELECT COALESCE(NULLIF(ida.extra_unstructured_jsonb->'customsMeta'->>'containerNo', ''), NULLIF(ial.container_no, ''), '')
+              FROM import_document_archives ida
+              LEFT JOIN import_archive_logistics ial ON ial.archive_id = ida.id
+              WHERE ida.voucher_id = v.id AND ida.tenant_id = ${tenantId}::uuid
+              ORDER BY ida.created_at DESC
+              LIMIT 1
+            ), '') AS container_no,
             v.party_name,
             v.party_gstin,
             v.total_amount::numeric AS total_amount,
@@ -3221,11 +3237,17 @@ export async function GET(request: Request) {
         const docs = Array.isArray(r.docs_json) ? (r.docs_json as Array<{ id: string; fileName: string; url: string; linkSource: string }>) : [];
         return {
           id: String(r.id),
+          entityId: String(r.entity_id || ""),
           postingDate: String(r.posting_date || ""),
           voucherType: String(r.voucher_type || ""),
           voucherNumber: String(r.voucher_number || ""),
           supplierInvoiceNo: String(r.supplier_invoice_no || ""),
           billOfEntryNo: String(r.bill_of_entry_no || ""),
+          billOfEntryDate: String(r.bill_of_entry_date || ""),
+          portCode: String(r.port_code || ""),
+          billOfLadingNo: String(r.bill_of_lading_no || ""),
+          billOfLadingDate: String(r.bill_of_lading_date || ""),
+          containerNo: String(r.container_no || ""),
           partyName: String(r.party_name || ""),
           partyGstin: String(r.party_gstin || ""),
           totalAmount: Number(r.total_amount || 0),
@@ -3237,8 +3259,8 @@ export async function GET(request: Request) {
       if (exportCsv) {
         return csvResponse(
           `DocAudit_${bucket}_TransactionWise_${today}.csv`,
-          ["Date", "Entity", "Type", "Voucher No", "Supplier Inv#", "BOE#", "Party", "GSTIN", "Amount", "Doc Count", "Files"],
-          txRows.map((x) => [x.postingDate, x.entityCode, x.voucherType, x.voucherNumber, x.supplierInvoiceNo, x.billOfEntryNo, x.partyName, x.partyGstin, x.totalAmount.toFixed(2), x.docCount, x.docs.map((d) => d.fileName).join(" | ")])
+          ["Date", "Entity", "Type", "Voucher No", "Supplier Inv#", "BOE#", "BOE / Port Date", "Port Code", "BL / AWB No", "BL Date", "Container No", "Party", "GSTIN", "Amount", "Doc Count", "Files"],
+          txRows.map((x) => [x.postingDate, x.entityCode, x.voucherType, x.voucherNumber, x.supplierInvoiceNo, x.billOfEntryNo, x.billOfEntryDate, x.portCode, x.billOfLadingNo, x.billOfLadingDate, x.containerNo, x.partyName, x.partyGstin, x.totalAmount.toFixed(2), x.docCount, x.docs.map((d) => d.fileName).join(" | ")])
         );
       }
       return NextResponse.json({

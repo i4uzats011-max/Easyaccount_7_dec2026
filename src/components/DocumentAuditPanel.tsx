@@ -17,11 +17,17 @@ interface AuditCounts {
 
 interface TxRow {
   id: string;
+  entityId?: string;
   postingDate: string;
   voucherType: string;
   voucherNumber: string;
   supplierInvoiceNo: string;
   billOfEntryNo: string;
+  billOfEntryDate?: string;
+  portCode?: string;
+  billOfLadingNo?: string;
+  billOfLadingDate?: string;
+  containerNo?: string;
   partyName: string;
   partyGstin: string;
   totalAmount: number;
@@ -69,6 +75,58 @@ export function DocumentAuditPanel(props: {
   const [totalCount, setTotalCount] = useState(0);
   const [txRows, setTxRows] = useState<TxRow[]>([]);
   const [partyRows, setPartyRows] = useState<PartyRow[]>([]);
+  const [uploadingVchId, setUploadingVchId] = useState<string | null>(null);
+  const [uploadMsg, setUploadMsg] = useState<string | null>(null);
+  const [localRefreshTick, setLocalRefreshTick] = useState(0);
+
+  async function handleInlineAttach(row: TxRow, fileList: FileList | null) {
+    if (!fileList || fileList.length === 0 || !row.entityId) {
+      if (!row.entityId) setError("Missing entity ID for this voucher row — reload and retry.");
+      return;
+    }
+    setUploadingVchId(row.id);
+    setError(null);
+    setUploadMsg(null);
+    try {
+      const fd = new FormData();
+      fd.set("tenantId", tenantId);
+      fd.set("entityId", row.entityId);
+      fd.set("voucherId", row.id);
+      fd.set("provider", "VPS_SERVER");
+      Array.from(fileList).forEach((f) => fd.append("files", f));
+      const res = await fetch("/api/byos/attach", { method: "POST", body: fd });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(String(j.error || `Upload failed (HTTP ${res.status})`));
+      const added = Array.isArray(j.attachments)
+        ? (j.attachments as Array<{ id: string; file_name: string; web_view_link: string }>)
+        : [];
+      setTxRows((prev) =>
+        prev.map((x) =>
+          x.id === row.id
+            ? {
+                ...x,
+                docCount: x.docCount + added.length,
+                docs: [
+                  ...added.map((a) => ({
+                    id: a.id,
+                    fileName: a.file_name,
+                    url: a.web_view_link,
+                    linkSource: "USER",
+                  })),
+                  ...x.docs,
+                ],
+              }
+            : x
+        )
+      );
+      setUploadMsg(`Attached ${added.length} file(s) to ${row.voucherNumber} ✓`);
+      setLocalRefreshTick((t) => t + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Attachment upload failed");
+    } finally {
+      setUploadingVchId(null);
+    }
+  }
 
   useEffect(() => {
     const t = setTimeout(() => setDebSearch(search), 250);
@@ -113,7 +171,7 @@ export function DocumentAuditPanel(props: {
         if (!ctrl.signal.aborted) setLoading(false);
       });
     return () => ctrl.abort();
-  }, [tenantId, buildQs, bucket, groupBy, vchType, partyFilter, debSearch, page, refreshTick]);
+  }, [tenantId, buildQs, bucket, groupBy, vchType, partyFilter, debSearch, page, refreshTick, localRefreshTick]);
 
   const totalPages = Math.max(1, Math.ceil(totalCount / 50));
 
@@ -240,7 +298,7 @@ export function DocumentAuditPanel(props: {
           <input
             value={search}
             onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-            placeholder="Search party, GSTIN, voucher no, supplier inv#, BOE#..."
+            placeholder="Search party, GSTIN, voucher no, BOE#, BL#, port code..."
             className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-1.5 text-xs"
           />
         </div>
@@ -272,6 +330,9 @@ export function DocumentAuditPanel(props: {
 
       {error && (
         <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">{error}</div>
+      )}
+      {uploadMsg && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">{uploadMsg}</div>
       )}
 
       {/* Pager */}
@@ -380,42 +441,93 @@ export function DocumentAuditPanel(props: {
                       <div className="text-[10px] text-slate-500">
                         {r.voucherType}
                         {r.supplierInvoiceNo && r.supplierInvoiceNo !== r.voucherNumber ? ` • Ref ${r.supplierInvoiceNo}` : ""}
-                        {r.billOfEntryNo ? ` • BOE ${r.billOfEntryNo}` : ""}
                       </div>
+                      {(r.billOfEntryNo || r.portCode || r.billOfLadingNo || r.containerNo) && (
+                        <div className="mt-0.5 flex flex-wrap gap-1 text-[9.5px] font-mono">
+                          {r.billOfEntryNo && (
+                            <span className="rounded bg-indigo-50 border border-indigo-200 px-1 text-indigo-900 font-semibold">
+                              BOE: {r.billOfEntryNo}{r.billOfEntryDate ? ` (${formatDateDdMmYy(r.billOfEntryDate)})` : ""}
+                            </span>
+                          )}
+                          {r.portCode && (
+                            <span className="rounded bg-slate-100 border border-slate-200 px-1 text-slate-700 font-semibold">
+                              Port: {r.portCode}
+                            </span>
+                          )}
+                          {r.billOfLadingNo && (
+                            <span className="rounded bg-sky-50 border border-sky-200 px-1 text-sky-900 font-semibold">
+                              BL: {r.billOfLadingNo}{r.billOfLadingDate ? ` (${formatDateDdMmYy(r.billOfLadingDate)})` : ""}
+                            </span>
+                          )}
+                          {r.containerNo && (
+                            <span className="rounded bg-emerald-50 border border-emerald-200 px-1 text-emerald-900 font-semibold">
+                              Cntr: {r.containerNo}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td className="py-1.5 px-2 max-w-[210px]">
                       <div className="font-semibold text-slate-900 truncate">{r.partyName || "—"}</div>
                       {r.partyGstin && <div className="font-mono text-[9.5px] text-slate-500">{r.partyGstin}</div>}
                     </td>
-                    <td className="py-1.5 px-2 max-w-[280px]">
-                      {r.docs.length === 0 ? (
-                        <span className="inline-flex items-center rounded bg-rose-50 border border-rose-200 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
-                          Missing Document
-                        </span>
-                      ) : (
-                        <div className="flex flex-wrap gap-1">
-                          {r.docs.slice(0, 4).map((d) => (
-                            <a
-                              key={d.id}
-                              href={d.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[9.5px] font-semibold truncate max-w-[180px] ${
-                                d.linkSource === "SYSTEM"
-                                  ? "border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100"
-                                  : "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
-                              }`}
-                              title={`${d.linkSource === "SYSTEM" ? "System Auto-Linked" : "User Uploaded"}: ${d.fileName}`}
-                            >
-                              <ExternalLink className="h-2.5 w-2.5 shrink-0" />
-                              <span className="truncate">{d.fileName}</span>
-                            </a>
-                          ))}
-                          {r.docs.length > 4 && (
-                            <span className="text-[9.5px] font-bold text-slate-500">+{r.docs.length - 4} more</span>
+                    <td className="py-1.5 px-2 max-w-[300px]">
+                      <div className="space-y-1">
+                        {r.docs.length === 0 ? (
+                          <span className="inline-flex items-center rounded bg-rose-50 border border-rose-200 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                            Missing Document
+                          </span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1">
+                            {r.docs.slice(0, 4).map((d) => (
+                              <a
+                                key={d.id}
+                                href={d.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[9.5px] font-semibold truncate max-w-[180px] ${
+                                  d.linkSource === "SYSTEM"
+                                    ? "border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100"
+                                    : "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                                }`}
+                                title={`${d.linkSource === "SYSTEM" ? "System Auto-Linked" : "User Uploaded"}: ${d.fileName}`}
+                              >
+                                <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                                <span className="truncate">{d.fileName}</span>
+                              </a>
+                            ))}
+                            {r.docs.length > 4 && (
+                              <span className="text-[9.5px] font-bold text-slate-500">+{r.docs.length - 4} more</span>
+                            )}
+                          </div>
+                        )}
+                        <label
+                          className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[9.5px] font-bold cursor-pointer transition ${
+                            uploadingVchId === r.id
+                              ? "border-slate-300 bg-slate-100 text-slate-500 cursor-wait"
+                              : "border-indigo-300 bg-white text-[#4c3cce] hover:bg-indigo-50"
+                          }`}
+                          title="Upload & attach one or more PDF/image documents directly to this transaction"
+                        >
+                          {uploadingVchId === r.id ? (
+                            <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                          ) : (
+                            <Paperclip className="h-2.5 w-2.5" />
                           )}
-                        </div>
-                      )}
+                          {uploadingVchId === r.id ? "Uploading..." : "+ Attach Doc(s)"}
+                          <input
+                            type="file"
+                            multiple
+                            disabled={uploadingVchId === r.id}
+                            accept=".pdf,.png,.jpg,.jpeg,.webp,.xlsx,.xls,.csv,.xml,.doc,.docx"
+                            className="hidden"
+                            onChange={(e) => {
+                              void handleInlineAttach(r, e.target.files);
+                              e.target.value = "";
+                            }}
+                          />
+                        </label>
+                      </div>
                     </td>
                     <td className="py-1.5 px-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap">{fmtInr(r.totalAmount)}</td>
                     <td className="py-1.5 px-3 text-right whitespace-nowrap">

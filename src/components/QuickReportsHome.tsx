@@ -1383,13 +1383,13 @@ export function QuickReportsHome({
               <option value="dr_desc">Highest Period Dr</option>
               <option value="cr_desc">Highest Period Cr</option>
             </select>
-            <label className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1.5 font-bold text-[#4c3cce] cursor-pointer" title="Unify ledgers sharing the exact same valid 15-char GSTIN across all companies (protects Bank & Own-Company GSTIN collisions)">
+            <label className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1.5 font-bold text-[#4c3cce] cursor-pointer" title="Unifies duplicate ledgers sharing the same GSTIN/PAN strictly WITHIN the same subsidiary company (never mixes independent subsidiaries!)">
               <input
                 type="checkbox"
                 checked={ledGroupByGstin}
                 onChange={(e) => { setLedGroupByGstin(e.target.checked); setLedPage(1); }}
               />
-              Same GSTIN = Unified Ledger
+              Same Co. • Same PAN/GSTIN = Unified
             </label>
             <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 cursor-pointer">
               <input
@@ -1470,12 +1470,12 @@ export function QuickReportsHome({
                       <td className="py-1.5 px-3 font-semibold text-slate-900">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="underline decoration-indigo-200 underline-offset-2">{r.name}</span>
-                          {(r.isUnifiedGstin || (r.entityCodes && r.entityCodes.length > 1)) && (
+                          {r.isUnifiedGstin && (
                             <span
-                              title={`Group / Subsidiary uniform same-GSTIN ledger across ${(r.entityCodes || [r.entityCode]).join(", ")}`}
+                              title={`Same-company duplicate ledgers unified inside ${r.entityCode} (never crosses subsidiaries)`}
                               className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-900 px-1.5 py-0.5 text-[9px] font-bold"
                             >
-                              ★ {r.isUnifiedGstin ? `Unified ×${r.mergedCount}` : "Group"}
+                              ★ Same-Co ×{r.mergedCount}
                             </span>
                           )}
                           {r.gstinProtectedCollision && (
