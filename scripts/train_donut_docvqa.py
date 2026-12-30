@@ -175,6 +175,13 @@ def main() -> None:
     t0 = time.perf_counter()
     processor = DonutProcessor.from_pretrained(model_id)
     model = VisionEncoderDecoderModel.from_pretrained(model_id)
+    start_tok = "<s_docvqa>" if args.mode == "docvqa" else "<s_cord-v2>"
+    start_id = processor.tokenizer.convert_tokens_to_ids(start_tok)
+    model.config.decoder_start_token_id = (
+        int(start_id) if isinstance(start_id, int) and start_id >= 0 else int(processor.tokenizer.bos_token_id or 0)
+    )
+    model.config.pad_token_id = int(processor.tokenizer.pad_token_id or 1)
+    model.config.eos_token_id = int(processor.tokenizer.eos_token_id or 2)
 
     # Freeze Swin vision encoder + lower decoder layers for fast CPU-safe anti-overfit fine-tuning!
     for p in model.encoder.parameters():
