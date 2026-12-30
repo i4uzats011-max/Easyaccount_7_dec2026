@@ -437,7 +437,11 @@ export function VoucherAlterationModal({
           setAuditStatus(v.audit_status || "NOT_VERIFIED");
           setAuditNote(v.audit_note || "");
           setEwayBillNo(v.eway_bill_no || "");
-          setEwayDate(v.eway_date || "");
+          setEwayDate(
+            v.eway_date && /^\d{4}-\d{2}-\d{2}$/.test(v.eway_date.trim())
+              ? formatDateDdMmYy(v.eway_date)
+              : v.eway_date || ""
+          );
           setEwayValidUntil(v.eway_valid_until || "");
           setEwayQrPayload(v.eway_qr_payload || "");
           setVehicleNo(v.vehicle_no || "");

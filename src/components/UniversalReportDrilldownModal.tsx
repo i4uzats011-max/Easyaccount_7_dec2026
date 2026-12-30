@@ -121,6 +121,11 @@ export function UniversalReportDrilldownModal({
       if (onOpenVoucherId) {
         onOpenVoucherId(voucherId);
         onClose();
+      } else if (typeof window !== "undefined") {
+        onClose();
+        window.dispatchEvent(
+          new CustomEvent("erp:open-voucher-in-studio", { detail: { voucherId } })
+        );
       } else {
         setInlineAlterVoucherId(voucherId);
       }
@@ -1141,6 +1146,10 @@ export function UniversalReportDrilldownModal({
           voucherId={inlineAlterVoucherId}
           initialMode="alter"
           onClose={() => setInlineAlterVoucherId(null)}
+          onOpenInStudio={(vid) => {
+            setInlineAlterVoucherId(null);
+            openVoucherForAlter(vid);
+          }}
           onMutated={(msg) => {
             setActionMsg({ kind: "ok", text: msg });
             onVoucherMutated?.(msg);

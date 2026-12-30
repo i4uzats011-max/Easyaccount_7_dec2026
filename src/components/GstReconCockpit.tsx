@@ -92,6 +92,7 @@ interface GstReconCockpitProps {
   onStatus: (msg: string) => void;
   onError: (msg: string | null) => void;
   onCallGsp: (action: string, extra?: Record<string, unknown>) => Promise<Record<string, unknown> | null | void>;
+  onOpenInStudio?: (voucherId: string) => void;
   onOpenOtp?: () => void;
   onOpenApiSetup?: () => void;
   savedGstPortalUsername?: string;
@@ -257,6 +258,7 @@ export function GstReconCockpit({
   onStatus,
   onError,
   onCallGsp,
+  onOpenInStudio,
   onOpenOtp,
   onOpenApiSetup,
   savedGstPortalUsername = "",
@@ -409,6 +411,48 @@ export function GstReconCockpit({
   const [effDateModalRow, setEffDateModalRow] = useState<GstReconItemRow | null>(null);
   const [effDateInput, setEffDateInput] = useState("");
   const [alterVoucherId, setAlterVoucherId] = useState<string | null>(null);
+  const [alterModalMode, setAlterModalMode] = useState<"view" | "alter">("view");
+  const [gstr3bSummaries, setGstr3bSummaries] = useState<
+    Array<{
+      retPeriod: string;
+      fetchedAt: string;
+      sha256: string;
+      outwardTaxable: number;
+      outwardIgst: number;
+      outwardCgst: number;
+      outwardSgst: number;
+      outwardCess: number;
+      outwardTaxTotal: number;
+      rcmTaxTotal: number;
+      itcAvlImpgIgst: number;
+      itcAvlOtherTotal: number;
+      itcNetIgst: number;
+      itcNetCgst: number;
+      itcNetSgst: number;
+      itcNetCess: number;
+      itcNetTotal: number;
+      taxPayableIgst: number;
+      taxPayableCgst: number;
+      taxPayableSgst: number;
+      taxPaidItcTotal: number;
+      taxPaidCashTotal: number;
+    }>
+  >([]);
+  const openVoucherAlterInStudio = useCallback(
+    (voucherId: string) => {
+      if (onOpenInStudio) {
+        onOpenInStudio(voucherId);
+      } else if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("erp:open-voucher-in-studio", { detail: { voucherId } })
+        );
+      } else {
+        setAlterModalMode("alter");
+        setAlterVoucherId(voucherId);
+      }
+    },
+    [onOpenInStudio]
+  );
   const [rowBusyId, setRowBusyId] = useState<string | null>(null);
   const [syncingVchStatuses, setSyncingVchStatuses] = useState(false);
 
@@ -672,9 +716,23 @@ export function GstReconCockpit({
                   ? "Sandbox Test Mode"
                   : "Live GSTN Portal"
           );
-          const res = (await onCallGsp(item.act, { retPeriod: p, fy: fyStr, _wantErrorDetail: true, ...(item.extra || {}) })) as Record<string, unknown> | null | undefined;
+          const res = (await onCallGsp(item.act, { retPeriod: p, fy: fyStr, forceRefetch: forceRefetchStatic, _wantErrorDetail: true, ...(item.extra || {}) })) as Record<string, unknown> | null | undefined;
           const errMsg = res && typeof res.__gspError === "string" ? res.__gspError : "";
           const errStatus = res && typeof res.__gspStatus === "number" ? res.__gspStatus : 0;
+          if (res && (res.apiCallSkipped === true || res.cached === true) && !errMsg) {
+            okCount += 1;
+            apiSavedCount += 1;
+            setBulkResults((prev) => [
+              ...prev,
+              {
+                period: p,
+                action: item.label,
+                ok: true,
+                note: String(res.message || `✓ ${item.label} Processed — No new data found (API call skipped)`),
+              },
+            ]);
+            continue;
+          }
           if (!res || errMsg) {
             const detail = errMsg || "No response";
             const isAccountDeactivated = /deactivat|account\s+disabled|subscription\s+expired/i.test(detail);
@@ -929,6 +987,7 @@ export function GstReconCockpit({
       setReport(json.report);
       setGstr9And9c(json.gstr9And9c ?? null);
       if (Array.isArray(json.availablePeriods)) setAvailablePeriods(json.availablePeriods);
+      if (Array.isArray(json.gstr3bSummaries)) setGstr3bSummaries(json.gstr3bSummaries);
       if (json.staticCacheStatus && typeof json.staticCacheStatus === "object") {
         setStaticCacheStatus({
           GSTR1: Array.isArray(json.staticCacheStatus.GSTR1) ? json.staticCacheStatus.GSTR1 : [],
@@ -974,6 +1033,7 @@ export function GstReconCockpit({
           setReport(json.report);
           setGstr9And9c(json.gstr9And9c ?? null);
           if (Array.isArray(json.availablePeriods)) setAvailablePeriods(json.availablePeriods);
+          if (Array.isArray(json.gstr3bSummaries)) setGstr3bSummaries(json.gstr3bSummaries);
       if (json.staticCacheStatus && typeof json.staticCacheStatus === "object") {
         setStaticCacheStatus({
           GSTR1: Array.isArray(json.staticCacheStatus.GSTR1) ? json.staticCacheStatus.GSTR1 : [],
@@ -2142,6 +2202,67 @@ export function GstReconCockpit({
               </div>
             );
           })()}
+        </div>
+      )}
+
+      {/* Filed GSTR-3B Summary Snapshots (from gst_portal_api_snapshots — SHA-256 Verified Static Cache) */}
+      {returnType === "GSTR3B" && (
+        <div className="bg-white border border-indigo-200 rounded-xl p-4 shadow-sm space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Filed GSTR-3B Portal Summary Snapshots ({gstr3bSummaries.length} month{gstr3bSummaries.length === 1 ? "" : "s"} in DB)
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                GSTR-3B is a monthly summary return (no invoice rows). Saved SHA-256 intact snapshots are locked to prevent repeat paid API calls.
+              </p>
+            </div>
+            <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10.5px] font-bold text-emerald-800">
+              Cached: {staticCacheStatus.GSTR3B.length} period(s)
+            </span>
+          </div>
+          {gstr3bSummaries.length === 0 ? (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+              No filed GSTR-3B summary snapshots found in the selected date range. Toggle <strong>Load All Periods</strong> or click <strong>Sync API</strong> after month end.
+            </div>
+          ) : (
+            <div className="overflow-x-auto max-h-64 rounded-lg border border-slate-200">
+              <table className="w-full text-[11px] text-left">
+                <thead className="bg-slate-50 text-[10px] uppercase text-slate-600 border-b border-slate-200 sticky top-0">
+                  <tr>
+                    <th className="px-2.5 py-1.5">Period</th>
+                    <th className="px-2.5 py-1.5 text-right">3.1 Outward Txbl</th>
+                    <th className="px-2.5 py-1.5 text-right">3.1 Output Tax</th>
+                    <th className="px-2.5 py-1.5 text-right">4A(1) IMPG ITC</th>
+                    <th className="px-2.5 py-1.5 text-right">4C Net ITC</th>
+                    <th className="px-2.5 py-1.5 text-right">6.1 Paid (ITC)</th>
+                    <th className="px-2.5 py-1.5 text-right">6.1 Paid (Cash)</th>
+                    <th className="px-2.5 py-1.5">Status / Hash</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {gstr3bSummaries.map((s) => (
+                    <tr key={s.retPeriod} className="hover:bg-indigo-50/40">
+                      <td className="px-2.5 py-1.5 font-mono font-bold text-slate-900 whitespace-nowrap">
+                        {mmYyyyToLabel(s.retPeriod) || s.retPeriod} <span className="text-[10px] text-slate-500">({s.retPeriod})</span>
+                      </td>
+                      <td className="px-2.5 py-1.5 text-right font-mono">₹{fmtInr(s.outwardTaxable)}</td>
+                      <td className="px-2.5 py-1.5 text-right font-mono font-semibold text-slate-900">₹{fmtInr(s.outwardTaxTotal)}</td>
+                      <td className="px-2.5 py-1.5 text-right font-mono text-sky-800">₹{fmtInr(s.itcAvlImpgIgst)}</td>
+                      <td className="px-2.5 py-1.5 text-right font-mono font-semibold text-emerald-800">₹{fmtInr(s.itcNetTotal)}</td>
+                      <td className="px-2.5 py-1.5 text-right font-mono text-indigo-800">₹{fmtInr(s.taxPaidItcTotal)}</td>
+                      <td className="px-2.5 py-1.5 text-right font-mono text-amber-800">₹{fmtInr(s.taxPaidCashTotal)}</td>
+                      <td className="px-2.5 py-1.5 whitespace-nowrap">
+                        <span className="rounded-full bg-emerald-100 border border-emerald-300 px-2 py-0.5 text-[9.5px] font-bold text-emerald-900">
+                          ✓ Cached {s.sha256 ? s.sha256.slice(0, 8) : ""}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
@@ -3409,7 +3530,8 @@ export function GstReconCockpit({
                                 )}
                                 {row.voucherId && (
                                   <>
-                                    <button type="button" onClick={() => setAlterVoucherId(row.voucherId!)} className="rounded border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce]">Alter</button>
+                                    <button type="button" onClick={() => { setAlterModalMode("view"); setAlterVoucherId(row.voucherId!); }} className="rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-slate-100" title="Read-Only Inspection">View</button>
+                                    <button type="button" onClick={() => openVoucherAlterInStudio(row.voucherId!)} className="rounded border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-100" title="Open Full Voucher Entry Studio (Alter Mode)">Alter</button>
                                     <button type="button" onClick={() => { setEffDateModalRow(row); setEffDateInput(row.invoiceDate || ""); }} className="rounded border border-sky-300 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-900" title="Set Effective Date for Return (L)">Eff Date</button>
                                     <button type="button" onClick={() => setStatusModalRow(row)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-700" title="Set GST Status (S)">Status</button>
                                     <button type="button" disabled={rowBusyId === row.voucherId} onClick={() => void handleVoucherCancelOrDel(row, "cancel")} className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 disabled:opacity-40">Cancel</button>
@@ -3519,8 +3641,12 @@ export function GstReconCockpit({
         <VoucherAlterationModal
           tenantId={tenantId}
           voucherId={alterVoucherId}
-          initialMode="alter"
+          initialMode={alterModalMode}
           onClose={() => setAlterVoucherId(null)}
+          onOpenInStudio={(vid) => {
+            setAlterVoucherId(null);
+            openVoucherAlterInStudio(vid);
+          }}
           onMutated={(msg) => {
             onStatus(msg);
             void fetchReport();

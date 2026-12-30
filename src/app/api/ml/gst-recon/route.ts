@@ -11,6 +11,11 @@ import {
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { buildGstReconReport, type GstReturnKind } from "@/lib/gst-recon";
+import { verifyGstinChecksum } from "@/lib/gstin-utils";
+import {
+  getLatestGstr3bSummaries,
+  getVerifiedStaticPortalCacheMap,
+} from "@/lib/gst-portal-persist";
 import {
   runGstReconMlEngine,
   trainGstReconWeights,
@@ -181,6 +186,183 @@ async function loadReconInputs(params: {
   return { vRows, portalRows, parties, ownGstin: entityRows[0]?.gstin ?? null, dnDirMap, glTaxSplits };
 }
 
+async function buildSchemaAndCrossReturnAudit(tenantId: string, scopedEntityId: string | null) {
+  const entCond = scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``;
+  const gpEntCond = scopedEntityId ? sql`AND entity_id = ${scopedEntityId}::uuid` : sql``;
+  const snapEntCond = scopedEntityId ? sql`AND entity_id = ${scopedEntityId}::uuid` : sql``;
+
+  const [glRes, schemaRes, portalMatrixRes, snapRes, cacheMap, gstr3bList] = await Promise.all([
+    db
+      .execute(sql`
+        SELECT
+          COUNT(*)::int AS posted_count,
+          COUNT(*) FILTER (WHERE ABS(d.dr - d.cr) > 0.05)::int AS imbalanced_count,
+          ARRAY_REMOVE(ARRAY_AGG(CASE WHEN ABS(d.dr - d.cr) > 0.05 THEN v.voucher_number ELSE NULL END), NULL) AS bad_vouchers
+        FROM vouchers v
+        JOIN (
+          SELECT voucher_id, COALESCE(SUM(debit), 0) AS dr, COALESCE(SUM(credit), 0) AS cr
+          FROM journal_lines
+          GROUP BY voucher_id
+        ) d ON d.voucher_id = v.id
+        WHERE v.tenant_id = ${tenantId}::uuid
+          AND v.status = 'POSTED'
+          ${entCond}
+      `)
+      .catch(() => ({ rows: [] })),
+    db
+      .execute(sql`
+        SELECT
+          COUNT(*) FILTER (WHERE v.is_import = true AND (COALESCE(TRIM(v.bill_of_entry_no), '') = '' OR COALESCE(TRIM(v.port_code), '') = ''))::int AS missing_boe_port_cnt,
+          COUNT(*) FILTER (WHERE v.is_import = false AND COALESCE(v.gst_amount, 0) > 0 AND COALESCE(TRIM(v.party_gstin), '') = '')::int AS missing_gstin_taxable_cnt,
+          COUNT(*) FILTER (WHERE COALESCE(TRIM(v.party_gstin), '') <> '' AND LENGTH(TRIM(v.party_gstin)) <> 15)::int AS bad_len_gstin_cnt,
+          ARRAY_REMOVE(ARRAY_AGG(DISTINCT CASE WHEN COALESCE(TRIM(v.party_gstin), '') <> '' THEN UPPER(TRIM(v.party_gstin)) ELSE NULL END), NULL) AS all_gstins
+        FROM vouchers v
+        WHERE v.tenant_id = ${tenantId}::uuid
+          AND v.status = 'POSTED'
+          ${entCond}
+      `)
+      .catch(() => ({ rows: [] })),
+    db
+      .execute(sql`
+        SELECT
+          return_type,
+          COUNT(*)::int AS total_rows,
+          COUNT(DISTINCT ret_period)::int AS periods,
+          COUNT(*) FILTER (WHERE recon_status = 'RECONCILED')::int AS reconciled_cnt,
+          COUNT(*) FILTER (WHERE recon_status = 'PERIOD_MISMATCH')::int AS period_diff_cnt,
+          COUNT(*) FILTER (WHERE recon_status = 'MISMATCHED')::int AS mismatched_cnt,
+          COUNT(*) FILTER (WHERE recon_status = 'PORTAL_ONLY')::int AS portal_only_cnt,
+          COALESCE(SUM(txval::numeric), 0)::float8 AS total_txval,
+          COALESCE(SUM(iamt::numeric + camt::numeric + samt::numeric + csamt::numeric), 0)::float8 AS total_tax
+        FROM gst_portal_records
+        WHERE tenant_id = ${tenantId}::uuid
+          ${gpEntCond}
+        GROUP BY return_type
+        ORDER BY return_type
+      `)
+      .catch(() => ({ rows: [] })),
+    db
+      .execute(sql`
+        SELECT return_type, COUNT(DISTINCT ret_period)::int AS snap_periods, COUNT(*)::int AS snap_cnt
+        FROM gst_portal_api_snapshots
+        WHERE tenant_id = ${tenantId}::uuid
+          ${snapEntCond}
+          AND ok = true
+          AND is_test_mode = false
+        GROUP BY return_type
+      `)
+      .catch(() => ({ rows: [] })),
+    getVerifiedStaticPortalCacheMap(tenantId, scopedEntityId),
+    getLatestGstr3bSummaries(tenantId, scopedEntityId),
+  ]);
+
+  const rowsOf = (r: unknown): Array<Record<string, unknown>> =>
+    Array.isArray(r) ? (r as Array<Record<string, unknown>>) : (r as { rows?: Array<Record<string, unknown>> })?.rows ?? [];
+
+  const glRow = rowsOf(glRes)[0] || {};
+  const scRow = rowsOf(schemaRes)[0] || {};
+  const allGstins = Array.isArray(scRow.all_gstins) ? (scRow.all_gstins as string[]) : [];
+  const invalidChecksumGstins = allGstins.filter((g) => g && !verifyGstinChecksum(g));
+
+  const snapMap = new Map<string, { snapPeriods: number; snapCnt: number }>();
+  for (const sr of rowsOf(snapRes)) {
+    snapMap.set(String(sr.return_type || "").toUpperCase(), {
+      snapPeriods: Number(sr.snap_periods || 0),
+      snapCnt: Number(sr.snap_cnt || 0),
+    });
+  }
+
+  const portalMap = new Map<string, Record<string, unknown>>();
+  for (const pr of rowsOf(portalMatrixRes)) {
+    portalMap.set(String(pr.return_type || "").toUpperCase(), pr);
+  }
+
+  const crossReturnMatrix = (["GSTR1", "GSTR2A", "GSTR2B", "GSTR3B"] as const).map((rt) => {
+    const pm = portalMap.get(rt);
+    const sm = snapMap.get(rt);
+    const totalRows = Number(pm?.total_rows || 0);
+    const reconciledCnt = Number(pm?.reconciled_cnt || 0);
+    const staticLockedCount =
+      rt === "GSTR1"
+        ? cacheMap.GSTR1.length
+        : rt === "GSTR2B"
+          ? cacheMap.GSTR2B.length
+          : rt === "GSTR3B"
+            ? cacheMap.GSTR3B.length
+            : 0;
+    return {
+      returnType: rt,
+      isStaticLocked: rt !== "GSTR2A",
+      staticLockedPeriods: staticLockedCount,
+      portalRows: totalRows,
+      periodsCovered: Math.max(Number(pm?.periods || 0), sm?.snapPeriods || 0),
+      snapshotCount: sm?.snapCnt || 0,
+      reconciledCnt,
+      periodDiffCnt: Number(pm?.period_diff_cnt || 0),
+      mismatchedCnt: Number(pm?.mismatched_cnt || 0),
+      portalOnlyCnt: Number(pm?.portal_only_cnt || 0),
+      matchRatePct: totalRows > 0 ? Number(((reconciledCnt / totalRows) * 100).toFixed(1)) : rt === "GSTR3B" && staticLockedCount > 0 ? 100 : 0,
+      portalTaxTotal: Number(Number(pm?.total_tax || 0).toFixed(2)),
+    };
+  });
+
+  const gstr1TaxMap = new Map<string, number>();
+  const gstr2bTaxMap = new Map<string, number>();
+  const periodTaxRes = await db
+    .execute(sql`
+      SELECT return_type, ret_period,
+        COALESCE(SUM(iamt::numeric + camt::numeric + samt::numeric + csamt::numeric), 0)::float8 AS tax_sum
+      FROM gst_portal_records
+      WHERE tenant_id = ${tenantId}::uuid
+        ${gpEntCond}
+        AND return_type IN ('GSTR1', 'GSTR2B')
+      GROUP BY 1, 2
+    `)
+    .catch(() => ({ rows: [] }));
+  for (const r of rowsOf(periodTaxRes)) {
+    const rt = String(r.return_type || "").toUpperCase();
+    const rp = String(r.ret_period || "").trim();
+    const val = Number(Number(r.tax_sum || 0).toFixed(2));
+    if (rt === "GSTR1") gstr1TaxMap.set(rp, val);
+    if (rt === "GSTR2B") gstr2bTaxMap.set(rp, val);
+  }
+
+  const gstr3bCrossChecks = gstr3bList.slice(0, 18).map((s) => {
+    const g1Tax = gstr1TaxMap.get(s.retPeriod) ?? 0;
+    const g2bTax = gstr2bTaxMap.get(s.retPeriod) ?? 0;
+    return {
+      retPeriod: s.retPeriod,
+      outward3bTax: s.outwardTaxTotal,
+      gstr1Tax: g1Tax,
+      outwardDiff: Number((s.outwardTaxTotal - g1Tax).toFixed(2)),
+      itc3bNet: s.itcNetTotal,
+      gstr2bTax: g2bTax,
+      itcDiff: Number((s.itcNetTotal - g2bTax).toFixed(2)),
+      paidItc: s.taxPaidItcTotal,
+      paidCash: s.taxPaidCashTotal,
+    };
+  });
+
+  return {
+    checkedAt: new Date().toISOString(),
+    glIntegrity: {
+      postedCount: Number(glRow.posted_count || 0),
+      imbalancedCount: Number(glRow.imbalanced_count || 0),
+      sampleImbalancedVouchers: Array.isArray(glRow.bad_vouchers)
+        ? (glRow.bad_vouchers as string[]).slice(0, 8)
+        : [],
+    },
+    schemaViolations: {
+      missingBoePortCount: Number(scRow.missing_boe_port_cnt || 0),
+      missingGstinTaxableCount: Number(scRow.missing_gstin_taxable_cnt || 0),
+      invalidGstinCount: invalidChecksumGstins.length,
+      sampleInvalidGstins: invalidChecksumGstins.slice(0, 10),
+    },
+    crossReturnMatrix,
+    gstr3bCrossChecks,
+  };
+}
+
 export async function GET(request: Request) {
   await connection();
   const user = await requireSessionUser();
@@ -210,10 +392,11 @@ export async function GET(request: Request) {
 
   try {
     await ensureErpSchemaReady();
-    const [inputs, persisted, errorLogReport] = await Promise.all([
+    const [inputs, persisted, errorLogReport, schemaAndCrossReturnAudit] = await Promise.all([
       loadReconInputs({ tenantId, scopedEntityId, from, to, allPeriods }),
       loadModelState(tenantId),
       getSystemErrorLogReport(tenantId),
+      buildSchemaAndCrossReturnAudit(tenantId, scopedEntityId),
     ]);
 
     const adaptedModelState = persisted.state
@@ -250,6 +433,7 @@ export async function GET(request: Request) {
       errorLogSummary: errorLogReport.summary,
       errorLogAdaptiveRules: errorLogReport.learnedModel.adaptiveRules,
       errorLogInsights: errorLogReport.learnedModel.learnedInsights,
+      schemaAndCrossReturnAudit,
     });
   } catch (err) {
     await logSystemErrorSafe({
@@ -390,7 +574,10 @@ export async function POST(request: Request) {
       modelState: trainedState,
       modelVersion: nextVersion,
     });
-    const errorFull = await getSystemErrorLogReport(tenantId);
+    const [errorFull, schemaAndCrossReturnAudit] = await Promise.all([
+      getSystemErrorLogReport(tenantId),
+      buildSchemaAndCrossReturnAudit(tenantId, scopedEntityId),
+    ]);
 
     return NextResponse.json({
       ok: true,
@@ -409,6 +596,7 @@ export async function POST(request: Request) {
       errorLogSummary: errorFull.summary,
       errorLogAdaptiveRules: errorFull.learnedModel.adaptiveRules,
       errorLogInsights: errorFull.learnedModel.learnedInsights,
+      schemaAndCrossReturnAudit,
       audit,
     });
   } catch (err) {

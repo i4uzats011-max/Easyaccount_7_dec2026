@@ -800,6 +800,40 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     [activeTab, data.activeTenant?.id, data.workspace?.voucherInventoryLines, data.workspace?.journalLines]
   );
 
+  const openVoucherByIdInStudio = useCallback(
+    (vid: string) => {
+      if (!vid) return;
+      const hit =
+        (data.workspace?.vouchers ?? []).find((v) => v.id === vid) ??
+        (listVouchers ?? []).find((v) => v.id === vid);
+      if (hit) {
+        void openVoucherInStudio(hit);
+        return;
+      }
+      const tId = data.activeTenant?.id;
+      if (!tId) return;
+      void fetch(
+        `/api/accounting/vouchers?tenantId=${encodeURIComponent(tId)}&voucherId=${encodeURIComponent(vid)}`,
+        { cache: "no-store" }
+      )
+        .then((r) => (r.ok ? r.json().catch(() => null) : null))
+        .then((j) => {
+          if (j?.voucher) void openVoucherInStudio(j.voucher as Voucher);
+        })
+        .catch(() => {});
+    },
+    [data.activeTenant?.id, data.workspace?.vouchers, listVouchers, openVoucherInStudio]
+  );
+
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ voucherId?: string }>).detail;
+      if (detail?.voucherId) openVoucherByIdInStudio(detail.voucherId);
+    };
+    window.addEventListener("erp:open-voucher-in-studio", handler);
+    return () => window.removeEventListener("erp:open-voucher-in-studio", handler);
+  }, [openVoucherByIdInStudio]);
+
   // Server-side paginated Sales & Purchase list loader (covers all 20,000+ vouchers & Stock Item summaries)
   useEffect(() => {
     const tId = data.activeTenant?.id;
@@ -6346,6 +6380,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               onRefresh={() => reloadWorkspace()}
               onStatus={setStatusBanner}
               onError={setErrorBanner}
+              onOpenInStudio={openVoucherByIdInStudio}
             />
           )}
 
@@ -9080,8 +9115,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           }}
           onOpenInStudio={(vid) => {
             setRecentInspectModal(null);
-            const hit = (data.workspace?.vouchers ?? []).find((x) => x.id === vid);
-            if (hit) void openVoucherInStudio(hit);
+            openVoucherByIdInStudio(vid);
           }}
         />
       )}

@@ -27,6 +27,7 @@ import {
 import { isExplicitInputCreditGstLedger, isOutputGstLedger } from "@/lib/tax-ledger-selector";
 import {
   extractPortalRowsFromPayload,
+  getLatestGstr3bSummaries,
   getVerifiedStaticPortalCacheMap,
 } from "@/lib/gst-portal-persist";
 
@@ -282,7 +283,7 @@ export async function GET(request: Request) {
     glTaxSplits,
   });
 
-  const [reportGstr9And9c, staticCacheStatus] = await Promise.all([
+  const [reportGstr9And9c, staticCacheStatus, allGstr3bSummaries] = await Promise.all([
     Promise.resolve(
       buildGstr9And9cArchitecture({
         vouchers: vRows,
@@ -291,7 +292,14 @@ export async function GET(request: Request) {
       })
     ),
     getVerifiedStaticPortalCacheMap(tenantId, scopedEntityId),
+    getLatestGstr3bSummaries(tenantId, scopedEntityId),
   ]);
+
+  const gstr3bMonthsAllowed =
+    !allPeriods && from && to ? new Set(expandIsoMonthsMmYyyy(from, to, 120)) : null;
+  const gstr3bSummaries = gstr3bMonthsAllowed
+    ? allGstr3bSummaries.filter((s) => gstr3bMonthsAllowed.has(s.retPeriod))
+    : allGstr3bSummaries;
 
   return NextResponse.json({
     ok: true,
@@ -300,6 +308,7 @@ export async function GET(request: Request) {
     portalRecordsCount: strictPortalRows.length,
     availablePeriods,
     staticCacheStatus,
+    gstr3bSummaries,
     appliedScope: allPeriods ? "ALL_PERIODS" : hasValidPeriod ? periodLabel : "DATE_RANGE",
     gstRegistrationDate,
     gstRegistrationDateSource,

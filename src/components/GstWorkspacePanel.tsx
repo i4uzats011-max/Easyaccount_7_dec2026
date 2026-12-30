@@ -104,6 +104,7 @@ interface GstWorkspacePanelProps {
   onRefresh: () => Promise<void>;
   onStatus: (msg: string) => void;
   onError: (msg: string | null) => void;
+  onOpenInStudio?: (voucherId: string) => void;
 }
 
 function fmt(n: number) {
@@ -185,6 +186,7 @@ export function GstWorkspacePanel({
   onRefresh,
   onStatus,
   onError,
+  onOpenInStudio,
 }: GstWorkspacePanelProps) {
   const currentEntity = useMemo(
     () => entities.find((e) => e.id === selectedEntityId) ?? entities[0] ?? null,
@@ -2389,6 +2391,7 @@ export function GstWorkspacePanel({
                   onStatus={onStatus}
                   onError={onError}
                   onCallGsp={callGsp}
+                  onOpenInStudio={onOpenInStudio}
                   onOpenOtp={() => {
                     setSavedUsernameNotice(null);
                     setGstPortalUsername(entityFeatures.gstPortalUsername || "");

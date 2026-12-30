@@ -15,6 +15,7 @@ import {
 import { buildNicEwayBillPayload, callGstinApi } from "@/lib/gst";
 import { runWithGstApiContext } from "@/lib/gst-api-usage";
 import {
+  getVerifiedStaticPortalCacheMap,
   persistGstinProfileToCacheDb,
   persistLedgerSnapshotToHubDb,
   persistPortalReturnRowsToDb,
@@ -310,6 +311,72 @@ export async function POST(request: Request) {
         },
         { status: 400 }
       );
+    }
+    return null;
+  };
+
+  const guardStaticReturnCache = async (
+    returnKind: "GSTR1" | "GSTR2B" | "GSTR3B",
+    retPeriod: string
+  ): Promise<NextResponse | null> => {
+    if (testMode || !/^(0[1-9]|1[0-2])\d{4}$/.test(retPeriod)) return null;
+    const pMm = Number(retPeriod.slice(0, 2));
+    const pYy = Number(retPeriod.slice(2, 6));
+    const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const todayIso = `${istNow.getUTCFullYear()}-${String(istNow.getUTCMonth() + 1).padStart(2, "0")}-${String(istNow.getUTCDate()).padStart(2, "0")}`;
+    if (returnKind === "GSTR2B") {
+      const nextY = pMm === 12 ? pYy + 1 : pYy;
+      const nextM = pMm === 12 ? 1 : pMm + 1;
+      const genIso = `${nextY}-${String(nextM).padStart(2, "0")}-14`;
+      if (todayIso < genIso) {
+        return NextResponse.json({
+          ok: true,
+          action: body.action,
+          retPeriod,
+          gstin: effectiveGstin,
+          testMode,
+          apiCallSkipped: true,
+          notGeneratedYet: true,
+          message: `GSTR-2B for ${retPeriod} is not generated yet (available from 14/${String(nextM).padStart(2, "0")}/${nextY}) — API call blocked to save credits.`,
+          dbSaved: { persisted: false, cached: false, skipped: true, returnType: returnKind, retPeriod },
+          status: 200,
+        });
+      }
+    }
+    if (returnKind === "GSTR3B") {
+      const lastDay = new Date(Date.UTC(pYy, pMm, 0)).getUTCDate();
+      const monthEndIso = `${pYy}-${String(pMm).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
+      if (todayIso <= monthEndIso) {
+        return NextResponse.json({
+          ok: true,
+          action: body.action,
+          retPeriod,
+          gstin: effectiveGstin,
+          testMode,
+          apiCallSkipped: true,
+          notGeneratedYet: true,
+          message: `GSTR-3B for ${retPeriod} opens after ${String(lastDay).padStart(2, "0")}/${String(pMm).padStart(2, "0")}/${pYy} — API call blocked to save credits.`,
+          dbSaved: { persisted: false, cached: false, skipped: true, returnType: returnKind, retPeriod },
+          status: 200,
+        });
+      }
+    }
+    if (body.forceRefetch !== true && loadedAuthorizedEntity && loadedTenantId && loadedEntityId) {
+      const cacheMap = await getVerifiedStaticPortalCacheMap(loadedTenantId, loadedEntityId);
+      if (cacheMap[returnKind].includes(retPeriod)) {
+        return NextResponse.json({
+          ok: true,
+          action: body.action,
+          retPeriod,
+          gstin: effectiveGstin,
+          testMode,
+          cached: true,
+          apiCallSkipped: true,
+          message: `✓ ${returnKind} Processed — No new data found (SHA-256 intact, API call skipped)`,
+          dbSaved: { persisted: true, cached: true, returnType: returnKind, retPeriod },
+          status: 200,
+        });
+      }
     }
     return null;
   };
@@ -1113,6 +1180,8 @@ export async function POST(request: Request) {
       const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
       const blocked = await guardReturnPeriod("GSTR1", retPeriod);
       if (blocked) return blocked;
+      const staticSkip = await guardStaticReturnCache("GSTR1", retPeriod);
+      if (staticSkip) return staticSkip;
       const tables = ["b2b", "cdnr", "b2cs", "exp"];
       const results = await Promise.all(
         tables.map((t) =>
@@ -1251,6 +1320,10 @@ export async function POST(request: Request) {
         const blocked = await guardReturnPeriod("GSTR2B", retPeriod);
         if (blocked) return blocked;
       }
+      if (body.action === "gstr2b_fetch") {
+        const staticSkip = await guardStaticReturnCache("GSTR2B", retPeriod);
+        if (staticSkip) return staticSkip;
+      }
       const ep =
         body.action === "gstr2b_generate"
           ? "/v1/gstr2b/generate"
@@ -1277,6 +1350,10 @@ export async function POST(request: Request) {
       const allowed3b = new Set(["summary", "auto_liability", "system_interest", "opening_balance"]);
       const rawTable = String(body.table ?? "summary").toLowerCase();
       const table = allowed3b.has(rawTable) ? rawTable : "summary";
+      if (table === "summary") {
+        const staticSkip = await guardStaticReturnCache("GSTR3B", retPeriod);
+        if (staticSkip) return staticSkip;
+      }
       const res = await callGstinApi(
         "/v1/gstr3b/fetch",
         "POST",
@@ -2513,7 +2590,7 @@ export async function POST(request: Request) {
     if (!testMode && loadedAuthorizedEntity && loadedTenantId && loadedEntityId) {
       try {
         const resJson = (await response.clone().json().catch(() => null)) as Record<string, unknown> | null;
-        if (resJson) {
+        if (resJson && !resJson.apiCallSkipped && !resJson.cached) {
           const act = String(body.action || "");
           const rp = String(resJson.retPeriod ?? ctxRetPeriod ?? currentGstRetPeriod());
           let dbSaved: Record<string, unknown> | null = null;

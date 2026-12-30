@@ -231,7 +231,17 @@ export function TdsBehaviorAiCard({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setDrill({ id: a.sampleVoucherId, mode: "alter" })}
+                          onClick={() => {
+                            if (typeof window !== "undefined") {
+                              window.dispatchEvent(
+                                new CustomEvent("erp:open-voucher-in-studio", {
+                                  detail: { voucherId: a.sampleVoucherId },
+                                })
+                              );
+                            } else {
+                              setDrill({ id: a.sampleVoucherId, mode: "alter" });
+                            }
+                          }}
                           className="inline-flex items-center gap-0.5 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-950"
                         >
                           <Pencil className="h-2.5 w-2.5" /> Alter
@@ -252,6 +262,16 @@ export function TdsBehaviorAiCard({
           voucherId={drill.id}
           initialMode={drill.mode}
           onClose={() => setDrill(null)}
+          onOpenInStudio={(vid) => {
+            setDrill(null);
+            if (typeof window !== "undefined") {
+              window.dispatchEvent(
+                new CustomEvent("erp:open-voucher-in-studio", {
+                  detail: { voucherId: vid },
+                })
+              );
+            }
+          }}
         />
       )}
     </div>

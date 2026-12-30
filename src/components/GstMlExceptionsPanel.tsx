@@ -71,7 +71,42 @@ export function GstMlExceptionsPanel({
   const [training, setTraining] = useState(false);
   const [expandedCodes, setExpandedCodes] = useState<Record<string, boolean>>({});
   const [showZeroHeadings, setShowZeroHeadings] = useState(false);
-  const [activeTab, setActiveTab] = useState<"EXCEPTIONS" | "ERROR_LOG">("EXCEPTIONS");
+  const [activeTab, setActiveTab] = useState<"EXCEPTIONS" | "SCHEMA_GL" | "ERROR_LOG">("EXCEPTIONS");
+  const [schemaAudit, setSchemaAudit] = useState<{
+    checkedAt: string;
+    glIntegrity: { postedCount: number; imbalancedCount: number; sampleImbalancedVouchers: string[] };
+    schemaViolations: {
+      missingBoePortCount: number;
+      missingGstinTaxableCount: number;
+      invalidGstinCount: number;
+      sampleInvalidGstins: string[];
+    };
+    crossReturnMatrix: Array<{
+      returnType: string;
+      isStaticLocked: boolean;
+      staticLockedPeriods: number;
+      portalRows: number;
+      periodsCovered: number;
+      snapshotCount: number;
+      reconciledCnt: number;
+      periodDiffCnt: number;
+      mismatchedCnt: number;
+      portalOnlyCnt: number;
+      matchRatePct: number;
+      portalTaxTotal: number;
+    }>;
+    gstr3bCrossChecks: Array<{
+      retPeriod: string;
+      outward3bTax: number;
+      gstr1Tax: number;
+      outwardDiff: number;
+      itc3bNet: number;
+      gstr2bTax: number;
+      itcDiff: number;
+      paidItc: number;
+      paidCash: number;
+    }>;
+  } | null>(null);
 
   // Error Log & Continuous Self-Learning state
   const [errEntries, setErrEntries] = useState<SystemErrorEntry[]>([]);
@@ -125,6 +160,7 @@ export function GstMlExceptionsPanel({
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Failed to load ML exceptions report");
       setAudit(json.audit);
+      if (json.schemaAndCrossReturnAudit) setSchemaAudit(json.schemaAndCrossReturnAudit);
       if (json.errorLogSummary) setErrSummary(json.errorLogSummary);
       if (json.errorLogAdaptiveRules) setAdaptiveRules(json.errorLogAdaptiveRules);
       const firstActive = (json.audit?.headings || []).find((h: { count: number }) => h.count > 0);
@@ -164,6 +200,7 @@ export function GstMlExceptionsPanel({
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "ML training failed");
       setAudit(json.audit);
+      if (json.schemaAndCrossReturnAudit) setSchemaAudit(json.schemaAndCrossReturnAudit);
       if (json.errorLogSummary) setErrSummary(json.errorLogSummary);
       if (json.errorLogAdaptiveRules) setAdaptiveRules(json.errorLogAdaptiveRules);
       void loadErrorLog();
@@ -377,6 +414,23 @@ export function GstMlExceptionsPanel({
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab("SCHEMA_GL")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition ${
+              activeTab === "SCHEMA_GL"
+                ? "bg-[#4c3cce] text-white shadow-xs"
+                : "bg-white text-slate-700 border border-slate-200 hover:bg-indigo-50"
+            }`}
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            Schema, Cross-Return &amp; GL Watchdog
+            {schemaAudit && (schemaAudit.glIntegrity.imbalancedCount + schemaAudit.schemaViolations.invalidGstinCount + schemaAudit.schemaViolations.missingBoePortCount) > 0 && (
+              <span className="ml-0.5 rounded-full bg-amber-500 text-slate-950 px-1.5 py-0 text-[10px] font-mono font-bold">
+                {schemaAudit.glIntegrity.imbalancedCount + schemaAudit.schemaViolations.invalidGstinCount + schemaAudit.schemaViolations.missingBoePortCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab("ERROR_LOG")}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition ${
               activeTab === "ERROR_LOG"
@@ -409,7 +463,140 @@ export function GstMlExceptionsPanel({
         )}
       </div>
 
-      {activeTab === "ERROR_LOG" ? (
+      {activeTab === "SCHEMA_GL" ? (
+        <div className="p-4 space-y-4">
+          {!schemaAudit ? (
+            <div className="p-6 text-center text-slate-500 flex items-center justify-center gap-2">
+              <Loader2 className="h-4 w-4 animate-spin text-[#4c3cce]" /> Checking GL double-entry, filing schemas &amp; cross-return integrity...
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className={`rounded-lg border p-2.5 ${schemaAudit.glIntegrity.imbalancedCount === 0 ? "border-emerald-200 bg-emerald-50/70" : "border-rose-300 bg-rose-50"}`}>
+                  <div className="text-[10px] font-bold uppercase text-slate-600">GL Double-Entry (Dr = Cr)</div>
+                  <div className="font-mono font-extrabold text-sm mt-0.5 text-slate-900">
+                    {schemaAudit.glIntegrity.imbalancedCount === 0 ? "✓ 100% Balanced" : `${schemaAudit.glIntegrity.imbalancedCount} Imbalanced`}
+                  </div>
+                  <div className="text-[10px] text-slate-600">{schemaAudit.glIntegrity.postedCount.toLocaleString("en-IN")} posted vouchers</div>
+                </div>
+                <div className={`rounded-lg border p-2.5 ${schemaAudit.schemaViolations.invalidGstinCount === 0 ? "border-emerald-200 bg-emerald-50/70" : "border-rose-300 bg-rose-50"}`}>
+                  <div className="text-[10px] font-bold uppercase text-slate-600">GSTIN Checksum Schema</div>
+                  <div className="font-mono font-extrabold text-sm mt-0.5 text-slate-900">
+                    {schemaAudit.schemaViolations.invalidGstinCount === 0 ? "✓ All Valid" : `${schemaAudit.schemaViolations.invalidGstinCount} Invalid`}
+                  </div>
+                  <div className="text-[10px] text-slate-600">15-char mod-36 check</div>
+                </div>
+                <div className={`rounded-lg border p-2.5 ${schemaAudit.schemaViolations.missingBoePortCount === 0 ? "border-emerald-200 bg-emerald-50/70" : "border-amber-300 bg-amber-50"}`}>
+                  <div className="text-[10px] font-bold uppercase text-slate-600">Import BOE / Port Schema</div>
+                  <div className="font-mono font-extrabold text-sm mt-0.5 text-slate-900">
+                    {schemaAudit.schemaViolations.missingBoePortCount === 0 ? "✓ Complete" : `${schemaAudit.schemaViolations.missingBoePortCount} Missing`}
+                  </div>
+                  <div className="text-[10px] text-slate-600">BOE No. &amp; Port Code</div>
+                </div>
+                <div className={`rounded-lg border p-2.5 ${schemaAudit.schemaViolations.missingGstinTaxableCount === 0 ? "border-emerald-200 bg-emerald-50/70" : "border-amber-300 bg-amber-50"}`}>
+                  <div className="text-[10px] font-bold uppercase text-slate-600">Taxable Missing GSTIN</div>
+                  <div className="font-mono font-extrabold text-sm mt-0.5 text-slate-900">
+                    {schemaAudit.schemaViolations.missingGstinTaxableCount}
+                  </div>
+                  <div className="text-[10px] text-slate-600">review B2B vs URP</div>
+                </div>
+              </div>
+
+              {schemaAudit.schemaViolations.sampleInvalidGstins.length > 0 && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-900">
+                  <strong>Invalid GSTIN(s):</strong> <span className="font-mono">{schemaAudit.schemaViolations.sampleInvalidGstins.join(", ")}</span>
+                </div>
+              )}
+
+              <div className="rounded-xl border border-slate-200 overflow-x-auto">
+                <div className="bg-slate-50 px-3 py-2 font-bold text-slate-800 border-b border-slate-200">
+                  Cross-Return Integrity Matrix &amp; Static API Cache Lock (GSTR-1 / 2A / 2B / 3B)
+                </div>
+                <table className="w-full text-[11px] text-left">
+                  <thead className="bg-slate-50/80 text-[10px] uppercase text-slate-500 border-b border-slate-200">
+                    <tr>
+                      <th className="px-2.5 py-1.5">Return</th>
+                      <th className="px-2.5 py-1.5">Cache Policy</th>
+                      <th className="px-2.5 py-1.5 text-right">Periods</th>
+                      <th className="px-2.5 py-1.5 text-right">Portal Rows</th>
+                      <th className="px-2.5 py-1.5 text-right">Matched ✓</th>
+                      <th className="px-2.5 py-1.5 text-right">Period Diff</th>
+                      <th className="px-2.5 py-1.5 text-right">Mismatched</th>
+                      <th className="px-2.5 py-1.5 text-right">Portal Only</th>
+                      <th className="px-2.5 py-1.5 text-right">Match %</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {schemaAudit.crossReturnMatrix.map((m) => (
+                      <tr key={m.returnType} className="hover:bg-slate-50">
+                        <td className="px-2.5 py-1.5 font-mono font-bold text-[#4c3cce]">{m.returnType}</td>
+                        <td className="px-2.5 py-1.5">
+                          {m.isStaticLocked ? (
+                            <span className="rounded-full bg-emerald-100 border border-emerald-300 px-2 py-0.5 text-[9.5px] font-bold text-emerald-900">
+                              🔒 Static ({m.staticLockedPeriods} locked)
+                            </span>
+                          ) : (
+                            <span className="rounded-full bg-sky-100 border border-sky-300 px-2 py-0.5 text-[9.5px] font-bold text-sky-900">
+                              ↻ Dynamic (Live)
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-right font-mono">{m.periodsCovered}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono">{m.portalRows > 0 ? m.portalRows : `${m.snapshotCount} snap`}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono text-emerald-800 font-semibold">{m.reconciledCnt}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono text-purple-800">{m.periodDiffCnt}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono text-rose-700">{m.mismatchedCnt}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono text-amber-800">{m.portalOnlyCnt}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono font-bold">{m.matchRatePct}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {schemaAudit.gstr3bCrossChecks.length > 0 && (
+                <div className="rounded-xl border border-slate-200 overflow-x-auto max-h-64">
+                  <div className="bg-slate-50 px-3 py-2 font-bold text-slate-800 border-b border-slate-200">
+                    GSTR-3B Filed Summary vs GSTR-1 (Outward) &amp; GSTR-2B (ITC) Variance
+                  </div>
+                  <table className="w-full text-[11px] text-left">
+                    <thead className="bg-slate-50/80 text-[10px] uppercase text-slate-500 border-b border-slate-200 sticky top-0">
+                      <tr>
+                        <th className="px-2.5 py-1.5">Period</th>
+                        <th className="px-2.5 py-1.5 text-right">3B Outward Tax</th>
+                        <th className="px-2.5 py-1.5 text-right">GSTR-1 Tax</th>
+                        <th className="px-2.5 py-1.5 text-right">Out Diff</th>
+                        <th className="px-2.5 py-1.5 text-right">3B Net ITC</th>
+                        <th className="px-2.5 py-1.5 text-right">GSTR-2B Tax</th>
+                        <th className="px-2.5 py-1.5 text-right">ITC Diff</th>
+                        <th className="px-2.5 py-1.5 text-right">Paid (Cash)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {schemaAudit.gstr3bCrossChecks.map((r) => (
+                        <tr key={r.retPeriod} className="hover:bg-slate-50">
+                          <td className="px-2.5 py-1.5 font-mono font-bold">{r.retPeriod}</td>
+                          <td className="px-2.5 py-1.5 text-right font-mono">₹{fmtInr(r.outward3bTax)}</td>
+                          <td className="px-2.5 py-1.5 text-right font-mono">₹{fmtInr(r.gstr1Tax)}</td>
+                          <td className={`px-2.5 py-1.5 text-right font-mono font-bold ${Math.abs(r.outwardDiff) <= 10 ? "text-emerald-700" : "text-rose-700"}`}>
+                            ₹{fmtInr(r.outwardDiff)}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono">₹{fmtInr(r.itc3bNet)}</td>
+                          <td className="px-2.5 py-1.5 text-right font-mono">₹{fmtInr(r.gstr2bTax)}</td>
+                          <td className={`px-2.5 py-1.5 text-right font-mono font-bold ${Math.abs(r.itcDiff) <= 10 ? "text-emerald-700" : "text-amber-800"}`}>
+                            ₹{fmtInr(r.itcDiff)}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono text-slate-700">₹{fmtInr(r.paidCash)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      ) : activeTab === "ERROR_LOG" ? (
         <div className="p-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>

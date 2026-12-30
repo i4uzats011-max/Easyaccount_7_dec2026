@@ -452,6 +452,161 @@ export function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
   return out;
 }
 
+export interface Gstr3bFiledSummaryRow {
+  retPeriod: string;
+  fetchedAt: string;
+  sha256: string;
+  outwardTaxable: number;
+  outwardIgst: number;
+  outwardCgst: number;
+  outwardSgst: number;
+  outwardCess: number;
+  outwardTaxTotal: number;
+  rcmTaxTotal: number;
+  itcAvlImpgIgst: number;
+  itcAvlOtherTotal: number;
+  itcNetIgst: number;
+  itcNetCgst: number;
+  itcNetSgst: number;
+  itcNetCess: number;
+  itcNetTotal: number;
+  taxPayableIgst: number;
+  taxPayableCgst: number;
+  taxPayableSgst: number;
+  taxPaidItcTotal: number;
+  taxPaidCashTotal: number;
+}
+
+function n2(v: unknown): number {
+  const num = Number(v ?? 0);
+  return Number.isFinite(num) ? Number(num.toFixed(2)) : 0;
+}
+
+/**
+ * Loads the latest SHA-256 verified filed GSTR-3B summary snapshot per month from PostgreSQL.
+ */
+export async function getLatestGstr3bSummaries(
+  tenantId: string,
+  entityId: string | null
+): Promise<Gstr3bFiledSummaryRow[]> {
+  if (!UUID_RE.test(tenantId)) return [];
+  if (entityId && !UUID_RE.test(entityId)) return [];
+  try {
+    await ensureGstPortalSnapshotsTable();
+    const entCond = entityId ? sql`AND entity_id = ${entityId}::uuid` : sql``;
+    const res = await db.execute(sql`
+      SELECT DISTINCT ON (ret_period)
+        ret_period, payload_sha256, created_at, response_json
+      FROM gst_portal_api_snapshots
+      WHERE tenant_id = ${tenantId}::uuid
+        ${entCond}
+        AND return_type = 'GSTR3B'
+        AND ok = true
+        AND http_status = 200
+        AND is_test_mode = false
+        AND ret_period ~ '^(0[1-9]|1[0-2])[0-9]{4}$'
+      ORDER BY ret_period, created_at DESC
+    `);
+    const rows = Array.isArray(res)
+      ? (res as Array<Record<string, unknown>>)
+      : (res as { rows?: Array<Record<string, unknown>> })?.rows ?? [];
+
+    const out: Gstr3bFiledSummaryRow[] = [];
+    for (const r of rows) {
+      const rp = String(r.ret_period || "").trim();
+      const raw = (r.response_json && typeof r.response_json === "object"
+        ? r.response_json
+        : {}) as Record<string, unknown>;
+      const dataObj = (raw.data && typeof raw.data === "object"
+        ? raw.data
+        : raw) as Record<string, unknown>;
+      const sup = (dataObj.sup_details && typeof dataObj.sup_details === "object"
+        ? dataObj.sup_details
+        : {}) as Record<string, Record<string, unknown>>;
+      const osup = sup.osup_det || {};
+      const osupZero = sup.osup_zero || {};
+      const isupRev = sup.isup_rev || {};
+      const itcElg = (dataObj.itc_elg && typeof dataObj.itc_elg === "object"
+        ? dataObj.itc_elg
+        : {}) as Record<string, unknown>;
+      const itcAvl = Array.isArray(itcElg.itc_avl)
+        ? (itcElg.itc_avl as Array<Record<string, unknown>>)
+        : [];
+      const itcNet = (itcElg.itc_net && typeof itcElg.itc_net === "object"
+        ? itcElg.itc_net
+        : {}) as Record<string, unknown>;
+      const txPmt = (dataObj.tx_pmt && typeof dataObj.tx_pmt === "object"
+        ? dataObj.tx_pmt
+        : {}) as Record<string, unknown>;
+      const netPayArr = Array.isArray(txPmt.net_tax_pay)
+        ? (txPmt.net_tax_pay as Array<Record<string, Record<string, unknown>>>)
+        : [];
+      const pditc = (txPmt.pditc && typeof txPmt.pditc === "object"
+        ? txPmt.pditc
+        : {}) as Record<string, unknown>;
+      const pdcash = Array.isArray(txPmt.pdcash)
+        ? (txPmt.pdcash as Array<Record<string, Record<string, unknown>>>)
+        : [];
+
+      const impgItem = itcAvl.find((x) => String(x?.ty || "").toUpperCase() === "IMPG");
+      const othItem = itcAvl.find((x) => String(x?.ty || "").toUpperCase() === "OTH");
+      const payRow = netPayArr[0] || {};
+      const cashSum = pdcash.reduce(
+        (s, p) =>
+          s + n2(p?.igst?.tx) + n2(p?.cgst?.tx) + n2(p?.sgst?.tx) + n2(p?.cess?.tx),
+        0
+      );
+      const itcPaidSum =
+        n2(pditc.i_pdi) +
+        n2(pditc.i_pdc) +
+        n2(pditc.i_pds) +
+        n2(pditc.c_pdi) +
+        n2(pditc.c_pdc) +
+        n2(pditc.s_pdi) +
+        n2(pditc.s_pds) +
+        n2(pditc.cs_pdcs);
+
+      const outwardIgst = n2(osup.iamt) + n2(osupZero.iamt);
+      const outwardCgst = n2(osup.camt);
+      const outwardSgst = n2(osup.samt);
+      const outwardCess = n2(osup.csamt) + n2(osupZero.csamt);
+
+      out.push({
+        retPeriod: rp,
+        fetchedAt: String(r.created_at || ""),
+        sha256: String(r.payload_sha256 || "").slice(0, 16),
+        outwardTaxable: n2(n2(osup.txval) + n2(osupZero.txval)),
+        outwardIgst,
+        outwardCgst,
+        outwardSgst,
+        outwardCess,
+        outwardTaxTotal: n2(outwardIgst + outwardCgst + outwardSgst + outwardCess),
+        rcmTaxTotal: n2(n2(isupRev.iamt) + n2(isupRev.camt) + n2(isupRev.samt) + n2(isupRev.csamt)),
+        itcAvlImpgIgst: n2(impgItem?.iamt),
+        itcAvlOtherTotal: n2(n2(othItem?.iamt) + n2(othItem?.camt) + n2(othItem?.samt) + n2(othItem?.csamt)),
+        itcNetIgst: n2(itcNet.iamt),
+        itcNetCgst: n2(itcNet.camt),
+        itcNetSgst: n2(itcNet.samt),
+        itcNetCess: n2(itcNet.csamt),
+        itcNetTotal: n2(n2(itcNet.iamt) + n2(itcNet.camt) + n2(itcNet.samt) + n2(itcNet.csamt)),
+        taxPayableIgst: n2(payRow.igst?.tx),
+        taxPayableCgst: n2(payRow.cgst?.tx),
+        taxPayableSgst: n2(payRow.sgst?.tx),
+        taxPaidItcTotal: n2(itcPaidSum),
+        taxPaidCashTotal: n2(cashSum),
+      });
+    }
+
+    return out.sort((a, b) => {
+      const ka = Number(a.retPeriod.slice(2, 6)) * 12 + Number(a.retPeriod.slice(0, 2));
+      const kb = Number(b.retPeriod.slice(2, 6)) * 12 + Number(b.retPeriod.slice(0, 2));
+      return kb - ka;
+    });
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Returns verified static return periods (`GSTR1`, `GSTR2B`, `GSTR3B`) already stored
  * intact in PostgreSQL so paid live GSP API calls are skipped automatically.
@@ -561,21 +716,65 @@ export async function persistPortalReturnRowsToDb(params: {
     return { persisted: true, insertedCount: 0, matchedCount: 0, sections };
   }
 
-  const bookVouchers = await db
-    .select({
-      id: vouchers.id,
-      party_gstin: vouchers.party_gstin,
-      supplier_invoice_no: vouchers.supplier_invoice_no,
-      voucher_number: vouchers.voucher_number,
-      bill_of_entry_no: vouchers.bill_of_entry_no,
-      is_import: vouchers.is_import,
-      assessable_value: vouchers.assessable_value,
-      taxable_amount: vouchers.taxable_amount,
-      gst_amount: vouchers.gst_amount,
-      posting_date: vouchers.posting_date,
-    })
-    .from(vouchers)
-    .where(and(eq(vouchers.tenant_id, params.tenantId), eq(vouchers.entity_id, params.entityId), eq(vouchers.status, "POSTED")));
+  const [bookVouchers, glTaxRes] = await Promise.all([
+    db
+      .select({
+        id: vouchers.id,
+        party_gstin: vouchers.party_gstin,
+        supplier_invoice_no: vouchers.supplier_invoice_no,
+        voucher_number: vouchers.voucher_number,
+        bill_of_entry_no: vouchers.bill_of_entry_no,
+        is_import: vouchers.is_import,
+        assessable_value: vouchers.assessable_value,
+        taxable_amount: vouchers.taxable_amount,
+        gst_amount: vouchers.gst_amount,
+        posting_date: vouchers.posting_date,
+      })
+      .from(vouchers)
+      .where(and(eq(vouchers.tenant_id, params.tenantId), eq(vouchers.entity_id, params.entityId), eq(vouchers.status, "POSTED"))),
+    db
+      .execute(sql`
+        SELECT v.id,
+          COALESCE(SUM(CASE WHEN coa.name ~* '\\migst\\M' AND (coa.sub_group ~* '(duties|tax|gst)' OR coa.name ~* '(input|output|igst\\s*\\d)') THEN GREATEST(jl.debit, jl.credit) ELSE 0 END), 0)::text AS igst,
+          COALESCE(SUM(CASE WHEN coa.name ~* '\\mcgst\\M' AND (coa.sub_group ~* '(duties|tax|gst)' OR coa.name ~* '(input|output|cgst\\s*\\d)') THEN GREATEST(jl.debit, jl.credit) ELSE 0 END), 0)::text AS cgst,
+          COALESCE(SUM(CASE WHEN coa.name ~* '\\m(sgst|utgst)\\M' AND (coa.sub_group ~* '(duties|tax|gst)' OR coa.name ~* '(input|output|sgst\\s*\\d|utgst\\s*\\d)') THEN GREATEST(jl.debit, jl.credit) ELSE 0 END), 0)::text AS sgst,
+          COALESCE(SUM(CASE WHEN coa.name ~* '\\mcess\\M' AND (coa.sub_group ~* '(duties|tax|gst)' OR coa.name ~* '(input|output|cess)') THEN GREATEST(jl.debit, jl.credit) ELSE 0 END), 0)::text AS cess,
+          COALESCE(SUM(CASE WHEN (coa.account_group IN ('EXPENSE','REVENUE') OR coa.sub_group ~* '(fixed asset|purchase|sales)') AND coa.name !~* 'round\\s*off' AND coa.name !~* '\\m(igst|cgst|sgst|utgst|cess)\\M' THEN GREATEST(jl.debit, jl.credit) ELSE 0 END), 0)::text AS base_amt
+        FROM vouchers v
+        INNER JOIN journal_lines jl ON jl.voucher_id = v.id
+        INNER JOIN chart_of_accounts coa ON coa.id = jl.account_id
+        WHERE v.tenant_id = ${params.tenantId}::uuid
+          AND v.entity_id = ${params.entityId}::uuid
+          AND v.status = 'POSTED'
+          AND COALESCE(v.gst_amount, 0) = 0
+          AND v.is_import = false
+          AND v.voucher_type IN ('SALES','PURCHASE','CREDIT_NOTE','DEBIT_NOTE','EXPENSE','JOURNAL')
+        GROUP BY v.id
+        HAVING COALESCE(SUM(CASE WHEN coa.name ~* '\\m(igst|cgst|sgst|utgst|cess)\\M' AND (coa.sub_group ~* '(duties|tax|gst)' OR coa.name ~* '(input|output|\\m(igst|cgst|sgst|utgst)\\s*\\d)') THEN GREATEST(jl.debit, jl.credit) ELSE 0 END), 0) > 0
+      `)
+      .catch(() => ({ rows: [] })),
+  ]);
+
+  const glTaxSplitMap = new Map<string, { taxable: number; taxTotal: number }>();
+  const glRows = Array.isArray(glTaxRes)
+    ? (glTaxRes as Array<Record<string, unknown>>)
+    : (glTaxRes as { rows?: Array<Record<string, unknown>> })?.rows ?? [];
+  for (const gr of glRows) {
+    const taxTotal = Number(
+      (
+        Number(gr.igst || 0) +
+        Number(gr.cgst || 0) +
+        Number(gr.sgst || 0) +
+        Number(gr.cess || 0)
+      ).toFixed(2)
+    );
+    if (taxTotal > 0) {
+      glTaxSplitMap.set(String(gr.id), {
+        taxable: Number(Number(gr.base_amt || 0).toFixed(2)),
+        taxTotal,
+      });
+    }
+  }
 
   let insertedCount = 0;
   let matchedCount = 0;
@@ -626,13 +825,19 @@ export async function persistPortalReturnRowsToDb(params: {
         matchedCount++;
         const isImpRow =
           row.section === "IMPG" || row.section === "IMPGSEZ" || Boolean(match.is_import || match.bill_of_entry_no);
+        const glFallback = !isImpRow && Number(match.gst_amount || 0) === 0 ? glTaxSplitMap.get(match.id) : undefined;
         const matchTaxable =
           isImpRow && Number(match.assessable_value || 0) > 0
             ? Number(match.assessable_value)
-            : Number(match.taxable_amount || 0);
+            : glFallback
+              ? glFallback.taxable > 0
+                ? glFallback.taxable
+                : Math.max(0, Number(match.taxable_amount || 0) - glFallback.taxTotal)
+              : Number(match.taxable_amount || 0);
+        const matchTax = glFallback ? glFallback.taxTotal : Number(match.gst_amount || 0);
         const diffTaxable = Math.abs(Math.abs(matchTaxable) - Math.abs(row.txval));
         const diffTax = Math.abs(
-          Math.abs(Number(match.gst_amount || 0)) - Math.abs(row.iamt + row.camt + row.samt + row.csamt)
+          Math.abs(matchTax) - Math.abs(row.iamt + row.camt + row.samt + row.csamt)
         );
         const vPeriod = toMmYyyy(match.posting_date);
         reconStatus =
