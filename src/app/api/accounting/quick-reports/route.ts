@@ -1760,7 +1760,7 @@ export async function GET(request: Request) {
 
     // ── 5. EXCEPTIONS SUMMARY (SQL counts only across ALL 57k+ vouchers & 21k+ items) ──
     if (mode === "exceptions_summary") {
-      const [vxRes, stkRes, nlRes, dupRes] = await Promise.all([
+      const [vxRes, stkRes, nlRes, dupRes, msmeRes] = await Promise.all([
         db.execute(sql`
           SELECT
             COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type IN ('SALES','PURCHASE') AND ABS(COALESCE(v.total_amount::numeric,0)) >= 50000 AND COALESCE(v.eway_bill_no,'') = '')::int AS missing_eway,
@@ -1808,12 +1808,24 @@ export async function GET(request: Request) {
             HAVING COUNT(*) > 1
           ) d
         `),
+        db.execute(sql`
+          SELECT COUNT(*)::int AS msme_not_linked
+          FROM party_profiles p
+          WHERE p.tenant_id = ${tenantId}::uuid
+            AND ${entityIds.length > 0 ? sql`(p.entity_id IS NULL OR p.entity_id = ANY(${sql.raw(`ARRAY[${entityIds.map((id) => `'${id}'::uuid`).join(",")}]`)}))` : sql`TRUE`}
+            AND p.party_type IN ('VENDOR', 'BOTH')
+            AND LOWER(COALESCE(TRIM(p.gst_registration_type), '')) <> 'overseas'
+            AND LOWER(COALESCE(TRIM(p.country_of_residence), 'india')) IN ('', 'india')
+            AND COALESCE(TRIM(p.udyam_reg_no), '') = ''
+            AND LOWER(COALESCE(TRIM(p.msme_enterprise_type), 'unknown')) IN ('', 'unknown')
+        `),
       ]);
 
       const vx = rowsOf(vxRes)[0] ?? {};
       const st = rowsOf(stkRes)[0] ?? {};
       const nl = rowsOf(nlRes)[0] ?? {};
       const dp = rowsOf(dupRes)[0] ?? {};
+      const ms = rowsOf(msmeRes)[0] ?? {};
 
       const counts = {
         negative_stock: Number(st.negative_stock || 0),
@@ -1823,6 +1835,7 @@ export async function GET(request: Request) {
         missing_supplier_inv: Number(vx.missing_supp_inv || 0),
         duplicate_supplier_inv: Number(dp.duplicate_supp_inv || 0),
         doc_not_linked: Number(vx.doc_not_linked || 0),
+        msme_not_linked: Number(ms.msme_not_linked || 0),
         uncertain_gst: Number(vx.uncertain_gst || 0),
         missing_hsn: Number(st.missing_hsn || 0),
         optional: Number(vx.optional_vch || 0),
@@ -1978,6 +1991,84 @@ export async function GET(request: Request) {
         return NextResponse.json({ ok: true, category, page, pageSize, totalCount: Number(rowsOf(cntRes)[0]?.cnt || 0), rows: items });
       }
 
+      if (category === "msme_not_linked") {
+        const pEntCond =
+          entityIds.length > 0
+            ? sql`(p.entity_id IS NULL OR p.entity_id = ANY(${sql.raw(`ARRAY[${entityIds.map((id) => `'${id}'::uuid`).join(",")}]`)}))`
+            : sql`TRUE`;
+        const sCond = search
+          ? sql`(p.name ILIKE ${searchPat} OR p.gstin ILIKE ${searchPat} OR p.pan ILIKE ${searchPat} OR p.phone ILIKE ${searchPat} OR p.email ILIKE ${searchPat})`
+          : sql`TRUE`;
+        const [cntRes, listRes] = await Promise.all([
+          db.execute(sql`
+            SELECT COUNT(*)::int AS cnt
+            FROM party_profiles p
+            WHERE p.tenant_id = ${tenantId}::uuid AND ${pEntCond}
+              AND p.party_type IN ('VENDOR', 'BOTH')
+              AND LOWER(COALESCE(TRIM(p.gst_registration_type), '')) <> 'overseas'
+              AND LOWER(COALESCE(TRIM(p.country_of_residence), 'india')) IN ('', 'india')
+              AND COALESCE(TRIM(p.udyam_reg_no), '') = ''
+              AND LOWER(COALESCE(TRIM(p.msme_enterprise_type), 'unknown')) IN ('', 'unknown')
+              AND ${sCond}
+          `),
+          db.execute(sql`
+            SELECT
+              p.id,
+              p.name,
+              p.party_type,
+              p.gstin,
+              p.pan,
+              p.phone,
+              p.email,
+              p.payment_terms_days,
+              COALESCE(e.company_code, '') AS entity_code,
+              COALESCE(vs.vch_cnt, 0)::int AS pur_cnt,
+              COALESCE(vs.sum_amt, 0)::numeric(18,2) AS pur_amt,
+              COALESCE(vs.last_dt, '') AS last_dt
+            FROM party_profiles p
+            LEFT JOIN entities e ON e.id = p.entity_id
+            LEFT JOIN LATERAL (
+              SELECT COUNT(*)::int AS vch_cnt, SUM(ABS(v.total_amount::numeric)) AS sum_amt, MAX(v.posting_date) AS last_dt
+              FROM vouchers v
+              WHERE v.tenant_id = ${tenantId}::uuid
+                AND v.status = 'POSTED'
+                AND v.voucher_type = 'PURCHASE'
+                AND (
+                  (COALESCE(p.gstin,'') <> '' AND UPPER(TRIM(v.party_gstin)) = UPPER(TRIM(p.gstin)))
+                  OR UPPER(TRIM(v.party_name)) = UPPER(TRIM(p.name))
+                )
+            ) vs ON true
+            WHERE p.tenant_id = ${tenantId}::uuid AND ${pEntCond}
+              AND p.party_type IN ('VENDOR', 'BOTH')
+              AND LOWER(COALESCE(TRIM(p.gst_registration_type), '')) <> 'overseas'
+              AND LOWER(COALESCE(TRIM(p.country_of_residence), 'india')) IN ('', 'india')
+              AND COALESCE(TRIM(p.udyam_reg_no), '') = ''
+              AND LOWER(COALESCE(TRIM(p.msme_enterprise_type), 'unknown')) IN ('', 'unknown')
+              AND ${sCond}
+            ORDER BY pur_amt DESC, p.name ASC
+            LIMIT ${rowLimit} OFFSET ${rowOffset}
+          `),
+        ]);
+        const items = rowsOf(listRes).map((r) => ({
+          id: String(r.id),
+          kind: "PARTY",
+          title: String(r.name || "Vendor"),
+          subText: `${String(r.party_type || "VENDOR")}${r.gstin ? ` • GSTIN ${String(r.gstin)}` : ""}${r.pan ? ` • PAN ${String(r.pan)}` : ""}${r.phone ? ` • Mob ${String(r.phone)}` : ""}${r.email ? ` • ${String(r.email)}` : ""} • ${Number(r.pur_cnt || 0)} Purchase bill(s) • Terms ${Number(r.payment_terms_days || 30)}d`,
+          entityCode: String(r.entity_code || ""),
+          date: String(r.last_dt || ""),
+          metric: `₹${Math.abs(Number(r.pur_amt || 0)).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          amount: Number(r.pur_amt || 0),
+        }));
+        if (exportCsv) {
+          return csvResponse(
+            `Exception_msme_not_linked_${today}.csv`,
+            ["Vendor Name", "Details (GSTIN/PAN/Contact/Purchases)", "Entity", "Last Purchase Date", "Total Purchase Value"],
+            items.map((x) => [x.title, x.subText, x.entityCode, x.date, x.metric])
+          );
+        }
+        return NextResponse.json({ ok: true, category, page, pageSize, totalCount: Number(rowsOf(cntRes)[0]?.cnt || 0), rows: items });
+      }
+
       // Voucher-based exceptions
       let vCond: SQL;
       switch (category) {
@@ -2047,6 +2138,230 @@ export async function GET(request: Request) {
         );
       }
       return NextResponse.json({ ok: true, category, page, pageSize, totalCount: Number(rowsOf(cntRes)[0]?.cnt || 0), rows: items });
+    }
+
+    // ── 7. 3-BUCKET DOCUMENT AUDIT REPORT (System Auto-Linked | User Linked | Unlinked) × (Transaction-wise | Party-wise) ──
+    if (mode === "doc_audit") {
+      const bucketRaw = (url.searchParams.get("bucket") || "system_linked").toLowerCase();
+      const bucket: "system_linked" | "user_linked" | "unlinked" =
+        bucketRaw === "user_linked"
+          ? "user_linked"
+          : bucketRaw === "unlinked"
+            ? "unlinked"
+            : "system_linked";
+      const groupBy: "transaction" | "party" =
+        (url.searchParams.get("groupBy") || "transaction").toLowerCase() === "party" ? "party" : "transaction";
+      const partyFilter = (url.searchParams.get("partyFilter") || "").trim();
+      const vchTypeFilter = (url.searchParams.get("vchType") || "ALL").trim().toUpperCase();
+
+      const countsRes = await db.execute(sql`
+        SELECT
+          (SELECT COUNT(DISTINCT va.voucher_id)::int FROM voucher_attachments va
+            JOIN vouchers vx ON vx.id = va.voucher_id AND vx.tenant_id = va.tenant_id AND vx.status = 'POSTED'
+            WHERE va.tenant_id = ${tenantId}::uuid AND COALESCE(va.link_source,'USER') = 'SYSTEM'
+              AND ${entityIds.length > 0 ? sql`vx.entity_id = ANY(${sql.raw(`ARRAY[${entityIds.map((id) => `'${id}'::uuid`).join(",")}]`)})` : sql`TRUE`}) AS sys_vch,
+          (SELECT COUNT(*)::int FROM voucher_attachments va
+            JOIN vouchers vx ON vx.id = va.voucher_id AND vx.tenant_id = va.tenant_id AND vx.status = 'POSTED'
+            WHERE va.tenant_id = ${tenantId}::uuid AND COALESCE(va.link_source,'USER') = 'SYSTEM'
+              AND ${entityIds.length > 0 ? sql`vx.entity_id = ANY(${sql.raw(`ARRAY[${entityIds.map((id) => `'${id}'::uuid`).join(",")}]`)})` : sql`TRUE`}) AS sys_files,
+          (SELECT COUNT(DISTINCT va.voucher_id)::int FROM voucher_attachments va
+            JOIN vouchers vx ON vx.id = va.voucher_id AND vx.tenant_id = va.tenant_id AND vx.status = 'POSTED'
+            WHERE va.tenant_id = ${tenantId}::uuid AND COALESCE(va.link_source,'USER') = 'USER'
+              AND ${entityIds.length > 0 ? sql`vx.entity_id = ANY(${sql.raw(`ARRAY[${entityIds.map((id) => `'${id}'::uuid`).join(",")}]`)})` : sql`TRUE`}) AS usr_vch,
+          (SELECT COUNT(*)::int FROM voucher_attachments va
+            JOIN vouchers vx ON vx.id = va.voucher_id AND vx.tenant_id = va.tenant_id AND vx.status = 'POSTED'
+            WHERE va.tenant_id = ${tenantId}::uuid AND COALESCE(va.link_source,'USER') = 'USER'
+              AND ${entityIds.length > 0 ? sql`vx.entity_id = ANY(${sql.raw(`ARRAY[${entityIds.map((id) => `'${id}'::uuid`).join(",")}]`)})` : sql`TRUE`}) AS usr_files,
+          (SELECT COUNT(*)::int FROM vouchers v
+            WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND v.status = 'POSTED'
+              AND v.voucher_type NOT IN ('SALES','PAYMENT','RECEIPT','CONTRA','BANK','STOCK_JOURNAL','PHYSICAL_STOCK')
+              AND NOT EXISTS (SELECT 1 FROM voucher_attachments va WHERE va.voucher_id = v.id AND va.tenant_id = ${tenantId}::uuid)) AS unlinked_vch
+      `);
+      const cRow = rowsOf(countsRes)[0] ?? {};
+      const counts = {
+        systemLinkedVouchers: Number(cRow.sys_vch || 0),
+        systemLinkedFiles: Number(cRow.sys_files || 0),
+        userLinkedVouchers: Number(cRow.usr_vch || 0),
+        userLinkedFiles: Number(cRow.usr_files || 0),
+        unlinkedVouchers: Number(cRow.unlinked_vch || 0),
+      };
+
+      const bucketCond: SQL =
+        bucket === "system_linked"
+          ? sql`EXISTS (SELECT 1 FROM voucher_attachments va WHERE va.voucher_id = v.id AND va.tenant_id = ${tenantId}::uuid AND COALESCE(va.link_source,'USER') = 'SYSTEM')`
+          : bucket === "user_linked"
+            ? sql`EXISTS (SELECT 1 FROM voucher_attachments va WHERE va.voucher_id = v.id AND va.tenant_id = ${tenantId}::uuid AND COALESCE(va.link_source,'USER') = 'USER')`
+            : sql`v.voucher_type NOT IN ('SALES','PAYMENT','RECEIPT','CONTRA','BANK','STOCK_JOURNAL','PHYSICAL_STOCK') AND NOT EXISTS (SELECT 1 FROM voucher_attachments va WHERE va.voucher_id = v.id AND va.tenant_id = ${tenantId}::uuid)`;
+
+      const vtCond: SQL =
+        vchTypeFilter && vchTypeFilter !== "ALL"
+          ? sql`v.voucher_type = ${vchTypeFilter}`
+          : sql`TRUE`;
+      const pCond: SQL = partyFilter
+        ? sql`COALESCE(NULLIF(TRIM(v.party_name), ''), '(No Party)') = ${partyFilter}`
+        : sql`TRUE`;
+      const sCond: SQL = search
+        ? sql`(v.party_name ILIKE ${searchPat} OR v.party_gstin ILIKE ${searchPat} OR v.voucher_number ILIKE ${searchPat} OR v.supplier_invoice_no ILIKE ${searchPat} OR v.bill_of_entry_no ILIKE ${searchPat} OR v.voucher_type ILIKE ${searchPat})`
+        : sql`TRUE`;
+
+      const rowLimit = exportCsv ? 5000 : pageSize;
+      const rowOffset = exportCsv ? 0 : offset;
+
+      if (groupBy === "party") {
+        const srcFilterSql =
+          bucket === "system_linked"
+            ? sql`AND COALESCE(va.link_source,'USER') = 'SYSTEM'`
+            : bucket === "user_linked"
+              ? sql`AND COALESCE(va.link_source,'USER') = 'USER'`
+              : sql``;
+        const [cntRes, listRes] = await Promise.all([
+          db.execute(sql`
+            SELECT COUNT(*)::int AS cnt FROM (
+              SELECT COALESCE(NULLIF(TRIM(v.party_name), ''), '(No Party)') AS pname,
+                     COALESCE(NULLIF(TRIM(v.party_gstin), ''), '') AS pgstin
+              FROM vouchers v
+              WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND v.status = 'POSTED'
+                AND ${bucketCond} AND ${vtCond} AND ${pCond} AND ${sCond}
+              GROUP BY 1, 2
+            ) g
+          `),
+          db.execute(sql`
+            SELECT
+              COALESCE(NULLIF(TRIM(v.party_name), ''), '(No Party)') AS party_name,
+              COALESCE(NULLIF(TRIM(v.party_gstin), ''), '') AS party_gstin,
+              COUNT(DISTINCT v.id)::int AS voucher_count,
+              COALESCE(SUM(CASE WHEN va.id IS NOT NULL THEN 1 ELSE 0 END), 0)::int AS doc_count,
+              SUM(ABS(COALESCE(v.total_amount::numeric, 0)) / GREATEST(COALESCE(vc.att_cnt, 1), 1))::numeric(18,2) AS total_amount,
+              MIN(v.posting_date) AS min_date,
+              MAX(v.posting_date) AS max_date,
+              STRING_AGG(DISTINCT COALESCE(e.company_code,''), ', ') AS entity_codes,
+              STRING_AGG(DISTINCT v.voucher_type, ', ') AS voucher_types
+            FROM vouchers v
+            LEFT JOIN entities e ON e.id = v.entity_id
+            LEFT JOIN LATERAL (
+              SELECT COUNT(*)::int AS att_cnt FROM voucher_attachments va2
+              WHERE va2.voucher_id = v.id AND va2.tenant_id = ${tenantId}::uuid
+            ) vc ON true
+            LEFT JOIN voucher_attachments va ON va.voucher_id = v.id AND va.tenant_id = ${tenantId}::uuid ${srcFilterSql}
+            WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND v.status = 'POSTED'
+              AND ${bucketCond} AND ${vtCond} AND ${pCond} AND ${sCond}
+            GROUP BY 1, 2
+            ORDER BY voucher_count DESC, total_amount DESC
+            LIMIT ${rowLimit} OFFSET ${rowOffset}
+          `),
+        ]);
+        const partyRows = rowsOf(listRes).map((r) => ({
+          partyName: String(r.party_name || "(No Party)"),
+          partyGstin: String(r.party_gstin || ""),
+          voucherCount: Number(r.voucher_count || 0),
+          docCount: Number(r.doc_count || 0),
+          totalAmount: Number(r.total_amount || 0),
+          minDate: String(r.min_date || ""),
+          maxDate: String(r.max_date || ""),
+          entityCodes: String(r.entity_codes || ""),
+          voucherTypes: String(r.voucher_types || ""),
+        }));
+        if (exportCsv) {
+          return csvResponse(
+            `DocAudit_${bucket}_PartyWise_${today}.csv`,
+            ["Party Name", "GSTIN", "Entities", "Voucher Types", "Vouchers", "Docs Linked", "Total Amount", "From Date", "To Date"],
+            partyRows.map((x) => [x.partyName, x.partyGstin, x.entityCodes, x.voucherTypes, x.voucherCount, x.docCount, x.totalAmount.toFixed(2), x.minDate, x.maxDate])
+          );
+        }
+        return NextResponse.json({
+          ok: true,
+          mode: "doc_audit",
+          bucket,
+          groupBy,
+          counts,
+          page,
+          pageSize,
+          totalCount: Number(rowsOf(cntRes)[0]?.cnt || 0),
+          partyRows,
+        });
+      }
+
+      // Transaction-wise view
+      const srcFilterJoin =
+        bucket === "system_linked"
+          ? sql`AND COALESCE(va.link_source,'USER') = 'SYSTEM'`
+          : bucket === "user_linked"
+            ? sql`AND COALESCE(va.link_source,'USER') = 'USER'`
+            : sql``;
+      const [cntRes, listRes] = await Promise.all([
+        db.execute(sql`
+          SELECT COUNT(*)::int AS cnt
+          FROM vouchers v
+          WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND v.status = 'POSTED'
+            AND ${bucketCond} AND ${vtCond} AND ${pCond} AND ${sCond}
+        `),
+        db.execute(sql`
+          SELECT
+            v.id,
+            v.posting_date,
+            v.voucher_type,
+            v.voucher_number,
+            v.supplier_invoice_no,
+            v.bill_of_entry_no,
+            v.party_name,
+            v.party_gstin,
+            v.total_amount::numeric AS total_amount,
+            COALESCE(e.company_code, '') AS entity_code,
+            COALESCE((
+              SELECT JSON_AGG(
+                JSON_BUILD_OBJECT(
+                  'id', va.id,
+                  'fileName', va.file_name,
+                  'url', va.web_view_link,
+                  'linkSource', COALESCE(va.link_source, 'USER')
+                ) ORDER BY va.created_at DESC
+              )
+              FROM voucher_attachments va
+              WHERE va.voucher_id = v.id AND va.tenant_id = ${tenantId}::uuid ${srcFilterJoin}
+            ), '[]'::json) AS docs_json
+          FROM vouchers v
+          LEFT JOIN entities e ON e.id = v.entity_id
+          WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND v.status = 'POSTED'
+            AND ${bucketCond} AND ${vtCond} AND ${pCond} AND ${sCond}
+          ORDER BY v.posting_date DESC, v.created_at DESC
+          LIMIT ${rowLimit} OFFSET ${rowOffset}
+        `),
+      ]);
+      const txRows = rowsOf(listRes).map((r) => {
+        const docs = Array.isArray(r.docs_json) ? (r.docs_json as Array<{ id: string; fileName: string; url: string; linkSource: string }>) : [];
+        return {
+          id: String(r.id),
+          postingDate: String(r.posting_date || ""),
+          voucherType: String(r.voucher_type || ""),
+          voucherNumber: String(r.voucher_number || ""),
+          supplierInvoiceNo: String(r.supplier_invoice_no || ""),
+          billOfEntryNo: String(r.bill_of_entry_no || ""),
+          partyName: String(r.party_name || ""),
+          partyGstin: String(r.party_gstin || ""),
+          totalAmount: Number(r.total_amount || 0),
+          entityCode: String(r.entity_code || ""),
+          docCount: docs.length,
+          docs,
+        };
+      });
+      if (exportCsv) {
+        return csvResponse(
+          `DocAudit_${bucket}_TransactionWise_${today}.csv`,
+          ["Date", "Entity", "Type", "Voucher No", "Supplier Inv#", "BOE#", "Party", "GSTIN", "Amount", "Doc Count", "Files"],
+          txRows.map((x) => [x.postingDate, x.entityCode, x.voucherType, x.voucherNumber, x.supplierInvoiceNo, x.billOfEntryNo, x.partyName, x.partyGstin, x.totalAmount.toFixed(2), x.docCount, x.docs.map((d) => d.fileName).join(" | ")])
+        );
+      }
+      return NextResponse.json({
+        ok: true,
+        mode: "doc_audit",
+        bucket,
+        groupBy,
+        counts,
+        page,
+        pageSize,
+        totalCount: Number(rowsOf(cntRes)[0]?.cnt || 0),
+        txRows,
+      });
     }
 
     return NextResponse.json({ error: `Unsupported quick-reports mode: ${mode}` }, { status: 400 });

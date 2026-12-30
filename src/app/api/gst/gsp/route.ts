@@ -130,6 +130,7 @@ async function persistOfficialEwbPdfToDb(params: {
         folder_path: stored.relativePath,
         web_view_link: webViewLink,
         verified: true,
+        link_source: "SYSTEM",
         created_at: new Date(),
       })
       .where(eq(voucherAttachments.id, attId));
@@ -147,6 +148,7 @@ async function persistOfficialEwbPdfToDb(params: {
       folder_path: stored.relativePath,
       web_view_link: webViewLink,
       verified: true,
+      link_source: "SYSTEM",
     });
   }
 

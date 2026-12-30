@@ -299,6 +299,9 @@ export async function ensureErpSchemaReady() {
           ON master_documents (tenant_id, master_kind, master_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_voucher_attachments_tenant_voucher
           ON voucher_attachments (tenant_id, voucher_id);
+        ALTER TABLE voucher_attachments ADD COLUMN IF NOT EXISTS link_source text NOT NULL DEFAULT 'USER';
+        CREATE INDEX IF NOT EXISTS idx_voucher_attachments_tenant_source
+          ON voucher_attachments (tenant_id, link_source, voucher_id);
       `);
     } catch (rbacTrgmErr) {
       console.warn("[ensureErpSchemaReady audit/trgm optional skip]", rbacTrgmErr instanceof Error ? rbacTrgmErr.message : rbacTrgmErr);
@@ -1199,6 +1202,9 @@ export async function ensureErpSchemaReady() {
           ON master_documents (tenant_id, master_kind, master_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_voucher_attachments_tenant_voucher
           ON voucher_attachments (tenant_id, voucher_id);
+        ALTER TABLE voucher_attachments ADD COLUMN IF NOT EXISTS link_source text NOT NULL DEFAULT 'USER';
+        CREATE INDEX IF NOT EXISTS idx_voucher_attachments_tenant_source
+          ON voucher_attachments (tenant_id, link_source, voucher_id);
       `);
     } catch (rbacTrgmErr) {
       console.warn("[ensureErpSchemaReady audit/trgm optional skip]", rbacTrgmErr instanceof Error ? rbacTrgmErr.message : rbacTrgmErr);

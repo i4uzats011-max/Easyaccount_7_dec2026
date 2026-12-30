@@ -713,6 +713,7 @@ export const voucherAttachments = pgTable("voucher_attachments", {
   folder_path: text("folder_path").notNull().default("/Accounting_Docs/FY_2026-27"),
   web_view_link: text("web_view_link").notNull(),
   verified: boolean("verified").notNull().default(true),
+  link_source: text("link_source").notNull().default("USER"), // SYSTEM | USER
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

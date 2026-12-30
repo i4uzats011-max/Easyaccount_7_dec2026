@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { DocumentAuditPanel } from "@/components/DocumentAuditPanel";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -186,6 +187,7 @@ interface ExcRow {
 const EXCEPTION_META: Array<{ key: string; label: string; desc: string; tone: "rose" | "amber" | "slate" }> = [
   { key: "negative_stock", label: "Negative Stock", desc: "Items with qty < 0", tone: "rose" },
   { key: "doc_not_linked", label: "Document Not Linked", desc: "Purchase / Exp / CN / DN / JV missing attachment (excl. Sales, Bank, Stock Jrnl)", tone: "rose" },
+  { key: "msme_not_linked", label: "MSME Not Linked", desc: "Indian vendors without Udyam / 43B(h) status", tone: "amber" },
   { key: "negative_ledgers", label: "Negative Cash / Bank", desc: "Credit cash or bank balance", tone: "rose" },
   { key: "missing_eway", label: "Missing e-Way Bill", desc: "Sales/Purchase ≥ ₹50,000", tone: "amber" },
   { key: "missing_gstin", label: "Missing Party GSTIN", desc: "Taxable GST bills without GSTIN", tone: "amber" },
@@ -1713,6 +1715,14 @@ export function QuickReportsHome({
             })}
           </div>
 
+          {/* 3-Bucket Document Audit & Mapping Report (System Auto-Linked | User Linked | Unlinked) × (Transaction-wise | Party-wise) */}
+          <DocumentAuditPanel
+            tenantId={tenantId}
+            buildQs={buildQs}
+            onOpenVoucher={onOpenVoucher}
+            refreshTick={refreshTick}
+          />
+
           <div className="relative">
             <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2" />
             <input
@@ -1748,6 +1758,7 @@ export function QuickReportsHome({
                       onClick={() => {
                         if (r.kind === "ITEM") onOpenStockQuery(r.id, r.title);
                         else if (r.kind === "LEDGER") { setStmtLedgerId(r.id); setStmtPage(1); }
+                        else if (r.kind === "PARTY") onOpenLegacyReport("msme_update");
                         else if (r.id) onOpenVoucher(r.id, "alter");
                       }}
                       className="hover:bg-rose-50/40 cursor-pointer"
