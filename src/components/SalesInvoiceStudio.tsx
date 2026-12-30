@@ -15462,7 +15462,9 @@ export function SalesInvoiceStudio({
                                 <div className="text-[10px] font-normal text-slate-500">
                                   {!isSales && activeCurrency.isSecondary
                                     ? `Customs IGST ${r.gstPct}% (separate from supplier bill)`
-                                    : `Incl. GST: ${activeCurrency.symbol}${formatInr(r.lineTotal)}${activeCurrency.isSecondary ? ` (= ₹${formatInr(Number((r.lineTotal * computed.fxRate).toFixed(2)))})` : ""}`}
+                                    : isInterState
+                                      ? `IGST ${activeCurrency.symbol}${formatInr(r.igstAmt)}${r.isRcm ? " (RCM)" : ""} • Incl. ${activeCurrency.symbol}${formatInr(r.lineTotal)}${activeCurrency.isSecondary ? ` (= ₹${formatInr(Number((r.lineTotal * computed.fxRate).toFixed(2)))})` : ""}`
+                                      : `C ${activeCurrency.symbol}${formatInr(r.cgstAmt)} + S ${activeCurrency.symbol}${formatInr(r.sgstAmt)}${r.isRcm ? " (RCM)" : ""} • Incl. ${activeCurrency.symbol}${formatInr(r.lineTotal)}${activeCurrency.isSecondary ? ` (= ₹${formatInr(Number((r.lineTotal * computed.fxRate).toFixed(2)))})` : ""}`}
                                 </div>
                               )}
                             </div>
@@ -16440,6 +16442,41 @@ export function SalesInvoiceStudio({
               {ewbResult}
             </div>
           )}
+
+          {isGstActive && Number((computed.grandTotal * computed.fxRate).toFixed(2)) > 50000 && (() => {
+            const curEwb = (savedInvoice?.eway_bill_no || alteringVoucher?.eway_bill_no || scannedEwayBillNo || "").trim();
+            const curIrn = (savedInvoice?.irn_no || (alteringVoucher as { irn_no?: string } | null)?.irn_no || "").trim();
+            const invInr = Number((computed.grandTotal * computed.fxRate).toFixed(2));
+            return curEwb ? (
+              <div className="rounded-lg border border-emerald-300 bg-emerald-50/80 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-900">
+                <span className="font-semibold">
+                  ✓ Rule 138 Covered • E-Way Bill: <strong className="font-mono">{curEwb}</strong>
+                  {curIrn && <span className="ml-2 rounded bg-white border border-emerald-300 px-1.5 py-0 font-mono text-[10px]">IRN ✓</span>}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowEwayPopup(true)}
+                  className="rounded border border-emerald-400 bg-white px-2.5 py-0.5 text-[10.5px] font-bold text-emerald-900 hover:bg-emerald-100"
+                >
+                  Manage EWB / E-Invoice
+                </button>
+              </div>
+            ) : (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-950">
+                <span className="font-semibold">
+                  ⚠ Rule 138 Alert: Value <strong>₹{formatInr(invInr)}</strong> &gt; ₹50,000 — E-Way Bill required for goods movement
+                  {curIrn && <span className="ml-2 rounded bg-emerald-100 border border-emerald-300 px-1.5 py-0 font-mono text-[10px] text-emerald-900">IRN ✓</span>}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowEwayPopup(true)}
+                  className="rounded border border-amber-500 bg-white px-2.5 py-0.5 text-[10.5px] font-bold text-amber-950 hover:bg-amber-100"
+                >
+                  + Enter / Generate E-Way Bill
+                </button>
+              </div>
+            );
+          })()}
 
           <div className="sticky bottom-0 z-10 bg-white/95 backdrop-blur-sm border border-t-2 border-indigo-200 rounded-xl px-3 py-2 shadow-lg flex flex-wrap items-center justify-between gap-2">
             <div className="text-[11px] text-slate-500 hidden md:block truncate">
