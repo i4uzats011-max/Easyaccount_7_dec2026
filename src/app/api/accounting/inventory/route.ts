@@ -22,6 +22,7 @@ import { selectAdaptiveUnitRatioModel, type UnitRatioObservation } from "@/lib/u
 import { detectSemanticItemMergeClusters } from "@/lib/item-merge-ml";
 import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
+import { resolveDidYouMean } from "@/lib/fuzzy-match";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -218,12 +219,14 @@ export async function GET(request: Request) {
     .limit(limit)
     .offset((page - 1) * limit);
 
-  // Fuzzy fallback: when multi-token AND finds 0 items, broaden to OR across tokens;
-  // when a numeric query (e.g. "450") finds 0 items on item master, also look up historical purchase/sale rates!
-  if (items.length === 0 && searchTokens.length > 0) {
+  // Fuzzy fallback: when multi-token AND finds < 5 items, run Elasticsearch-style hybrid
+  // (compact + pg_trgm + dmetaphone phonetic + Levenshtein) ranked strictly by relevance score!
+  // Also fall back to sibling-company items (same tenant, non-branch-locked) when active entity has < 15 matches.
+  let didYouMean: string | null = null;
+  if (searchTokens.length > 0 && items.length < 5) {
     const numericClean = search.replace(/[₹%,\s]+/g, "").trim();
     const isNumericQuery = /^\d+(?:\.\d+)?$/.test(numericClean);
-    if (isNumericQuery) {
+    if (isNumericQuery && items.length === 0) {
       const targetVal = Number(numericClean);
       if (Number.isFinite(targetVal) && targetVal > 0) {
         const tol = Math.max(0.5, targetVal * 0.08);
@@ -259,45 +262,124 @@ export async function GET(request: Request) {
             .limit(limit);
         }
       }
-    } else {
-      // Compact space-insensitive + pg_trgm typo-tolerant fallback so misspelled or no-space item names always show suggestions
+    } else if (!isNumericQuery) {
       const qLower = search.toLowerCase();
       const qCompact = qLower.replace(/[^a-z0-9]+/g, "");
       const qCompactLike = qCompact.length >= 2 ? `%${qCompact}%` : `%${qLower}%`;
+      const qToks = qLower
+        .split(/[^a-z0-9]+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 3)
+        .slice(0, 4);
+      const phoneticCond =
+        qToks.length > 0
+          ? sql.join(
+              qToks.map((tok) => {
+                const maxDist = tok.length >= 6 ? 2 : 1;
+                const tokLike = `%${tok}%`;
+                const isAlpha = /[a-z]/.test(tok);
+                const wordCond = isAlpha
+                  ? sql`(_w LIKE ${tokLike} OR (length(_w) >= 3 AND dmetaphone(_w) <> '' AND dmetaphone(_w) = dmetaphone(${tok})) OR (abs(length(_w) - ${tok.length}) <= ${maxDist} AND levenshtein(left(_w, 24), left(${tok}, 24)) <= ${maxDist}))`
+                  : sql`(_w LIKE ${tokLike} OR (abs(length(_w) - ${tok.length}) <= ${maxDist} AND levenshtein(left(_w, 24), left(${tok}, 24)) <= ${maxDist}))`;
+                return sql`EXISTS (SELECT 1 FROM unnest(regexp_split_to_array(lower(${inventoryItems.name}), '[^a-z0-9]+')) AS _w WHERE length(_w) >= 2 AND ${wordCond})`;
+              }),
+              sql` OR `
+            )
+          : null;
+      const tokScore =
+        qToks.length > 0
+          ? sql`(${sql.join(
+              qToks.map((tok) => {
+                const maxDist = tok.length >= 6 ? 2 : 1;
+                const tokLike = `%${tok}%`;
+                const isAlpha = /[a-z]/.test(tok);
+                const wordCond = isAlpha
+                  ? sql`(_w LIKE ${tokLike} OR (length(_w) >= 3 AND dmetaphone(_w) <> '' AND dmetaphone(_w) = dmetaphone(${tok})) OR (abs(length(_w) - ${tok.length}) <= ${maxDist} AND levenshtein(left(_w, 24), left(${tok}, 24)) <= ${maxDist}))`
+                  : sql`(_w LIKE ${tokLike} OR (abs(length(_w) - ${tok.length}) <= ${maxDist} AND levenshtein(left(_w, 24), left(${tok}, 24)) <= ${maxDist}))`;
+                return sql`(CASE WHEN EXISTS (SELECT 1 FROM unnest(regexp_split_to_array(lower(${inventoryItems.name}), '[^a-z0-9]+')) AS _w WHERE length(_w) >= 2 AND ${wordCond}) THEN 1 ELSE 0 END)`;
+              }),
+              sql` + `
+            )})::float8 / ${qToks.length}`
+          : sql`0`;
+
       const fuzzyCond = sql`(
         (${qCompact.length >= 2} AND regexp_replace(lower(${inventoryItems.name}), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})
         OR (${qCompact.length >= 2} AND regexp_replace(lower(COALESCE(${inventoryItems.hsn_code}, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})
-        OR lower(${inventoryItems.name}) % ${qLower}
-        OR word_similarity(${qLower}, lower(${inventoryItems.name})) >= 0.35
+        OR ${inventoryItems.name} % ${qLower}
+        OR (${qLower.length >= 2} AND word_similarity(${qLower}, lower(${inventoryItems.name})) >= 0.25)
+        ${phoneticCond ? sql`OR (${phoneticCond})` : sql``}
       )`;
       const orClause =
         searchTokens.length > 1
           ? or(...searchTokens.map((t) => buildTokenCond(t)).filter(Boolean), fuzzyCond)
           : fuzzyCond;
       if (orClause) {
-        conditions = [...baseConditions, orClause];
-        whereClause = and(...conditions);
-        [{ totalCount }] = await db
-          .select({ totalCount: sql<number>`count(*)::int` })
-          .from(inventoryItems)
-          .where(whereClause);
-        items = await db
+        const fuzzyItems = await db
           .select()
           .from(inventoryItems)
-          .where(whereClause)
+          .where(and(...baseConditions, orClause))
           .orderBy(
             sql`CASE
               WHEN regexp_replace(lower(${inventoryItems.name}), '[^a-z0-9]+', '', 'g') = ${qCompact} THEN 0
               WHEN regexp_replace(lower(${inventoryItems.name}), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike} THEN 1
-              ELSE 2
+              WHEN lower(${inventoryItems.name}) LIKE ${`%${qLower}%`} THEN 2
+              ELSE 3
             END`,
-            sql`GREATEST(similarity(lower(${inventoryItems.name}), ${qLower}), word_similarity(${qLower}, lower(${inventoryItems.name}))) DESC`,
+            sql`GREATEST(${tokScore}, similarity(lower(${inventoryItems.name}), ${qLower}), word_similarity(${qLower}, lower(${inventoryItems.name}))) DESC`,
             asc(inventoryItems.name)
           )
-          .limit(limit)
-          .offset((page - 1) * limit);
+          .limit(limit);
+        const seenIds = new Set(items.map((it) => it.id));
+        for (const fi of fuzzyItems) {
+          if (!seenIds.has(fi.id) && items.length < limit) {
+            seenIds.add(fi.id);
+            items.push(fi);
+          }
+        }
+        totalCount = Math.max(totalCount, items.length);
       }
     }
+  }
+
+  // Sibling-company item fallback for non-branch-locked users (same tenant only) so Group items are always discoverable
+  if (searchTokens.length > 0 && !branchEntityId && effectiveEntityId && items.length < 15) {
+    const sibBase = [eq(inventoryItems.tenant_id, tenantId)];
+    if (stockGroup && stockGroup !== "ALL") sibBase.push(eq(inventoryItems.stock_group_name, stockGroup));
+    if (inStockOnly) sibBase.push(sql`${inventoryItems.qty_on_hand}::numeric > 0`);
+    const qLower = search.toLowerCase();
+    const qCompact = qLower.replace(/[^a-z0-9]+/g, "");
+    const qCompactLike = qCompact.length >= 2 ? `%${qCompact}%` : `%${qLower}%`;
+    const sibTokenConds = searchTokens.map((t) => buildTokenCond(t)).filter(Boolean);
+    const sibWhere = and(
+      ...sibBase,
+      or(
+        sibTokenConds.length > 0 ? and(...sibTokenConds) : undefined,
+        sql`(${qCompact.length >= 2} AND regexp_replace(lower(${inventoryItems.name}), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})`,
+        sql`${inventoryItems.name} % ${qLower}`,
+        sql`(${qLower.length >= 2} AND word_similarity(${qLower}, lower(${inventoryItems.name})) >= 0.30)`
+      )
+    );
+    const sibItems = await db
+      .select()
+      .from(inventoryItems)
+      .where(sibWhere)
+      .orderBy(
+        sql`CASE WHEN ${inventoryItems.entity_id} = ${effectiveEntityId}::uuid THEN 0 ELSE 1 END`,
+        sql`GREATEST(similarity(lower(${inventoryItems.name}), ${qLower}), word_similarity(${qLower}, lower(${inventoryItems.name}))) DESC`,
+        asc(inventoryItems.name)
+      )
+      .limit(Math.max(10, limit - items.length));
+    const seenIds = new Set(items.map((it) => it.id));
+    for (const si of sibItems) {
+      if (!seenIds.has(si.id) && items.length < limit) {
+        seenIds.add(si.id);
+        items.push(si);
+      }
+    }
+    totalCount = Math.max(totalCount, items.length);
+  }
+  if (searchTokens.length > 0) {
+    didYouMean = resolveDidYouMean(search, items.map((it) => it.name));
   }
 
   // Batch-enrich the returned page with real DB Avg Selling Price, Last Purchase Price,
@@ -574,6 +656,7 @@ export async function GET(request: Request) {
   return NextResponse.json({
     items: enrichedItems,
     totalCount,
+    didYouMean,
     page,
     limit,
     totalPages: Math.max(1, Math.ceil(totalCount / limit)),

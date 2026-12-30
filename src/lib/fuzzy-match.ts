@@ -16,6 +16,57 @@ export function compactSearchText(input: string): string {
   return normalizeSearchText(input).replace(/\s+/g, "");
 }
 
+/**
+ * Lightweight Indian-English phonetic skeleton for Elasticsearch-style typo tolerance
+ * (e.g. "infinty"/"infinity" -> "infnti", "oversees"/"overseas" -> "owersis",
+ * "trolly"/"trolley" -> "troli", "pharma"/"farma" -> "farma", "botal"/"bottle" -> "botl").
+ */
+export function phoneticSkeleton(word: string): string {
+  const s = word.toLowerCase().replace(/[^a-z]/g, "");
+  if (s.length < 3) return s;
+  let out = s
+    .replace(/ph/g, "f")
+    .replace(/kn/g, "n")
+    .replace(/wr/g, "r")
+    .replace(/wh/g, "w")
+    .replace(/qu/g, "kw")
+    .replace(/ck/g, "k")
+    .replace(/x/g, "ks")
+    .replace(/z/g, "s")
+    .replace(/v/g, "w")
+    .replace(/c([eiy])/g, "s$1")
+    .replace(/c/g, "k")
+    .replace(/(ee|ea|ie|ei)/g, "i")
+    .replace(/(oo|ou)/g, "u")
+    .replace(/aa/g, "a")
+    .replace(/y/g, "i");
+  out = out[0] + out.slice(1).replace(/h/g, "");
+  out = out.replace(/(.)\1+/g, "$1");
+  if (out.length > 3 && out.endsWith("e")) out = out.slice(0, -1);
+  return out;
+}
+
+/**
+ * Returns the best properly-spelled suggestion when the user's query appears misspelled
+ * (i.e. not an exact/prefix/substring match of the top candidate).
+ */
+export function resolveDidYouMean(
+  rawQuery: string,
+  candidates: Array<string | null | undefined>
+): string | null {
+  const qNorm = normalizeSearchText(rawQuery);
+  const qCompact = qNorm.replace(/\s+/g, "");
+  if (qCompact.length < 3) return null;
+  const first = candidates.find((c) => Boolean(c && c.trim()));
+  if (!first) return null;
+  const fNorm = normalizeSearchText(first);
+  const fCompact = fNorm.replace(/\s+/g, "");
+  if (fNorm === qNorm || fCompact === qCompact || fNorm.includes(qNorm) || fCompact.includes(qCompact)) {
+    return null;
+  }
+  return first.trim();
+}
+
 function boundedLevenshtein(a: string, b: string, maxDist = 2): number {
   const alen = a.length;
   const blen = b.length;
@@ -123,6 +174,12 @@ export function scoreFuzzyMatch(
             const d = Math.min(distFull, distPrefix);
             if (d <= allowedDist) {
               bestTok = Math.max(bestTok, d === 1 ? 60 : 45);
+            } else if (qt.length >= 3 && ft.length >= 3 && /[a-z]/.test(qt)) {
+              const qp = phoneticSkeleton(qt);
+              const fp = phoneticSkeleton(ft);
+              if (qp && fp && (qp === fp || fp.startsWith(qp) || boundedLevenshtein(qp, fp, 1) <= 1)) {
+                bestTok = Math.max(bestTok, qp === fp ? 68 : 50);
+              }
             }
           }
         }
@@ -185,6 +242,12 @@ export function scoreFuzzyMatch(
             const d = boundedLevenshtein(qt, ft.slice(0, qt.length + allowedDist), allowedDist);
             if (d <= allowedDist) {
               bestTok = Math.max(bestTok, d === 1 ? 55 : 40);
+            } else if (qt.length >= 3 && ft.length >= 3 && /[a-z]/.test(qt)) {
+              const qp = phoneticSkeleton(qt);
+              const fp = phoneticSkeleton(ft);
+              if (qp && fp && (qp === fp || fp.startsWith(qp) || boundedLevenshtein(qp, fp, 1) <= 1)) {
+                bestTok = Math.max(bestTok, qp === fp ? 60 : 44);
+              }
             }
           }
         }

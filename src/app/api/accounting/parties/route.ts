@@ -6,6 +6,7 @@ import { ensureFeatureLedgers, ensureTenantAccess } from "@/lib/accounting";
 import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
 import { parseEntityFeatures } from "@/lib/features";
+import { resolveDidYouMean } from "@/lib/fuzzy-match";
 import { resolvePanFromInputs } from "@/lib/gstin-utils";
 
 const createPartySchema = z.object({
@@ -95,7 +96,43 @@ export async function GET(request: Request) {
     const qCompact = qLower.replace(/[^a-z0-9]+/g, "");
     const qCompactLike = qCompact.length >= 2 ? `%${qCompact}%` : qLike;
 
-    // 1. Fast token + compact space-insensitive + pg_trgm typo-tolerant search inside scoped entity first
+    const qTokens = qLower
+      .split(/[^a-z0-9]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 3)
+      .slice(0, 4);
+    const phoneticCond =
+      qTokens.length > 0
+        ? sql.join(
+            qTokens.map((tok) => {
+              const maxDist = tok.length >= 6 ? 2 : 1;
+              const tokLike = `%${tok}%`;
+              const isAlpha = /[a-z]/.test(tok);
+              const wordCond = isAlpha
+                ? sql`(_w LIKE ${tokLike} OR (length(_w) >= 3 AND dmetaphone(_w) <> '' AND dmetaphone(_w) = dmetaphone(${tok})) OR (abs(length(_w) - ${tok.length}) <= ${maxDist} AND levenshtein(left(_w, 24), left(${tok}, 24)) <= ${maxDist}))`
+                : sql`(_w LIKE ${tokLike} OR (abs(length(_w) - ${tok.length}) <= ${maxDist} AND levenshtein(left(_w, 24), left(${tok}, 24)) <= ${maxDist}))`;
+              return sql`EXISTS (SELECT 1 FROM unnest(regexp_split_to_array(lower(name), '[^a-z0-9]+')) AS _w WHERE length(_w) >= 2 AND ${wordCond})`;
+            }),
+            sql` OR `
+          )
+        : null;
+    const tokHitScore =
+      qTokens.length > 0
+        ? sql`(${sql.join(
+            qTokens.map((tok) => {
+              const maxDist = tok.length >= 6 ? 2 : 1;
+              const tokLike = `%${tok}%`;
+              const isAlpha = /[a-z]/.test(tok);
+              const wordCond = isAlpha
+                ? sql`(_w LIKE ${tokLike} OR (length(_w) >= 3 AND dmetaphone(_w) <> '' AND dmetaphone(_w) = dmetaphone(${tok})) OR (abs(length(_w) - ${tok.length}) <= ${maxDist} AND levenshtein(left(_w, 24), left(${tok}, 24)) <= ${maxDist}))`
+                : sql`(_w LIKE ${tokLike} OR (abs(length(_w) - ${tok.length}) <= ${maxDist} AND levenshtein(left(_w, 24), left(${tok}, 24)) <= ${maxDist}))`;
+              return sql`(CASE WHEN EXISTS (SELECT 1 FROM unnest(regexp_split_to_array(lower(name), '[^a-z0-9]+')) AS _w WHERE length(_w) >= 2 AND ${wordCond}) THEN 1 ELSE 0 END)`;
+            }),
+            sql` + `
+          )})::float8 / ${qTokens.length}`
+        : sql`0`;
+
+    // 1. Elasticsearch-style hybrid: exact + compact + pg_trgm + dmetaphone phonetic + Levenshtein typo-tolerant search
     const fuzzyWhere = (restrictEntity: string) => {
       const entityClause = restrictEntity
         ? sql`AND (entity_id = ${restrictEntity}::uuid OR entity_id IS NULL)`
@@ -104,16 +141,17 @@ export async function GET(request: Request) {
         tenant_id = ${tenantId}::uuid
         ${entityClause}
         AND (
-          lower(name) LIKE ${qLike}
-          OR lower(COALESCE(gstin, '')) LIKE ${qLike}
+          name ILIKE ${qLike}
+          OR COALESCE(gstin, '') ILIKE ${qLike}
           OR lower(COALESCE(pan, '')) LIKE ${qLike}
           OR lower(COALESCE(phone, '')) LIKE ${qLike}
           OR lower(COALESCE(state, '')) LIKE ${qLike}
           OR lower(COALESCE(party_code, '')) LIKE ${qLike}
           OR (${qCompact.length >= 2} AND regexp_replace(lower(name), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})
           OR (${qCompact.length >= 2} AND regexp_replace(lower(COALESCE(party_code, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})
-          OR lower(name) % ${qLower}
-          OR word_similarity(${qLower}, lower(name)) >= 0.35
+          OR name % ${qLower}
+          OR (${qLower.length >= 2} AND word_similarity(${qLower}, lower(name)) >= 0.25)
+          ${phoneticCond ? sql`OR (${phoneticCond})` : sql``}
         )
       `;
     };
@@ -129,13 +167,13 @@ export async function GET(request: Request) {
           WHEN lower(${partyProfiles.name}) LIKE ${qLike} THEN 2
           ELSE 3
         END`,
-        sql`GREATEST(similarity(lower(${partyProfiles.name}), ${qLower}), word_similarity(${qLower}, lower(${partyProfiles.name}))) DESC`,
+        sql`GREATEST(${tokHitScore}, similarity(lower(${partyProfiles.name}), ${qLower}), word_similarity(${qLower}, lower(${partyProfiles.name}))) DESC`,
         asc(partyProfiles.name)
       )
       .limit(limit);
 
-    // 2. If user is NOT branch-locked and current entity returned < 10 matches, include sibling-company parties (same tenant only)
-    if (!branchEntityId && effectiveEntityId && rows.length < 10) {
+    // 2. If user is NOT branch-locked and current entity returned < 15 matches, include sibling-company parties (same tenant only)
+    if (!branchEntityId && effectiveEntityId && rows.length < 15) {
       const seenIds = new Set(rows.map((r) => r.id));
       const sibRows = await db
         .select()
@@ -149,6 +187,7 @@ export async function GET(request: Request) {
             WHEN lower(${partyProfiles.name}) LIKE ${qLike} THEN 2
             ELSE 3
           END`,
+          sql`GREATEST(${tokHitScore}, similarity(lower(${partyProfiles.name}), ${qLower}), word_similarity(${qLower}, lower(${partyProfiles.name}))) DESC`,
           asc(partyProfiles.name)
         )
         .limit(limit);
@@ -159,7 +198,8 @@ export async function GET(request: Request) {
         }
       }
     }
-    return NextResponse.json({ parties: rows });
+    const didYouMean = resolveDidYouMean(search, rows.map((r) => r.name));
+    return NextResponse.json({ parties: rows, totalCount: rows.length, didYouMean });
   }
   const allMode = url.searchParams.get("all") === "true";
   const page = Math.max(1, Number(url.searchParams.get("page") || "1") || 1);

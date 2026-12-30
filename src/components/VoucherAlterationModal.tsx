@@ -257,14 +257,14 @@ export function VoucherAlterationModal({
   useEffect(() => {
     if (!open || !partySuggestOpen || !tenantId) return;
     const q = partyName.trim();
-    if (q.length < 2) {
+    if (q.length < 1) {
       setPartySuggestions([]);
       return;
     }
     const ctrl = new AbortController();
     const timer = setTimeout(() => {
-      const qs = new URLSearchParams({ tenantId, q });
-      if (data?.voucher?.entity_id) qs.set("entityId", data.voucher.entity_id);
+      const qs = new URLSearchParams({ tenantId, q, includeSiblings: "1" });
+      if (data?.voucher?.entity_id) qs.set("activeEntityId", data.voucher.entity_id);
       fetch(`/api/accounting/fuzzy-search?${qs.toString()}`, { signal: ctrl.signal, cache: "no-store" })
         .then((r) => (r.ok ? r.json() : null))
         .then((j) => {
@@ -324,14 +324,14 @@ export function VoucherAlterationModal({
   // Live typo-tolerant Item Name suggestions inside Voucher Alter Modal
   const activeItemQuery = itemSuggestRow !== null ? (invLines[itemSuggestRow]?.item_name || "").trim() : "";
   useEffect(() => {
-    if (!open || itemSuggestRow === null || !tenantId || activeItemQuery.length < 2) {
+    if (!open || itemSuggestRow === null || !tenantId || activeItemQuery.length < 1) {
       setItemSuggestions([]);
       return;
     }
     const ctrl = new AbortController();
     const timer = setTimeout(() => {
-      const qs = new URLSearchParams({ tenantId, q: activeItemQuery });
-      if (data?.voucher?.entity_id) qs.set("entityId", data.voucher.entity_id);
+      const qs = new URLSearchParams({ tenantId, q: activeItemQuery, includeSiblings: "1" });
+      if (data?.voucher?.entity_id) qs.set("activeEntityId", data.voucher.entity_id);
       fetch(`/api/accounting/fuzzy-search?${qs.toString()}`, { signal: ctrl.signal, cache: "no-store" })
         .then((r) => (r.ok ? r.json() : null))
         .then((j) => {
