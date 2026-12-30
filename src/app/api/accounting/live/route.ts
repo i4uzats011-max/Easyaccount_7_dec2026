@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { sealLiveVouchersQuery } from "@/lib/realtime";
+import { redisGet, redisSetEx } from "@/lib/redis-cache";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -27,6 +28,15 @@ export async function GET(request: Request) {
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
   if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
+  const cacheKey = `erp:live:${tenantId}`;
+  const cachedSig = await redisGet(cacheKey);
+  if (cachedSig !== null) {
+    return NextResponse.json(
+      { ok: true, sig: cachedSig },
+      { headers: { "Cache-Control": "no-store", "X-Cache": "REDIS-HIT" } }
+    );
+  }
+
   const res = await db.execute(sql`
     SELECT
       (SELECT COUNT(*)::text || ':' || COALESCE(MAX(created_at)::text,'') || ':' || COALESCE(SUM(hashtext(COALESCE(name,'') || '|' || COALESCE(gstin,''))::bigint),0)::text FROM entities WHERE tenant_id = ${tenantId}::uuid) || '|' ||
@@ -40,7 +50,11 @@ export async function GET(request: Request) {
       (SELECT COUNT(*)::text || ':' || COALESCE(MAX(created_at)::text,'') || ':' || COUNT(*) FILTER (WHERE status = 'CANCELLED')::text || ':' || COALESCE(SUM(hashtext(COALESCE(total_amount::text,'') || '|' || COALESCE(eway_bill_no,'') || '|' || COALESCE(irn_no,'') || '|' || COALESCE(narration,'') || '|' || COALESCE(party_name,''))::bigint),0)::text FROM vouchers WHERE tenant_id = ${tenantId}::uuid) AS sig
   `);
   const sig = String((res.rows?.[0] as { sig?: string } | undefined)?.sig || "");
-  return NextResponse.json({ ok: true, sig }, { headers: { "Cache-Control": "no-store" } });
+  await redisSetEx(cacheKey, 2, sig);
+  return NextResponse.json(
+    { ok: true, sig },
+    { headers: { "Cache-Control": "no-store", "X-Cache": "DB-MISS" } }
+  );
 }
 
 export async function POST(request: Request) {

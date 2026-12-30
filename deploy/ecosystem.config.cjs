@@ -38,6 +38,7 @@ module.exports = {
         ...fileEnv,
         NODE_ENV: "production",
         PORT: "3001",
+        TZ: fileEnv.TZ || "Asia/Kolkata",
         VPS_STORAGE_DIR: fileEnv.VPS_STORAGE_DIR || "/var/www/myaccount-erp-v2/storage/uploads",
         VPS_BACKUP_DIR: fileEnv.VPS_BACKUP_DIR || "/var/backups/myaccount-postgres",
         VPS_HOST_LABEL: fileEnv.VPS_HOST_LABEL || "Hostinger VPS Local Vault",

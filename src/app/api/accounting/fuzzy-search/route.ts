@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import { db } from "@/db";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
+import { redisGet, redisSetEx } from "@/lib/redis-cache";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -42,6 +43,19 @@ export async function GET(request: Request) {
     branchEntityId || (!includeSiblings && entityId && entityId !== "ALL" && UUID_RE.test(entityId) ? entityId : null);
   const qLower = q.toLowerCase();
   const qLike = `%${qLower}%`;
+  const fuzzyCacheKey = `erp:fuzzy:${tenantId}:${scopedEntityId || "ALL"}:${effectiveActiveEntityId || "NONE"}:${qLower}`;
+  const cachedFuzzy = await redisGet(fuzzyCacheKey);
+  if (cachedFuzzy) {
+    try {
+      const parsed = JSON.parse(cachedFuzzy) as Record<string, unknown>;
+      return NextResponse.json(
+        { ...parsed, latencyMs: Date.now() - t0, cache: "REDIS-HIT" },
+        { headers: { "X-Cache": "REDIS-HIT" } }
+      );
+    } catch {
+      // fall through to DB
+    }
+  }
 
   try {
     const [ledRes, parRes, itmRes, vchRes] = await Promise.all([
@@ -137,7 +151,7 @@ export async function GET(request: Request) {
       scorePct: fmtPct(r.score),
       inActiveEntity: !effectiveActiveEntityId || String(r.entity_id || "") === effectiveActiveEntityId,
     });
-    return NextResponse.json({
+    const payload = {
       ok: true,
       engine: "postgres_pg_trgm_gin",
       q,
@@ -147,7 +161,9 @@ export async function GET(request: Request) {
       parties: ((parRes.rows ?? []) as Array<Record<string, unknown>>).map(tagRow),
       items: ((itmRes.rows ?? []) as Array<Record<string, unknown>>).map(tagRow),
       vouchers: ((vchRes.rows ?? []) as Array<Record<string, unknown>>).map((r) => ({ ...r, scorePct: fmtPct(r.score) })),
-    });
+    };
+    await redisSetEx(fuzzyCacheKey, 5, JSON.stringify(payload));
+    return NextResponse.json(payload, { headers: { "X-Cache": "DB-MISS" } });
   } catch (err) {
     return NextResponse.json(
       { ok: false, error: err instanceof Error ? err.message : "Fuzzy search failed" },

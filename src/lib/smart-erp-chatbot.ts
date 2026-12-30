@@ -49,6 +49,7 @@ import {
 } from "@/lib/accounting-help-kb";
 import { STATUTORY_KNOWLEDGE_BASE } from "@/lib/statutory-knowledge-base";
 import { runTdsBehaviorAiAnalysis } from "@/lib/tds-behavior-ai";
+import { hybridRagRetrieve, type RagSourceChunk } from "@/lib/hybrid-rag";
 
 export type ChatbotIntent =
   | "BUSINESS_KPI_SNAPSHOT"
@@ -173,6 +174,7 @@ export interface SmartChatbotReply {
   tables: ChatbotDataTable[];
   suggestedActions: ChatbotSuggestedAction[];
   pdfDownloads?: ChatbotPdfDownload[];
+  ragSources?: RagSourceChunk[];
   mlBindings: PretrainedModelBinding[];
   learnedCorpusStats: {
     totalModels: number;
@@ -2163,6 +2165,7 @@ export async function runSmartErpChatbotQuery(input: {
   let llmUsed = false;
   let llmModelUsed: string | undefined;
   let llmProviderUsed: string | undefined;
+  let ragSources: RagSourceChunk[] = [];
   let finalAnswer = answerSections.join("\n\n");
 
   const shouldTryLlm =
@@ -2171,8 +2174,8 @@ export async function runSmartErpChatbotQuery(input: {
 
   if (shouldTryLlm) {
     try {
-      // Live PostgreSQL RAG Snapshot Retrieval (Entities, Opening Diffs, Double-Entry, Stock Valuation)
-      const [ragEntityRes, ragStockRes] = await Promise.all([
+      // Hybrid RAG (pgvector HNSW + FTS tsvector + pg_trgm RRF) + Live PostgreSQL Snapshot
+      const [ragEntityRes, ragStockRes, retrievedClauses] = await Promise.all([
         db.execute(sql`
           SELECT
             e.company_code,
@@ -2208,7 +2211,14 @@ export async function runSmartErpChatbotQuery(input: {
           WHERE tenant_id = ${input.tenantId}::uuid
           ${scopedEntityId ? sql`AND entity_id = ${scopedEntityId}::uuid` : sql``}
         `),
+        hybridRagRetrieve({ tenantId: input.tenantId, query: input.prompt, topK: 5 }).catch(() => [] as RagSourceChunk[]),
       ]);
+      ragSources = retrievedClauses;
+      const ragClausesBlock = ragSources.length
+        ? `HYBRID RAG STATUTORY CLAUSES (cite exact section codes — NEVER invent rules):\n${ragSources
+            .map((c, i) => `[${i + 1}] ${c.sectionCode} (${c.lawDomain}, via ${c.matchedBy}): ${c.title}\n${c.excerpt}`)
+            .join("\n\n")}`
+        : "";
 
       const entRows = (ragEntityRes.rows ?? []) as Array<Record<string, unknown>>;
       const ragEntitiesSummary = entRows
@@ -2225,6 +2235,7 @@ export async function runSmartErpChatbotQuery(input: {
         .join("\n");
       const groundedContext = [
         `LIVE POSTGRESQL RAG SNAPSHOT (Tenant: ${tenantName}, Scope: ${entityName}):`,
+        ragClausesBlock,
         ragEntitiesSummary ? `Entities Opening & Double-Entry:\n${ragEntitiesSummary}` : "",
         `Stock Inventory: ${Number(stkRow.items_cnt || 0)} items, Total Closing Value ₹${Number(stkRow.stock_val || 0).toLocaleString("en-IN")}`,
         `Capabilities: 4-level Drill-Down across Trial Balance (Ledger|Group|Primary|Opening|Dr|Cr|Closing), Balance Sheet (Opening/Dr/Cr/Closing + Difference in Opening Balances), P&L, Cash/Funds Flow, Stock Summary (Opening/In/Out/Closing Qty/Rate/Amt + Alt Units, consolidated into Main Location godown), Credit/Debit Note Registers, Multi-rate GST auto-routing (Credit/Liability pools), E-Way Bill & GST OTP profiles, 2A-2B-3B & ITC Comparison, TDS/TCS/26Q/24Q/27Q, EPF/ESI Payroll, Group of Company cross-entity Receivables/Payables Matrix (even across different PANs), Settlement Advisor (always Bank/Entry first, never direct balance erase), Continuous Dr=Cr Balance ML Guard (dr_cr_balance_ml), and Dual-Sign-Off PDF ↔ Entry Anomaly Queue (pdf_entry_anomaly_ml: BOTH User and Auditor verify before clearing).`,
@@ -2292,6 +2303,7 @@ export async function runSmartErpChatbotQuery(input: {
     tables,
     suggestedActions,
     pdfDownloads,
+    ragSources,
     mlBindings: Array.from(bindingsMap.values()),
     learnedCorpusStats: {
       totalModels: meta.mlRegistry.totalModels,
