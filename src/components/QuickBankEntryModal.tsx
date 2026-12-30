@@ -7,8 +7,10 @@ import { pickBestTaxLedgerId } from "@/lib/tax-ledger-selector";
 import { parseApiFieldErrors } from "@/lib/format-error";
 
 type BankEntryMode = "PAYMENT" | "RECEIPT" | "CONTRA";
+type ContraFlowType = "BANK_TO_BANK" | "CASH_TO_BANK" | "BANK_TO_CASH" | "CASH_TO_CASH";
 
-const PAYMENT_MODES = ["NEFT", "RTGS", "IMPS", "UPI", "Cheque", "Cash", "Wire / SWIFT Transfer"];
+const PAYMENT_MODES = ["NEFT", "RTGS", "IMPS", "UPI", "Cheque", "Same Bank Transfer", "Cash", "Wire / SWIFT Transfer"];
+const BANK_TO_BANK_MODES = ["NEFT", "RTGS", "IMPS", "UPI", "Cheque", "Same Bank Transfer", "Wire / SWIFT Transfer"];
 const CURRENCIES = [
   { code: "INR", symbol: "₹", defaultRate: 1 },
   { code: "USD", symbol: "$", defaultRate: 85.5 },
@@ -23,19 +25,32 @@ function todayIst(): string {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
 }
 
-function isBankOrCashAccount(a: GlAccount): boolean {
-  if (a.is_bank_account) return true;
-  const txt = `${a.parent_group_name || ""} ${a.sub_group || ""} ${a.name || ""}`;
-  return /\b(bank|cash|hdfc|icici|sbi|axis|kotak|yes bank|pnb|bob|overdraft|od a\/c|cc a\/c)\b/i.test(txt);
-}
-
 function isCashOnlyAccount(a: GlAccount): boolean {
   const grp = `${a.parent_group_name || ""} ${a.sub_group || ""}`.toLowerCase();
   const nm = `${a.name || ""}`.toLowerCase();
-  if (/cash\s*credit|cc\s*a\/c|cash\s*back|cashback|cash\s*discount|cash\s*sales|cash\s*purchase/.test(`${grp} ${nm}`)) return false;
-  if (/cash[\s-]*in[\s-]*hand/.test(grp)) return true;
+  if (/cash\s*credit|cc\s*a\/c|cash\s*back|cashback|cash\s*discount|cash\s*sales|cash\s*purchase|charges?|expense|income|fee/.test(`${grp} ${nm}`)) return false;
+  if (/cash[\s-]*in[\s-]*hand|petty\s*cash/.test(grp)) return true;
   if (a.is_bank_account) return false;
+  if (a.account_group && a.account_group !== "ASSET") return false;
   return /\bcash\b/.test(nm) && !/\bbank\b/.test(nm);
+}
+
+function isBankOnlyAccount(a: GlAccount): boolean {
+  if (isCashOnlyAccount(a)) return false;
+  if (a.is_bank_account) return true;
+  const grp = `${a.parent_group_name || ""} ${a.sub_group || ""}`.toLowerCase();
+  const nm = `${a.name || ""}`.toLowerCase();
+  // Exclude bank charges / interest / loans / fees / discounts / payable / receivable ledgers
+  if (/\b(charges?|fees?|interest|commission|discount|sales?|purchase|expense|income|payable|receivable|loan|emi|tds|gst|sgst|cgst|igst|suspense|clearing|refund)\b/.test(nm)) {
+    return false;
+  }
+  if (/\bbank\s*(accounts?|od|occ|overdraft)\b/.test(grp)) return true;
+  if (a.account_group === "EXPENSE" || a.account_group === "REVENUE" || a.account_group === "EQUITY") return false;
+  return /\b(bank|hdfc|icici|sbi|axis|kotak|yes bank|pnb|bob|idfc|indusind|canara|union bank|overdraft|od a\/c|cc a\/c|current a\/c|savings a\/c)\b/.test(nm);
+}
+
+function isBankOrCashAccount(a: GlAccount): boolean {
+  return isBankOnlyAccount(a) || isCashOnlyAccount(a);
 }
 
 function fmtInr(n: number): string {
@@ -59,16 +74,18 @@ export function QuickBankEntryModal({
   entities: Entity[];
   defaultEntityId: string;
   accounts: GlAccount[];
-  preset?: { entryMode?: BankEntryMode; entityId?: string; counterpartyAccountId?: string; narration?: string; defaultPaymentMode?: string } | null;
+  preset?: { entryMode?: BankEntryMode; contraType?: ContraFlowType; entityId?: string; counterpartyAccountId?: string; narration?: string; defaultPaymentMode?: string } | null;
   onSaved: (message: string) => void;
   onReload: () => Promise<void>;
 }) {
   const [entryMode, setEntryMode] = useState<BankEntryMode>("PAYMENT");
+  const [contraType, setContraType] = useState<ContraFlowType>("BANK_TO_BANK");
   const [entityId, setEntityId] = useState<string>("");
   const [postingDate, setPostingDate] = useState<string>(() => todayIst());
   const [bankAccountId, setBankAccountId] = useState<string>("");
   const [counterpartyAccountId, setCounterpartyAccountId] = useState<string>("");
   const [cpSearch, setCpSearch] = useState<string>("");
+  const [slipFiles, setSlipFiles] = useState<File[]>([]);
   const [amountInput, setAmountInput] = useState<string>("");
   const [currencyCode, setCurrencyCode] = useState<string>("INR");
   const [exchangeRateInput, setExchangeRateInput] = useState<string>("1");
@@ -104,9 +121,13 @@ export function QuickBankEntryModal({
         : entities.find((e) => e.entity_role === "SUBSIDIARY")?.id || entities[0]?.id || "");
     setEntityId(initialEnt);
     if (preset?.entryMode) setEntryMode(preset.entryMode);
+    if (preset?.contraType) setContraType(preset.contraType);
+    else if (preset?.entryMode === "CONTRA") setContraType("BANK_TO_BANK");
     if (preset?.defaultPaymentMode) setPaymentMode(preset.defaultPaymentMode);
+    else if (preset?.entryMode === "CONTRA") setPaymentMode("NEFT");
     if (preset?.counterpartyAccountId) setCounterpartyAccountId(preset.counterpartyAccountId);
     if (preset?.narration) setNarration(preset.narration);
+    setSlipFiles([]);
     setPostingDate(todayIst());
     setErrMsg(null);
     setLastSavedMsg(null);
@@ -117,21 +138,58 @@ export function QuickBankEntryModal({
     [accounts, entityId]
   );
 
+  const bankOnlyAccounts = useMemo(
+    () => entityAccounts.filter(isBankOnlyAccount),
+    [entityAccounts]
+  );
+  const cashOnlyAccounts = useMemo(
+    () => entityAccounts.filter(isCashOnlyAccount),
+    [entityAccounts]
+  );
+
   const bankAccounts = useMemo(() => {
     const matched = entityAccounts.filter(isBankOrCashAccount);
     return matched.length > 0 ? matched : entityAccounts;
   }, [entityAccounts]);
 
+  const fromPool = useMemo(() => {
+    if (entryMode !== "CONTRA") return bankAccounts;
+    if (contraType === "BANK_TO_BANK" || contraType === "BANK_TO_CASH") {
+      return bankOnlyAccounts;
+    }
+    return cashOnlyAccounts;
+  }, [entryMode, contraType, bankAccounts, bankOnlyAccounts, cashOnlyAccounts]);
+
+  const toPool = useMemo(() => {
+    if (entryMode !== "CONTRA") return entityAccounts;
+    if (contraType === "BANK_TO_BANK" || contraType === "CASH_TO_BANK") {
+      return bankOnlyAccounts;
+    }
+    return cashOnlyAccounts;
+  }, [entryMode, contraType, entityAccounts, bankOnlyAccounts, cashOnlyAccounts]);
+
   useEffect(() => {
     if (!open) return;
-    if (!bankAccounts.some((b) => b.id === bankAccountId)) {
-      const cashHit = (preset?.defaultPaymentMode || paymentMode) === "Cash" ? bankAccounts.find(isCashOnlyAccount) : null;
-      setBankAccountId(cashHit?.id || bankAccounts[0]?.id || "");
+    if (!fromPool.some((b) => b.id === bankAccountId)) {
+      const cashHit =
+        entryMode !== "CONTRA" && (preset?.defaultPaymentMode || paymentMode) === "Cash"
+          ? fromPool.find(isCashOnlyAccount)
+          : null;
+      setBankAccountId(cashHit?.id || fromPool[0]?.id || "");
     }
-  }, [open, bankAccounts, bankAccountId, preset?.defaultPaymentMode, paymentMode]);
+  }, [open, fromPool, bankAccountId, entryMode, preset?.defaultPaymentMode, paymentMode]);
+
+  useEffect(() => {
+    if (!open || entryMode !== "CONTRA") return;
+    // Auto-select a distinct destination account inside the same company for effortless Bank-to-Bank / Cash↔Bank transfer
+    if (!counterpartyAccountId || counterpartyAccountId === bankAccountId || !toPool.some((a) => a.id === counterpartyAccountId)) {
+      const next = toPool.find((a) => a.id !== bankAccountId);
+      setCounterpartyAccountId(next?.id || "");
+    }
+  }, [open, entryMode, toPool, bankAccountId, counterpartyAccountId]);
 
   const counterpartyCandidates = useMemo(() => {
-    const pool = entryMode === "CONTRA" ? bankAccounts : entityAccounts;
+    const pool = toPool;
     const q = cpSearch.trim().toLowerCase();
     return pool
       .filter((a) => a.id !== bankAccountId)
@@ -143,9 +201,9 @@ export function QuickBankEntryModal({
               .includes(q)
       )
       .slice(0, 60);
-  }, [entryMode, bankAccounts, entityAccounts, bankAccountId, cpSearch]);
+  }, [toPool, bankAccountId, cpSearch]);
 
-  const selectedBank = bankAccounts.find((a) => a.id === bankAccountId) || null;
+  const selectedBank = fromPool.find((a) => a.id === bankAccountId) || bankAccounts.find((a) => a.id === bankAccountId) || null;
   const selectedCp = entityAccounts.find((a) => a.id === counterpartyAccountId) || null;
   const activeEntityObj = entities.find((e) => e.id === entityId) || null;
   const ownStateCode = (activeEntityObj?.state_code || activeEntityObj?.gstin?.slice(0, 2) || "").trim();
@@ -286,7 +344,15 @@ export function QuickBankEntryModal({
           : "Please select the Party / Expense / Income ledger."
       );
     }
-    if (selectedBank.id === selectedCp.id) return setErrMsg("Bank and Counterparty account cannot be the same.");
+    if (selectedBank.id === selectedCp.id) return setErrMsg("From and To accounts cannot be the same.");
+    if (entryMode === "CONTRA") {
+      if (selectedBank.entity_id && selectedBank.entity_id !== entityId) {
+        return setErrMsg("Contra From account must belong to the same company.");
+      }
+      if (selectedCp.entity_id && selectedCp.entity_id !== entityId) {
+        return setErrMsg("Contra To account must belong to the same company (inter-company banking is excluded).");
+      }
+    }
     if (inrTotal <= 0) return setErrMsg("Please enter a valid positive amount.");
 
     const drId = entryMode === "RECEIPT" ? selectedBank.id : selectedCp.id;
@@ -309,7 +375,9 @@ export function QuickBankEntryModal({
       : "";
     const finalNarration =
       narration.trim() ||
-      `${entryMode === "PAYMENT" ? "Paid to" : entryMode === "RECEIPT" ? "Received from" : "Transferred to"} ${selectedCp.name} via ${paymentMode}${refNo.trim() ? ` (Ref: ${refNo.trim()})` : ""}${gstTag}${fxTag}`;
+      (entryMode === "CONTRA"
+        ? `Contra ${contraType.replace(/_/g, " ")}: ${selectedBank.name} → ${selectedCp.name} via ${paymentMode}${refNo.trim() ? ` (Ref/UTR: ${refNo.trim()})` : ""}${fxTag}`
+        : `${entryMode === "PAYMENT" ? "Paid to" : "Received from"} ${selectedCp.name} via ${paymentMode}${refNo.trim() ? ` (Ref: ${refNo.trim()})` : ""}${gstTag}${fxTag}`);
 
     const toFx = (inrVal: number) =>
       currencyCode !== "INR" ? Number((inrVal / fxRate).toFixed(4)) : 0;
@@ -505,7 +573,7 @@ export function QuickBankEntryModal({
                 ],
               }
             : {}),
-          partyName: selectedCp.name,
+          partyName: entryMode === "CONTRA" ? `${selectedBank.name} → ${selectedCp.name}` : selectedCp.name,
           partyGstin: gstActive && isValidGstin ? cleanPartyGstin : "",
           placeOfSupply: posCode || "",
           narration: finalNarration,
@@ -524,19 +592,53 @@ export function QuickBankEntryModal({
           forexAmount: currencyCode !== "INR" ? toFx(inrTotal) : 0,
           ...(allowDuplicateBillDiffDate ? { allowDuplicateBillDiffDate: true } : {}),
           lines: linesPayload,
-          bankAllocations: [
-            {
-              bankAccountId: selectedBank.id,
-              transactionType: paymentMode,
-              paymentFavouring: selectedCp.name,
-              instrumentNo: refNo.trim(),
-              instrumentDate: postingDate,
-              utrRef: refNo.trim(),
-              brsStatus: "Pending",
-              amount: inrTotal,
-              drCr: entryMode === "RECEIPT" ? "DR" : "CR",
-            },
-          ],
+          bankAllocations:
+            entryMode === "CONTRA"
+              ? [
+                  ...(isBankOnlyAccount(selectedBank)
+                    ? [
+                        {
+                          bankAccountId: selectedBank.id,
+                          transactionType: paymentMode,
+                          paymentFavouring: selectedCp.name,
+                          instrumentNo: refNo.trim(),
+                          instrumentDate: postingDate,
+                          utrRef: refNo.trim(),
+                          brsStatus: "Pending" as const,
+                          amount: inrTotal,
+                          drCr: "CR" as const,
+                        },
+                      ]
+                    : []),
+                  ...(isBankOnlyAccount(selectedCp)
+                    ? [
+                        {
+                          bankAccountId: selectedCp.id,
+                          transactionType: paymentMode,
+                          paymentFavouring: selectedBank.name,
+                          instrumentNo: refNo.trim(),
+                          instrumentDate: postingDate,
+                          utrRef: refNo.trim(),
+                          brsStatus: "Pending" as const,
+                          amount: inrTotal,
+                          drCr: "DR" as const,
+                        },
+                      ]
+                    : []),
+                ]
+              : [
+                  {
+                    bankAccountId: selectedBank.id,
+                    transactionType: paymentMode,
+                    paymentFavouring: selectedCp.name,
+                    instrumentNo: refNo.trim(),
+                    instrumentDate: postingDate,
+                    utrRef: refNo.trim(),
+                    brsStatus: "Pending",
+                    amount: inrTotal,
+                    drCr: entryMode === "RECEIPT" ? "DR" : "CR",
+                  },
+                ],
         }),
       });
       const json = await res.json().catch(() => ({}));
@@ -563,8 +665,27 @@ export function QuickBankEntryModal({
         throw new Error(`${parsed.message}${parsed.fieldList.length ? ` [Fields: ${parsed.fieldList.join(", ")}]` : ""}${parsed.fixHint ? ` | Fix: ${parsed.fixHint}` : ""}`);
       }
       const vNo = json.voucher?.voucher_number || entryMode;
+      const vId = json.voucher?.id as string | undefined;
+      let attSuffix = "";
+      if (vId && slipFiles.length > 0) {
+        try {
+          const fd = new FormData();
+          fd.set("tenantId", tenantId);
+          fd.set("entityId", entityId);
+          fd.set("voucherId", vId);
+          fd.set("provider", "VPS_SERVER");
+          slipFiles.forEach((f) => fd.append("files", f));
+          const attRes = await fetch("/api/byos/attach", { method: "POST", body: fd });
+          if (attRes.ok) attSuffix = ` • ${slipFiles.length} slip(s) attached`;
+        } catch {
+          // voucher already saved safely
+        }
+      }
       const fxSuffix = currencyCode !== "INR" ? ` (${currencyCode} ${fxAmount.toFixed(2)} @ ₹${fxRate.toFixed(2)})` : "";
-      const savedText = `Your entry is saved! ${entryMode} ${vNo} — ₹${fmtInr(inrTotal)}${fxSuffix} (${selectedCp.name} ⇄ ${selectedBank.name})`;
+      const savedText =
+        entryMode === "CONTRA"
+          ? `Contra saved! ${vNo} — ₹${fmtInr(inrTotal)}${fxSuffix}: ${selectedBank.name} → ${selectedCp.name} (${activeEntityObj?.company_code || ""})${attSuffix} ✓`
+          : `Your entry is saved! ${entryMode} ${vNo} — ₹${fmtInr(inrTotal)}${fxSuffix} (${selectedCp.name} ⇄ ${selectedBank.name})${attSuffix}`;
       onSaved(savedText);
       await onReload();
       if (keepOpen) {
@@ -574,6 +695,7 @@ export function QuickBankEntryModal({
         setBillRefNo("");
         setGstInvNoInput("");
         setNarration("");
+        setSlipFiles([]);
       } else {
         onClose();
       }
@@ -668,17 +790,92 @@ export function QuickBankEntryModal({
             </div>
           </div>
 
+          {/* 1b. Dedicated Same-Company Contra Transfer Flow Pills */}
+          {entryMode === "CONTRA" && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      ["BANK_TO_BANK", "Bank → Bank"],
+                      ["CASH_TO_BANK", "Cash → Bank (Deposit)"],
+                      ["BANK_TO_CASH", "Bank → Cash (Withdraw)"],
+                      ["CASH_TO_CASH", "Cash → Cash"],
+                    ] as const
+                  ).map(([ct, lbl]) => (
+                    <button
+                      key={ct}
+                      type="button"
+                      onClick={() => {
+                        setContraType(ct);
+                        setBankAccountId("");
+                        setCounterpartyAccountId("");
+                        setPaymentMode(ct === "BANK_TO_BANK" ? "NEFT" : "Cash");
+                      }}
+                      className={`rounded-lg px-2.5 py-1 text-[10.5px] font-bold border transition ${
+                        contraType === ct
+                          ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                          : "bg-white text-indigo-900 border-indigo-200 hover:bg-indigo-100"
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+                <span className="rounded-full bg-white border border-indigo-200 px-2 py-0.5 text-[10px] font-bold text-indigo-900">
+                  Same Company Only • Zero GST • Dual BRS
+                </span>
+              </div>
+              {contraType === "BANK_TO_BANK" && bankOnlyAccounts.length < 2 && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[10.5px] font-semibold text-amber-950">
+                  ⚠ Is company ({activeEntityObj?.company_code || ""}) mein sirf <strong>{bankOnlyAccounts.length}</strong> Bank account mila hai. Bank → Bank Contra ke liye kam se kam 2 Bank ledgers (under <em>Bank Accounts / OD</em>) chahiye — ya upar se <em>Cash → Bank / Bank → Cash</em> select karein.
+                </div>
+              )}
+              {(contraType === "CASH_TO_BANK" || contraType === "BANK_TO_CASH") && (cashOnlyAccounts.length === 0 || bankOnlyAccounts.length === 0) && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[10.5px] font-semibold text-amber-950">
+                  ⚠ Need at least 1 Bank ({bankOnlyAccounts.length}) and 1 Cash ({cashOnlyAccounts.length}) ledger in this company.
+                </div>
+              )}
+            </div>
+          )}
+
           {/* 3. Bank / Cash Account */}
-          <div>
-            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-              {entryMode === "PAYMENT" ? "From Bank / Cash Account (Cr)" : entryMode === "RECEIPT" ? "Into Bank / Cash Account (Dr)" : "From Bank / Cash Account (Cr)"}
-            </label>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-[10px] font-bold uppercase text-slate-500">
+                {entryMode === "PAYMENT"
+                  ? "From Bank / Cash Account (Cr)"
+                  : entryMode === "RECEIPT"
+                    ? "Into Bank / Cash Account (Dr)"
+                    : contraType === "CASH_TO_BANK" || contraType === "CASH_TO_CASH"
+                      ? "From Cash Account (Cr)"
+                      : "From Bank Account (Cr)"}
+              </label>
+              {entryMode === "CONTRA" && selectedBank && selectedCp && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const prevFrom = bankAccountId;
+                    const prevTo = counterpartyAccountId;
+                    if (contraType === "CASH_TO_BANK") setContraType("BANK_TO_CASH");
+                    else if (contraType === "BANK_TO_CASH") setContraType("CASH_TO_BANK");
+                    setBankAccountId(prevTo);
+                    setCounterpartyAccountId(prevFrom);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-[#4c3cce]"
+                  title="Swap From and To accounts"
+                >
+                  <ArrowLeftRight className="h-3 w-3" /> Swap From / To
+                </button>
+              )}
+            </div>
             <select
               value={bankAccountId}
               onChange={(e) => setBankAccountId(e.target.value)}
               className="w-full rounded-lg border border-indigo-300 bg-indigo-50/40 px-2.5 py-2 font-semibold text-slate-900"
             >
-              {bankAccounts.map((b) => (
+              {fromPool.length === 0 && <option value="">— No matching account in this company —</option>}
+              {fromPool.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.name} — {b.parent_group_name || b.sub_group || "Bank/Cash"}
                 </option>
@@ -689,14 +886,20 @@ export function QuickBankEntryModal({
           {/* 4. Searchable Party / Counterparty / Expense / Transfer Ledger */}
           <div className="space-y-1.5">
             <label className="block text-[10px] font-bold uppercase text-slate-500">
-              {entryMode === "CONTRA" ? "To Bank / Cash Account (Dr)" : entryMode === "PAYMENT" ? "Paid To — Party / Expense Ledger (Dr)" : "Received From — Party / Income Ledger (Cr)"}
+              {entryMode === "CONTRA"
+                ? contraType === "BANK_TO_CASH" || contraType === "CASH_TO_CASH"
+                  ? "To Cash Account (Dr)"
+                  : "To Bank Account (Dr)"
+                : entryMode === "PAYMENT"
+                  ? "Paid To — Party / Expense Ledger (Dr)"
+                  : "Received From — Party / Income Ledger (Cr)"}
             </label>
             <div className="relative">
               <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2.5" />
               <input
                 value={cpSearch}
                 onChange={(e) => setCpSearch(e.target.value)}
-                placeholder={entryMode === "CONTRA" ? "Search destination bank/cash..." : "Type party, vendor, customer, or expense name..."}
+                placeholder={entryMode === "CONTRA" ? "Search destination bank/cash in same company..." : "Type party, vendor, customer, or expense name..."}
                 className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-1.5 text-xs"
               />
             </div>
@@ -705,7 +908,7 @@ export function QuickBankEntryModal({
               onChange={(e) => setCounterpartyAccountId(e.target.value)}
               className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-semibold text-slate-900"
             >
-              <option value="">— Select {entryMode === "CONTRA" ? "destination bank/cash" : "ledger"} ({counterpartyCandidates.length}) —</option>
+              <option value="">— Select {entryMode === "CONTRA" ? "destination account" : "ledger"} ({counterpartyCandidates.length}) —</option>
               {counterpartyCandidates.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name} — {c.parent_group_name || c.sub_group || c.account_group}
@@ -934,14 +1137,16 @@ export function QuickBankEntryModal({
                 onChange={(e) => {
                   const nextMode = e.target.value;
                   setPaymentMode(nextMode);
-                  if (nextMode === "Cash") {
+                  if (entryMode !== "CONTRA" && nextMode === "Cash") {
                     const cashHit = bankAccounts.find(isCashOnlyAccount);
                     if (cashHit) setBankAccountId(cashHit.id);
                   }
                 }}
                 className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-semibold"
               >
-                {PAYMENT_MODES.map((pm) => <option key={pm} value={pm}>{pm}</option>)}
+                {(entryMode === "CONTRA" && contraType === "BANK_TO_BANK" ? BANK_TO_BANK_MODES : PAYMENT_MODES).map((pm) => (
+                  <option key={pm} value={pm}>{pm}</option>
+                ))}
               </select>
             </div>
             <div>
@@ -974,6 +1179,34 @@ export function QuickBankEntryModal({
               placeholder="Auto-generates clear narration with mode & ref no."
               className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
             />
+          </div>
+
+          {/* Optional Multi-Document Supporting Slip / NEFT Receipt Upload */}
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px]">
+            <label className="inline-flex items-center gap-1 rounded-md border border-indigo-300 bg-white hover:bg-indigo-50 px-2.5 py-1 font-bold text-[#4c3cce] cursor-pointer">
+              📎 Attach Slip / Receipt(s) ({slipFiles.length})
+              <input
+                type="file"
+                multiple
+                accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv"
+                className="hidden"
+                onChange={(e) => {
+                  const incoming = e.target.files ? Array.from(e.target.files) : [];
+                  setSlipFiles((prev) => {
+                    const seen = new Set(prev.map((f) => `${f.name}|${f.size}`));
+                    return [...prev, ...incoming.filter((f) => !seen.has(`${f.name}|${f.size}`))];
+                  });
+                  e.currentTarget.value = "";
+                }}
+              />
+            </label>
+            {slipFiles.map((f, idx) => (
+              <span key={`${f.name}-${idx}`} className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-900">
+                <span className="max-w-[160px] truncate">{f.name}</span>
+                <button type="button" onClick={() => setSlipFiles((p) => p.filter((_, i) => i !== idx))} className="text-rose-600 font-bold" aria-label={`Remove ${f.name}`}>×</button>
+              </span>
+            ))}
+            {slipFiles.length === 0 && <span className="text-[10.5px] text-slate-500">Optional: upload deposit slip, NEFT/RTGS receipt, or bank advice (multiple allowed).</span>}
           </div>
 
           {/* Live Balanced Double-Entry Preview */}
@@ -1031,7 +1264,7 @@ export function QuickBankEntryModal({
             className="rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 px-5 py-2 font-bold text-white inline-flex items-center gap-1.5 shadow-sm"
           >
             {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-            Save {paymentMode === "Cash" ? "Cash Entry" : "Bank Entry"}
+            {entryMode === "CONTRA" ? "Save Contra Transfer" : `Save ${paymentMode === "Cash" ? "Cash Entry" : "Bank Entry"}`}
           </button>
         </div>
       </div>

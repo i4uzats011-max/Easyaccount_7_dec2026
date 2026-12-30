@@ -441,7 +441,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [showQuickBankModal, setShowQuickBankModal] = useState(false);
-  const [bankEntryPreset, setBankEntryPreset] = useState<{ entryMode?: "PAYMENT" | "RECEIPT" | "CONTRA"; entityId?: string; counterpartyAccountId?: string; narration?: string; defaultPaymentMode?: string } | null>(null);
+  const [bankEntryPreset, setBankEntryPreset] = useState<{ entryMode?: "PAYMENT" | "RECEIPT" | "CONTRA"; contraType?: "BANK_TO_BANK" | "CASH_TO_BANK" | "BANK_TO_CASH" | "CASH_TO_CASH"; entityId?: string; counterpartyAccountId?: string; narration?: string; defaultPaymentMode?: string } | null>(null);
   const [showSubCoRecoModal, setShowSubCoRecoModal] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -3434,6 +3434,17 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               title="Match & Reconcile All Subsidiary Inter-Company Ledgers"
             >
               ⇄ Sub-Co Reco
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setBankEntryPreset({ entryMode: "CONTRA", contraType: "BANK_TO_BANK", defaultPaymentMode: "NEFT" });
+                setShowQuickBankModal(true);
+              }}
+              className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1.5 text-xs font-bold text-[#4c3cce] hover:bg-indigo-100"
+              title="Bank-to-Bank / Cash Contra Transfer within the same company"
+            >
+              ⇄ Contra
             </button>
             <button
               type="button"

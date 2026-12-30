@@ -2043,6 +2043,24 @@ export function FinancialsAndRegistersPanel({
                 ))}
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {regTab === "contra" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (typeof window !== "undefined") {
+                        window.dispatchEvent(
+                          new CustomEvent("erp:open-new-entry", {
+                            detail: { voucherType: "CONTRA" },
+                          })
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-3 py-1.5 text-xs font-bold text-white shadow-xs whitespace-nowrap"
+                    title="Create Bank-to-Bank or Cash ↔ Bank Contra Transfer within the same company"
+                  >
+                    ⇄ + New Contra Transfer
+                  </button>
+                )}
                 <input
                   value={regSearch}
                   onChange={(e) => {
