@@ -37,10 +37,9 @@ import { indianPincodeToState, isValidIndianPincode, normalizePincode } from "@/
 import { hasRequiredEwayCreds, sanitizeNicDocNo, sanitizeNicVehicleNo, toDmyDateIst } from "@/lib/nic-eway-einvoice";
 import type { GstComplianceData } from "./SapEnterprisePanels";
 import { GstReconCockpit } from "./GstReconCockpit";
-import {
-  GstElectronicLedgersImportCard,
-  type Gstr3bLite,
-} from "./GstElectronicLedgersImportCard";
+import { GstElectronicLedgersImportCard, type Gstr3bLite } from "./GstElectronicLedgersImportCard";
+import { GstExtraReturnsReconPanel } from "./GstExtraReturnsReconPanel";
+import type { ExtraGstReturnKey } from "@/lib/gst-extra-returns-recon";
 import type { BooksMonthly3bSummary } from "@/lib/gst-summary-recon";
 import type { ReconAlterHighlight } from "@/lib/gst-recon-ml";
 import { GstPortalApiHub } from "./GstPortalApiHub";
@@ -70,6 +69,7 @@ type ReconSubTab =
   | "gstr3b_recon"
   | "gstr9_recon"
   | "ims_recon"
+  | "other_returns_recon"
   | "cross_check";
 type R1SubField = "summary" | "invoices" | "hsn_docs";
 type ReconFilter =
@@ -219,6 +219,7 @@ export function GstWorkspacePanel({
   const [ledger3bSummaries, setLedger3bSummaries] = useState<Gstr3bLite[]>([]);
   const [ledgerBooksMonthly, setLedgerBooksMonthly] = useState<BooksMonthly3bSummary[]>([]);
   const [ledgerCached3bCount, setLedgerCached3bCount] = useState(0);
+  const [extraReturnFocus, setExtraReturnFocus] = useState<ExtraGstReturnKey>("GSTR6");
   const [ewbSubTab, setEwbSubTab] = useState<EwbSubTab>("generate");
   const [einvoiceSubTab, setEinvoiceSubTab] = useState<EinvoiceSubTab>("generate");
   const [ewbNoInput, setEwbNoInput] = useState("");
@@ -2229,6 +2230,7 @@ export function GstWorkspacePanel({
                   ["gstr3b_recon", "GSTR-3B", "Net Tax"],
                   ["gstr9_recon", "GSTR-9 / 9C", "Annual"],
                   ["ims_recon", "IMS", "Actions"],
+                  ["other_returns_recon", "Other Returns", "4/5/6/7/8/10/11/ITC-04"],
                   ["cross_check", "2A ↔ 2B ↔ 3B", "Cross-Check"],
                 ] as const
               ).map(([id, label, hint]) => {
@@ -2274,6 +2276,24 @@ export function GstWorkspacePanel({
                     "GSTR-9": "gstr9_recon",
                     "GSTR-9C": "gstr9_recon",
                   };
+                  const extraMap: Record<string, ExtraGstReturnKey> = {
+                    "CMP-08": "CMP08",
+                    "GSTR-4": "GSTR4",
+                    "GSTR-4Q": "GSTR4",
+                    "GSTR-5": "GSTR5",
+                    "GSTR-5A": "GSTR5A",
+                    "GSTR-6": "GSTR6",
+                    "GSTR-7": "GSTR7",
+                    "GSTR-8": "GSTR8",
+                    "GSTR-10": "GSTR10",
+                    "GSTR-11": "GSTR11",
+                    "ITC-04": "ITC04",
+                  };
+                  if (extraMap[code]) {
+                    setExtraReturnFocus(extraMap[code]);
+                    setReconTab("other_returns_recon");
+                    return;
+                  }
                   setReconTab(map[code] || "gstr2b_recon");
                 }}
                 onOpenFiling={(code) => {
@@ -2466,6 +2486,21 @@ export function GstWorkspacePanel({
                   }}
                 />
               )}
+
+            {/* OTHER STATUTORY RETURNS TAB: Official sequential table-by-table recon for ALL 10 remaining returns */}
+            {reconTab === "other_returns_recon" && currentEntity && (
+              <GstExtraReturnsReconPanel
+                key={extraReturnFocus}
+                tenantId={tenantId}
+                entityId={currentEntity.id}
+                retPeriod={retPeriod}
+                taxpayerProfile={entityFeatures.gstTaxpayerProfile || "REGULAR"}
+                vouchers={livePeriodVouchers ?? vouchers}
+                initialReturn={extraReturnFocus}
+                onStatus={onStatus}
+                onError={onError}
+              />
+            )}
 
             {/* IMS TAB: Dedicated Invoice Management Check */}
             {reconTab === "ims_recon" && (

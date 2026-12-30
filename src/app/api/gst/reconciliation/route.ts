@@ -565,7 +565,29 @@ export async function POST(request: Request) {
   }
 
   if (body?.action === "import_portal_json") {
-    const allowedReturnTypes = new Set(["GSTR2B", "GSTR2A", "GSTR1", "GSTR1A", "GSTR3B", "GSTR9", "GSTR9C", "IMS"]);
+    const allowedReturnTypes = new Set([
+      "GSTR2B",
+      "GSTR2A",
+      "GSTR1",
+      "GSTR1A",
+      "GSTR3B",
+      "GSTR9",
+      "GSTR9C",
+      "IMS",
+      "CMP08",
+      "GSTR4",
+      "GSTR4Q",
+      "GSTR5",
+      "GSTR5A",
+      "GSTR6",
+      "GSTR7",
+      "GSTR8",
+      "GSTR10",
+      "GSTR11",
+      "ITC01",
+      "ITC03",
+      "ITC04",
+    ]);
     const rawRetType = String(body.returnType || "GSTR2B").toUpperCase();
     const returnType = (allowedReturnTypes.has(rawRetType) ? rawRetType : "GSTR2B") as
       | "GSTR1"
@@ -575,7 +597,20 @@ export async function POST(request: Request) {
       | "GSTR3B"
       | "GSTR9"
       | "GSTR9C"
-      | "IMS";
+      | "IMS"
+      | "CMP08"
+      | "GSTR4"
+      | "GSTR4Q"
+      | "GSTR5"
+      | "GSTR5A"
+      | "GSTR6"
+      | "GSTR7"
+      | "GSTR8"
+      | "GSTR10"
+      | "GSTR11"
+      | "ITC01"
+      | "ITC03"
+      | "ITC04";
     const rawRetPeriod = String(body.retPeriod || "").trim();
     if (rawRetPeriod && !/^(0[1-9]|1[0-2])\d{4}$/.test(rawRetPeriod)) {
       return NextResponse.json({ error: "retPeriod must be MMYYYY format (e.g. 042026)." }, { status: 400 });
@@ -620,7 +655,8 @@ export async function POST(request: Request) {
         })
     );
 
-    if (returnType === "GSTR3B" || returnType === "GSTR9" || returnType === "GSTR9C") {
+    const invoiceBackedTypes = new Set(["GSTR1", "GSTR1A", "GSTR2A", "GSTR2B", "IMS"]);
+    if (!invoiceBackedTypes.has(returnType)) {
       return NextResponse.json({
         ok: true,
         returnType,
@@ -636,7 +672,7 @@ export async function POST(request: Request) {
     const persisted = await persistPortalReturnRowsToDb({
       tenantId,
       entityId,
-      returnType,
+      returnType: returnType as "GSTR1" | "GSTR1A" | "GSTR2A" | "GSTR2B" | "IMS",
       retPeriod,
       payload: rawJsonPayload,
       replaceMode: "PERIOD",
