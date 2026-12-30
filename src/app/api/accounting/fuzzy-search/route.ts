@@ -114,6 +114,8 @@ export async function GET(request: Request) {
   const ledPhon = buildPhoneticWordMatchSql(sql`a.name`, qTokens);
   const parPhon = buildPhoneticWordMatchSql(sql`p.name`, qTokens);
   const itmPhon = buildPhoneticWordMatchSql(sql`i.name`, qTokens);
+  const vchPhon = buildPhoneticWordMatchSql(sql`COALESCE(v.party_name, '')`, qTokens);
+  const vchItemPhon = buildPhoneticWordMatchSql(sql`COALESCE(vil.item_name, '')`, qTokens);
   const ledTokScore = buildTokenHitScoreSql(sql`a.name`, qTokens);
   const parTokScore = buildTokenHitScoreSql(sql`p.name`, qTokens);
   const itmTokScore = buildTokenHitScoreSql(sql`i.name`, qTokens);
@@ -225,10 +227,12 @@ export async function GET(request: Request) {
           GREATEST(
             similarity(lower(COALESCE(v.voucher_number, '')), ${qLower}),
             similarity(lower(COALESCE(v.party_name, '')), ${qLower}),
+            word_similarity(${qLower}, lower(COALESCE(v.party_name, ''))) * 0.9,
             CASE
-              WHEN regexp_replace(lower(COALESCE(v.party_name, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike} THEN 0.85
-              WHEN lower(COALESCE(v.voucher_number, '')) LIKE ${qLike} OR lower(COALESCE(v.party_name, '')) LIKE ${qLike} THEN 0.78
-              ELSE 0
+              WHEN regexp_replace(lower(COALESCE(v.party_name, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike} THEN 0.88
+              WHEN lower(COALESCE(v.voucher_number, '')) LIKE ${qLike} OR lower(COALESCE(v.party_name, '')) LIKE ${qLike} THEN 0.80
+              WHEN lower(COALESCE(v.supplier_invoice_no, '')) LIKE ${qLike} OR lower(COALESCE(v.narration, '')) LIKE ${qLike} THEN 0.65
+              ELSE 0.45
             END
           )::float8 AS score
         FROM vouchers v
@@ -238,12 +242,29 @@ export async function GET(request: Request) {
           AND (
             COALESCE(v.voucher_number, '') ILIKE ${qLike}
             OR COALESCE(v.party_name, '') ILIKE ${qLike}
+            OR COALESCE(v.supplier_invoice_no, '') ILIKE ${qLike}
+            OR COALESCE(v.narration, '') ILIKE ${qLike}
+            OR COALESCE(v.bill_of_entry_no, '') ILIKE ${qLike}
             OR COALESCE(v.voucher_number, '') % ${qLower}
             OR COALESCE(v.party_name, '') % ${qLower}
             OR (${qCompact.length >= 2} AND regexp_replace(lower(COALESCE(v.party_name, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})
+            OR (${qCompact.length >= 2} AND regexp_replace(lower(COALESCE(v.voucher_number, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})
+            OR (${qLower.length >= 2} AND word_similarity(${qLower}, lower(COALESCE(v.party_name, ''))) >= 0.28)
+            ${vchPhon ? sql`OR (${vchPhon})` : sql``}
+            OR EXISTS (
+              SELECT 1 FROM voucher_inventory_lines vil
+              WHERE vil.voucher_id = v.id
+                AND (
+                  COALESCE(vil.item_name, '') ILIKE ${qLike}
+                  OR (${qCompact.length >= 2} AND regexp_replace(lower(COALESCE(vil.item_name, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})
+                  OR COALESCE(vil.item_name, '') % ${qLower}
+                  OR (${qLower.length >= 2} AND word_similarity(${qLower}, lower(COALESCE(vil.item_name, ''))) >= 0.28)
+                  ${vchItemPhon ? sql`OR (${vchItemPhon})` : sql``}
+                )
+            )
           )
         ORDER BY score DESC, v.posting_date DESC
-        LIMIT 15
+        LIMIT 20
       `),
     ]);
 

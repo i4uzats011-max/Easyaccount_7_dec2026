@@ -6,6 +6,8 @@
  * (e.g. "arrw" -> "ARROW", "icic bnk" -> "ICICI BANK", "rounf" -> "ROUND").
  */
 
+import { phoneticSkeleton } from "@/lib/fuzzy-match";
+
 function normText(s: string | null | undefined): string {
   return String(s || "")
     .toLowerCase()
@@ -161,6 +163,18 @@ export function fuzzyScoreText(query: string, primaryText: string, secondaryText
           const dPref = editDistance(tok.slice(0, tokMinPrefix), pref, 1);
           if (dPref <= 1 && tok.length >= 3) {
             bestTokScore = Math.max(bestTokScore, (140 - dPref * 35) * mult);
+          }
+        }
+        // Phonetic skeleton match (handles "ovrsis"->"overseas", "trolly"->"trolley", "botal"->"bottle", "infinty"->"infinity")
+        if (tok.length >= 3 && w.length >= 3 && /[a-z]/.test(tok)) {
+          const qp = phoneticSkeleton(tok);
+          const fp = phoneticSkeleton(w);
+          if (qp && fp) {
+            if (qp === fp) {
+              bestTokScore = Math.max(bestTokScore, 210 * mult);
+            } else if (fp.startsWith(qp) || editDistance(qp, fp, 1) <= 1) {
+              bestTokScore = Math.max(bestTokScore, 155 * mult);
+            }
           }
         }
       }

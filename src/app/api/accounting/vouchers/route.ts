@@ -738,14 +738,68 @@ export async function GET(request: Request) {
     conditions.push(lte(vouchers.posting_date, to));
   }
   if (search) {
+    const qLower = search.toLowerCase();
     const pattern = `%${search}%`;
+    const qCompact = qLower.replace(/[^a-z0-9]+/g, "");
+    const qCompactLike = qCompact.length >= 2 ? `%${qCompact}%` : pattern;
+    const qToks = qLower
+      .split(/[^a-z0-9]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 3)
+      .slice(0, 4);
+    const partyPhoneticCond =
+      qToks.length > 0
+        ? sql.join(
+            qToks.map((tok) => {
+              const maxDist = tok.length >= 6 ? 2 : 1;
+              const tokLike = `%${tok}%`;
+              const isAlpha = /[a-z]/.test(tok);
+              const wordCond = isAlpha
+                ? sql`(_w LIKE ${tokLike} OR (length(_w) >= 3 AND dmetaphone(_w) <> '' AND dmetaphone(_w) = dmetaphone(${tok})) OR (abs(length(_w) - ${tok.length}) <= ${maxDist} AND levenshtein(left(_w, 24), left(${tok}, 24)) <= ${maxDist}))`
+                : sql`(_w LIKE ${tokLike} OR (abs(length(_w) - ${tok.length}) <= ${maxDist} AND levenshtein(left(_w, 24), left(${tok}, 24)) <= ${maxDist}))`;
+              return sql`EXISTS (SELECT 1 FROM unnest(regexp_split_to_array(lower(COALESCE(${vouchers.party_name}, '')), '[^a-z0-9]+')) AS _w WHERE length(_w) >= 2 AND ${wordCond})`;
+            }),
+            sql` OR `
+          )
+        : null;
+    const itemPhoneticCond =
+      qToks.length > 0
+        ? sql.join(
+            qToks.map((tok) => {
+              const maxDist = tok.length >= 6 ? 2 : 1;
+              const tokLike = `%${tok}%`;
+              const isAlpha = /[a-z]/.test(tok);
+              const wordCond = isAlpha
+                ? sql`(_w LIKE ${tokLike} OR (length(_w) >= 3 AND dmetaphone(_w) <> '' AND dmetaphone(_w) = dmetaphone(${tok})) OR (abs(length(_w) - ${tok.length}) <= ${maxDist} AND levenshtein(left(_w, 24), left(${tok}, 24)) <= ${maxDist}))`
+                : sql`(_w LIKE ${tokLike} OR (abs(length(_w) - ${tok.length}) <= ${maxDist} AND levenshtein(left(_w, 24), left(${tok}, 24)) <= ${maxDist}))`;
+              return sql`EXISTS (SELECT 1 FROM unnest(regexp_split_to_array(lower(COALESCE(vil.item_name, '')), '[^a-z0-9]+')) AS _w WHERE length(_w) >= 2 AND ${wordCond})`;
+            }),
+            sql` OR `
+          )
+        : null;
     const searchCond = or(
       ilike(vouchers.voucher_number, pattern),
       ilike(vouchers.party_name, pattern),
       ilike(vouchers.party_gstin, pattern),
       ilike(vouchers.supplier_invoice_no, pattern),
       ilike(vouchers.narration, pattern),
-      ilike(vouchers.bill_of_entry_no, pattern)
+      ilike(vouchers.bill_of_entry_no, pattern),
+      sql`(${qCompact.length >= 2} AND regexp_replace(lower(COALESCE(${vouchers.party_name}, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})`,
+      sql`(${qCompact.length >= 2} AND regexp_replace(lower(COALESCE(${vouchers.voucher_number}, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})`,
+      sql`COALESCE(${vouchers.party_name}, '') % ${qLower}`,
+      sql`(${qLower.length >= 2} AND word_similarity(${qLower}, lower(COALESCE(${vouchers.party_name}, ''))) >= 0.28)`,
+      partyPhoneticCond ?? undefined,
+      sql`EXISTS (
+        SELECT 1 FROM voucher_inventory_lines vil
+        WHERE vil.voucher_id = ${vouchers.id}
+          AND (
+            COALESCE(vil.item_name, '') ILIKE ${pattern}
+            OR (${qCompact.length >= 2} AND regexp_replace(lower(COALESCE(vil.item_name, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})
+            OR COALESCE(vil.item_name, '') % ${qLower}
+            OR (${qLower.length >= 2} AND word_similarity(${qLower}, lower(COALESCE(vil.item_name, ''))) >= 0.28)
+            ${itemPhoneticCond ? sql`OR (${itemPhoneticCond})` : sql``}
+          )
+      )`
     );
     if (searchCond) conditions.push(searchCond);
   }

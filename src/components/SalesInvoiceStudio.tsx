@@ -3064,8 +3064,13 @@ export function SalesInvoiceStudio({
   }, [tenantId, selectedEntityId, activeItemQuery, safeSearchInStockOnly]);
 
   // Debounced server-side Party search across ALL tenant/entity parties (pg_trgm + dmetaphone + Levenshtein)
+  // NOTE: Never let an empty rightPanelSearch shadow partyQuery when user is typing in BILL TO / SUPPLIER / Journal Party!
   useEffect(() => {
-    const q = (rightPanelMode === "PARTIES" ? rightPanelSearch : partyQuery).trim();
+    const q = (
+      (rightPanelMode === "PARTIES" && rightPanelSearch.trim() ? rightPanelSearch : "") ||
+      partyQuery ||
+      (isJournal ? partyName : "")
+    ).trim();
     if (!tenantId || q.length < 1) {
       queueMicrotask(() => setDidYouMeanParty(null));
       return;
@@ -3093,7 +3098,7 @@ export function SalesInvoiceStudio({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [tenantId, selectedEntityId, rightPanelMode, rightPanelSearch, partyQuery]);
+  }, [tenantId, selectedEntityId, rightPanelMode, rightPanelSearch, partyQuery, isJournal, partyName]);
 
   // Debounced server-side Ledger search across ALL VPS Chart of Accounts ledgers (including sibling companies)
   useEffect(() => {
@@ -11997,18 +12002,11 @@ export function SalesInvoiceStudio({
 
           {/* Journal Party Configuration Bar (Non-GST & GST Journals) */}
           {(() => {
-            const jvQ = partyName.trim().toLowerCase();
-            const jvPartyMatches = parties
-              .filter(
-                (p) =>
-                  !jvQ ||
-                  p.name.toLowerCase().includes(jvQ) ||
-                  (p.party_code || "").toLowerCase().includes(jvQ) ||
-                  (p.gstin || "").toLowerCase().includes(jvQ) ||
-                  (p.pan || "").toLowerCase().includes(jvQ) ||
-                  (p.state || "").toLowerCase().includes(jvQ)
-              )
-              .slice(0, 10);
+            const jvPartyMatches = filterAndRankFuzzy(
+              dedupedParties,
+              partyName,
+              (p) => getPartyFuzzyFields(p)
+            ).slice(0, 12);
             const activePartyLedgerId =
               jvGstConfig?.partyLedgerId ||
               (partyName.trim()
@@ -13325,6 +13323,7 @@ export function SalesInvoiceStudio({
                     const nextVal = e.target.value;
                     setPartyQuery(nextVal);
                     setPartyName(nextVal);
+                    setRightPanelSearch("");
                     const exact = parties.find(
                       (p) => p.name.trim().toLowerCase() === nextVal.trim().toLowerCase()
                     );
@@ -15509,6 +15508,7 @@ export function SalesInvoiceStudio({
                                         }
                                       }
                                       updateRow(r.id, patch);
+                                      setRightPanelSearch("");
                                       setActiveItemPickerRowId(r.id);
                                       setInlineItemDropdownRowId(r.id);
                                       setRightPanelMode("ITEMS");
