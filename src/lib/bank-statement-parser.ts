@@ -337,11 +337,11 @@ export function extractStatementHeaderMetadata(
     top.match(/\b([A-Z]{4}0[A-Z0-9]{6})\b/);
   const detectedIfsc = ifscMatch?.[1]?.toUpperCase() ?? "";
 
-  // Account number
+  // Account number (supports merged-column Excel headers like "Account No: | 898XXXXXXXX541")
   const accMatch = top.match(
-    /\b(?:ACCOUNT\s*(?:NO\.?|NUMBER)|A\/C\s*(?:NO\.?|NUMBER)|ACCT\.?\s*(?:NO\.?)?|CURRENT\s*A\/C|SAVINGS\s*A\/C)\s*[:\-]?\s*([A-Z0-9*X\-]{6,22})/i
+    /\b(?:ACCOUNT\s*(?:NO\.?|NUMBER)|A\/C\s*(?:NO\.?|NUMBER)|ACCT\.?\s*(?:NO\.?)?|CURRENT\s*A\/C|SAVINGS\s*A\/C)[\s:|\-]+([A-Z0-9*X\-]{6,22})/i
   );
-  const detectedAccountNo = accMatch?.[1]?.replace(/^[-:]+/, "").trim() ?? "";
+  const detectedAccountNo = accMatch?.[1]?.replace(/^[-:|]+/, "").trim() ?? "";
 
   // Statement period
   let periodFrom = "";
@@ -445,14 +445,17 @@ function parseCleanMoneyWithSide(val: string | undefined): { amount: number; sid
   if (!val) return { amount: 0, side: "" };
   const upper = val.toUpperCase();
   const isNeg = /^\s*[-–(]\s*(?:(?:Rs\.?|INR)\s*)?[₹\s]*\d/i.test(val);
-  const side: "DR" | "CR" | "" = /\bCR\b|\(CR\)|CREDIT/.test(upper)
-    ? "CR"
-    : /\bDR\b|\(DR\)|DEBIT/.test(upper) || isNeg
-      ? "DR"
-      : "";
+  // Handle attached Cr/Dr suffixes like BOB " 8,09,193.57Cr" where \b fails between digit and letter
+  const side: "DR" | "CR" | "" =
+    /\bCR\b|\(CR\)|CREDIT|(?:\d|\.)\s*CR\.?\s*$/i.test(upper)
+      ? "CR"
+      : /\bDR\b|\(DR\)|DEBIT|(?:\d|\.)\s*DR\.?\s*$/i.test(upper) || isNeg
+        ? "DR"
+        : "";
   const cleaned = val
     .replace(/\((?:CR|DR)\)/gi, "")
-    .replace(/\b(?:Rs\.?|INR|CR|DR|CREDIT|DEBIT)\b\.?/gi, "")
+    .replace(/\b(?:Rs\.?|INR|CREDIT|DEBIT)\b\.?/gi, "")
+    .replace(/(?:^|\b|(?<=\d|\.))(?:\s*)(?:CR|DR)\.?(?=$|\s|\b)/gi, "")
     .replace(/[₹,\s()\-–+]/g, "")
     .trim();
   if (!cleaned || cleaned === "." || !/\d/.test(cleaned)) return { amount: 0, side };
@@ -666,6 +669,103 @@ function extractHtmlTableGrid(htmlText: string): string[][] {
   return rows;
 }
 
+function extractExcel2003XmlGrid(xmlText: string): string[][] {
+  const rows: string[][] = [];
+  for (const rowXml of xmlText.match(/<(?:ss:)?Row\b[^>]*>[\s\S]*?<\/(?:ss:)?Row>/gi) || []) {
+    const rowCells: string[] = [];
+    let colCursor = 0;
+    for (const cellXml of rowXml.match(/<(?:ss:)?Cell\b[^>]*?(?:\/>|>[\s\S]*?<\/(?:ss:)?Cell>)/gi) || []) {
+      const idxM = cellXml.match(/ss:Index="(\d+)"/i);
+      if (idxM) colCursor = Math.max(0, Number(idxM[1]) - 1);
+      while (rowCells.length < colCursor) rowCells.push("");
+      const dataM = cellXml.match(/<(?:ss:)?Data\b[^>]*>([\s\S]*?)<\/(?:ss:)?Data>/i);
+      const val = (dataM?.[1] ?? "")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;|&#39;/g, "'")
+        .replace(/\s+/g, " ")
+        .trim();
+      rowCells[colCursor] = val;
+      const mergeAcrossM = cellXml.match(/ss:MergeAcross="(\d+)"/i);
+      colCursor += 1 + (mergeAcrossM ? Number(mergeAcrossM[1]) : 0);
+    }
+    if (rowCells.some(Boolean)) rows.push(rowCells);
+  }
+  return rows;
+}
+
+function isOle2CompoundFile(buffer: Buffer): boolean {
+  return (
+    buffer.length >= 8 &&
+    buffer[0] === 0xd0 &&
+    buffer[1] === 0xcf &&
+    buffer[2] === 0x11 &&
+    buffer[3] === 0xe0 &&
+    buffer[4] === 0xa1 &&
+    buffer[5] === 0xb1 &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0xe1
+  );
+}
+
+async function readLegacyXlsSheetsViaXlrd(
+  buffer: Buffer,
+  fileName: string
+): Promise<{ sheets: Array<{ name: string; rows: string[][] }>; error?: string }> {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "bank-xls-"));
+  const safeName = fileName.replace(/[^A-Za-z0-9._-]/g, "_") || "statement.xls";
+  const xlsPath = path.join(/*turbopackIgnore: true*/ tmpDir, safeName.endsWith(".xls") ? safeName : `${safeName}.xls`);
+  const pyScript = [
+    "import json, sys, xlrd",
+    "wb = xlrd.open_workbook(sys.argv[1], formatting_info=False)",
+    "out = []",
+    "for sh in wb.sheets():",
+    "    rows = []",
+    "    for r in range(sh.nrows):",
+    "        vals = []",
+    "        for c in range(sh.ncols):",
+    "            cell = sh.cell(r, c)",
+    "            if cell.ctype == xlrd.XL_CELL_EMPTY or cell.ctype == xlrd.XL_CELL_BLANK:",
+    "                vals.append('')",
+    "            elif cell.ctype == xlrd.XL_CELL_DATE:",
+    "                try:",
+    "                    dt = xlrd.xldate_as_tuple(cell.value, wb.datemode)",
+    "                    vals.append(f'{dt[0]:04d}-{dt[1]:02d}-{dt[2]:02d}')",
+    "                except Exception:",
+    "                    vals.append(str(cell.value))",
+    "            elif cell.ctype == xlrd.XL_CELL_NUMBER:",
+    "                v = float(cell.value)",
+    "                vals.append(f'{v:.2f}' if abs(v - round(v)) > 1e-6 else str(int(round(v))))",
+    "            elif cell.ctype == xlrd.XL_CELL_BOOLEAN:",
+    "                vals.append('TRUE' if cell.value else 'FALSE')",
+    "            else:",
+    "                vals.append(str(cell.value).strip())",
+    "        if any(vals):",
+    "            rows.append(vals)",
+    "    out.append({'name': sh.name, 'rows': rows})",
+    "print(json.dumps(out))",
+  ].join("\n");
+  try {
+    await fs.writeFile(xlsPath, buffer);
+    const { stdout } = await execFileAsync("python3", ["-c", pyScript, xlsPath], {
+      timeout: 25000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    const parsed = JSON.parse(stdout || "[]") as Array<{ name: string; rows: string[][] }>;
+    return { sheets: Array.isArray(parsed) ? parsed : [] };
+  } catch (err) {
+    return {
+      sheets: [],
+      error: err instanceof Error ? err.message.slice(0, 140) : "Legacy .xls reader failed",
+    };
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 function isSummaryOrTotalRow(text: string): boolean {
   return /\b(opening\s*balance|closing\s*balance|total\s*debit|total\s*credit|statement\s*summary|carried\s*forward|brought\s*forward|grand\s*total|balance\s*b\/f|balance\s*c\/f)\b/i.test(
     text
@@ -695,9 +795,23 @@ function parseTabularGrid(
   let totalDr = 0;
   let totalCr = 0;
 
+  interface RawGridCandidate {
+    txnDate: string;
+    valueDate?: string;
+    debit: number;
+    credit: number;
+    rowBalance: number;
+    hasRowBalance: boolean;
+    rawDesc: string;
+    explicitParty: string;
+    explicitRef: string;
+    rowJoined: string;
+  }
+  const candidates: RawGridCandidate[] = [];
+
   for (let rIdx = 0; rIdx < grid.length; rIdx++) {
     const row = grid[rIdx];
-    const lower = row.map((c) => c.toLowerCase().trim());
+    const lower = row.map((c) => (c ?? "").toLowerCase().trim());
 
     if (
       dateCol < 0 &&
@@ -793,18 +907,15 @@ function parseTabularGrid(
       continue;
     }
 
-    const rowJoined = row.join(" ");
+    const rowJoined = row.filter(Boolean).join(" ");
     if (isSummaryOrTotalRow(rowJoined)) {
       if (balCol >= 0) {
         const b = parseSignedMoney(row[balCol]);
         if (b.present) {
           if (/\b(opening\s*balance|brought\s*forward|balance\s*b\/f)\b/i.test(rowJoined)) {
             if (openingBalance === null) openingBalance = b.amount;
-            if (prevBalance === null) prevBalance = b.amount;
           } else if (/\b(closing\s*balance|carried\s*forward|balance\s*c\/f)\b/i.test(rowJoined)) {
             closingBalance = b.amount;
-          } else if (prevBalance === null) {
-            prevBalance = b.amount;
           }
         }
       }
@@ -827,10 +938,7 @@ function parseTabularGrid(
       if (parsed.amount > 0) {
         if (/\bCR\b|CREDIT|DEPOSIT|RECEIPT|SALES|\bC\b/i.test(drcr)) credit = parsed.amount;
         else if (/\bDR\b|DEBIT|WITHDRAW|PAYMENT|PURCHASE|\bD\b/i.test(drcr)) debit = parsed.amount;
-        else if (prevBalance !== null && hasRowBalance) {
-          if (rowBalance > prevBalance) credit = parsed.amount;
-          else debit = parsed.amount;
-        } else if (/\b(CR|BY\s+|DEPOSIT|RECEIPT|NEFT[-\s]CR|IMPS[-\s]CR|UPI[-\s]CR)\b/i.test(rowJoined)) {
+        else if (/\b(CR|BY\s+|DEPOSIT|RECEIPT|NEFT[-\s]CR|IMPS[-\s]CR|UPI[-\s]CR)\b/i.test(rowJoined)) {
           credit = parsed.amount;
         } else {
           debit = parsed.amount;
@@ -847,11 +955,52 @@ function parseTabularGrid(
       }
     }
 
-    if (hasRowBalance) {
+    if (debit === 0 && credit === 0) continue;
+
+    candidates.push({
+      txnDate,
+      valueDate: valueDateCol >= 0 ? normalizeIndianBankDate(row[valueDateCol] || "") || undefined : undefined,
+      debit,
+      credit,
+      rowBalance,
+      hasRowBalance,
+      rawDesc: descCol >= 0 ? row[descCol] || "" : row.slice(1, 3).join(" "),
+      explicitParty: partyCol >= 0 ? (row[partyCol] || "").trim() : "",
+      explicitRef: refCol >= 0 ? row[refCol] || "" : "",
+      rowJoined,
+    });
+    if (candidates.length >= MAX_PARSED_TXNS) break;
+  }
+
+  // Detect descending (newest-first!) statements such as Bank of Baroda OpTransactionHistoryUX5
+  let fwdScore = 0;
+  let bwdScore = 0;
+  for (let i = 0; i + 1 < candidates.length; i++) {
+    const a = candidates[i];
+    const b = candidates[i + 1];
+    if (!a.hasRowBalance || !b.hasRowBalance) continue;
+    const bAmt = Math.max(b.debit, b.credit);
+    const aAmt = Math.max(a.debit, a.credit);
+    if (Math.abs(a.rowBalance - bAmt - b.rowBalance) <= 0.05 || Math.abs(a.rowBalance + bAmt - b.rowBalance) <= 0.05) {
+      fwdScore++;
+    }
+    if (Math.abs(a.rowBalance - a.credit + a.debit - b.rowBalance) <= 0.05 || Math.abs(a.rowBalance + aAmt - b.rowBalance) <= 0.05 || Math.abs(a.rowBalance - aAmt - b.rowBalance) <= 0.05) {
+      bwdScore++;
+    }
+  }
+  const isDescending =
+    candidates.length >= 2 &&
+    ((bwdScore > fwdScore && bwdScore >= 1) ||
+      (bwdScore === fwdScore && candidates[0].txnDate > candidates[candidates.length - 1].txnDate));
+  const ordered = isDescending ? [...candidates].reverse() : candidates;
+
+  for (const row of ordered) {
+    let { debit, credit } = row;
+    if (row.hasRowBalance) {
       const amt = Math.max(debit, credit);
       if (prevBalance !== null && amt > 0) {
-        const drDiff = Math.abs(prevBalance - amt - rowBalance);
-        const crDiff = Math.abs(prevBalance + amt - rowBalance);
+        const drDiff = Math.abs(prevBalance - amt - row.rowBalance);
+        const crDiff = Math.abs(prevBalance + amt - row.rowBalance);
         if (drDiff <= 0.05 && drDiff <= crDiff) {
           debit = amt;
           credit = 0;
@@ -862,34 +1011,33 @@ function parseTabularGrid(
           verifiedRows++;
         }
       } else if (openingBalance === null && amt > 0) {
-        openingBalance = debit > 0 ? Number((rowBalance + debit).toFixed(2)) : Number((rowBalance - credit).toFixed(2));
+        openingBalance =
+          debit > 0
+            ? Number((row.rowBalance + debit).toFixed(2))
+            : Number((row.rowBalance - credit).toFixed(2));
+        verifiedRows++;
       }
-      prevBalance = rowBalance;
-      closingBalance = rowBalance;
+      prevBalance = row.rowBalance;
+      closingBalance = row.rowBalance;
     }
     if (debit === 0 && credit === 0) continue;
     totalDr += debit;
     totalCr += credit;
 
-    const rawDesc = descCol >= 0 ? row[descCol] || "" : row.slice(1, 3).join(" ");
-    const explicitParty = partyCol >= 0 ? (row[partyCol] || "").trim() : "";
-    const explicitRef = refCol >= 0 ? row[refCol] || "" : "";
-    const valueDate = valueDateCol >= 0 ? normalizeIndianBankDate(row[valueDateCol] || "") : undefined;
-    const { refNo, suggestedParty, paymentMode } = extractBankRefAndParty(rawDesc, explicitRef);
-    const finalDesc = refNo && !rawDesc.includes(refNo) ? `${rawDesc} [Ref: ${refNo}]` : rawDesc;
+    const { refNo, suggestedParty, paymentMode } = extractBankRefAndParty(row.rawDesc, row.explicitRef);
+    const finalDesc = refNo && !row.rawDesc.includes(refNo) ? `${row.rawDesc} [Ref: ${refNo}]` : row.rawDesc;
 
     txns.push({
-      txnDate,
-      valueDate: valueDate || undefined,
+      txnDate: row.txnDate,
+      valueDate: row.valueDate,
       refNo,
       description: finalDesc.trim() || `${bankName} Entry`,
-      suggestedParty: explicitParty || suggestedParty,
+      suggestedParty: row.explicitParty || suggestedParty,
       debit,
       credit,
       paymentMode,
       detectedBank: bankName,
     });
-    if (txns.length >= MAX_PARSED_TXNS) break;
   }
 
   const headerRows = grid.slice(0, headerRowIdx >= 0 ? Math.min(headerRowIdx + 1, 35) : 25);
@@ -1318,7 +1466,21 @@ export function parseUniversalIndianBankStatement(params: {
   }
   if (isXml || /<Ntry\b/i.test(utfText)) {
     const bName = detectIndianBankName(utfText.slice(0, 4000), bankHint);
-    return finish("XML", bName, parseCamtXmlStatement(utfText, bName), utfText.slice(0, 2500));
+    const camt = parseCamtXmlStatement(utfText, bName);
+    if (camt.length > 0) return finish("XML", bName, camt, utfText.slice(0, 2500));
+  }
+  if (/progid="Excel\.Sheet"|<(?:ss:)?Workbook\b/i.test(utfText) && /<(?:ss:)?Row\b/i.test(utfText)) {
+    const grid = extractExcel2003XmlGrid(utfText);
+    const bName = detectIndianBankName(grid.slice(0, 25).flat().join(" "), bankHint);
+    const { txns, headerText, reconciliation } = parseTabularGrid(grid, bName);
+    const base = finish("CSV_EXCEL", bName, txns, headerText || grid.slice(0, 20).flat().join(" "));
+    return {
+      ...base,
+      extractionMethod: "EXCEL_XML2003",
+      reconciliation,
+      openingBalance: reconciliation?.openingBalance ?? base.openingBalance,
+      closingBalance: reconciliation?.closingBalance ?? base.closingBalance,
+    };
   }
   if (/<tr[\s>]/i.test(utfText)) {
     const grid = extractHtmlTableGrid(utfText);
@@ -1596,6 +1758,45 @@ export async function parseAnyBankStatementFile(params: {
       warning:
         "Image received, but OCR engine (Tesseract) is not available on this host. Upload Excel/CSV/PDF or add entries manually below.",
       rawHeaderSample: "",
+    };
+  }
+
+  if (isOle2CompoundFile(buffer)) {
+    const xlsRes = await readLegacyXlsSheetsViaXlrd(buffer, fileName);
+    let bestTxns: ParsedBankTxn[] = [];
+    let bestHeader = "";
+    let bestBank = detectIndianBankName(buffer.toString("latin1", 0, Math.min(buffer.length, 8000)), bankHint);
+    let bestRecon: BankReconciliationCheck | undefined;
+    for (const sh of xlsRes.sheets) {
+      const topText = sh.rows.slice(0, 25).flat().join(" ");
+      const bName = detectIndianBankName(topText, bankHint);
+      const { txns, headerText, reconciliation } = parseTabularGrid(sh.rows, bName);
+      if (txns.length > bestTxns.length || !bestHeader) {
+        bestTxns = txns;
+        bestHeader = headerText || topText;
+        bestBank = bName;
+        bestRecon = reconciliation;
+      }
+    }
+    const meta = extractStatementHeaderMetadata(bestHeader, knownEntities);
+    return {
+      bankName: bestBank,
+      format: "CSV_EXCEL",
+      transactions: bestTxns,
+      ...meta,
+      openingBalance: bestRecon?.openingBalance ?? meta.openingBalance,
+      closingBalance: bestRecon?.closingBalance ?? meta.closingBalance,
+      usedOcr: false,
+      extractionMethod: "EXCEL_XLS_BIFF",
+      reconciliation: bestRecon,
+      diagnostics: xlsRes.error ? `xls_err:${xlsRes.error}` : `xls_sheets:${xlsRes.sheets.length},rows:${bestTxns.length}`,
+      warning:
+        bestTxns.length === 0
+          ? xlsRes.error
+            ? `Could not parse legacy .xls file (${xlsRes.error}). Please re-save as .xlsx or CSV and upload again.`
+            : "Legacy .xls workbook opened, but no bank transaction header row (Date / Narration / Debit / Credit) was recognized."
+          : undefined,
+      rawHeaderSample: bestHeader.slice(0, 1200),
     };
   }
 

@@ -107,28 +107,29 @@ function readZipEntries(buffer: Buffer): Map<string, Buffer> {
 }
 
 function parseSharedStrings(xml: string): string[] {
+  const cleanXml = xml.replace(/<(\/?)[a-zA-Z0-9_-]+:/g, "<$1");
   const out: string[] = [];
   let pos = 0;
-  while (pos < xml.length) {
-    const siStart = xml.indexOf("<si", pos);
+  while (pos < cleanXml.length) {
+    const siStart = cleanXml.indexOf("<si", pos);
     if (siStart < 0) break;
-    const chAfter = xml.charCodeAt(siStart + 3);
+    const chAfter = cleanXml.charCodeAt(siStart + 3);
     if (chAfter > 32 && chAfter !== 62 && chAfter !== 47) {
       pos = siStart + 3;
       continue;
     }
-    const gt = xml.indexOf(">", siStart + 3);
+    const gt = cleanXml.indexOf(">", siStart + 3);
     if (gt < 0) break;
-    if (xml.charCodeAt(gt - 1) === 47) {
+    if (cleanXml.charCodeAt(gt - 1) === 47) {
       out.push("");
       pos = gt + 1;
       continue;
     }
-    const siEnd = xml.indexOf("</si>", gt + 1);
+    const siEnd = cleanXml.indexOf("</si>", gt + 1);
     if (siEnd < 0) break;
     pos = siEnd + 5;
 
-    const inner = xml.slice(gt + 1, siEnd);
+    const inner = cleanXml.slice(gt + 1, siEnd);
     const parts: string[] = [];
     let tPos = 0;
     while (tPos < inner.length) {
@@ -156,31 +157,32 @@ function parseSharedStrings(xml: string): string[] {
 }
 
 function parseWorksheetRows(xml: string, sharedStrings: string[], maxRows = 400): string[][] {
+  const cleanXml = xml.replace(/<(\/?)[a-zA-Z0-9_-]+:/g, "<$1");
   const rows: string[][] = [];
   const maxScannedRows = Math.max(maxRows * 12, 5000);
   let pos = 0;
   let scannedRows = 0;
 
-  while (rows.length < maxRows && scannedRows < maxScannedRows && pos < xml.length) {
-    const rowStart = xml.indexOf("<row", pos);
+  while (rows.length < maxRows && scannedRows < maxScannedRows && pos < cleanXml.length) {
+    const rowStart = cleanXml.indexOf("<row", pos);
     if (rowStart < 0) break;
-    const chAfter = xml.charCodeAt(rowStart + 4);
+    const chAfter = cleanXml.charCodeAt(rowStart + 4);
     if (chAfter > 32 && chAfter !== 62 && chAfter !== 47) {
       pos = rowStart + 4;
       continue;
     }
-    const gt = xml.indexOf(">", rowStart + 4);
+    const gt = cleanXml.indexOf(">", rowStart + 4);
     if (gt < 0) break;
     scannedRows++;
-    if (xml.charCodeAt(gt - 1) === 47) {
+    if (cleanXml.charCodeAt(gt - 1) === 47) {
       pos = gt + 1;
       continue;
     }
-    const rowEnd = xml.indexOf("</row>", gt + 1);
+    const rowEnd = cleanXml.indexOf("</row>", gt + 1);
     if (rowEnd < 0) break;
     pos = rowEnd + 6;
 
-    const rowInner = xml.slice(gt + 1, rowEnd);
+    const rowInner = cleanXml.slice(gt + 1, rowEnd);
     const rowVals: string[] = [];
     let cPos = 0;
     let fallbackCol = 0;
@@ -197,8 +199,8 @@ function parseWorksheetRows(xml: string, sharedStrings: string[], maxRows = 400)
       const attrs = rowInner.slice(cStart + 2, cGt);
       if (rowInner.charCodeAt(cGt - 1) === 47) {
         // Self-closing empty <c .../> cell: advance cursor and preserve explicit column ref (e.g. D2)
-        const emptyRef = attrs.match(/\br="([A-Z]+)\d+"/);
-        fallbackCol = emptyRef ? colLettersToIndex(emptyRef[1]) + 1 : fallbackCol + 1;
+        const emptyRef = attrs.match(/\br="([A-Za-z]+)\d+"/);
+        fallbackCol = emptyRef ? colLettersToIndex(emptyRef[1].toUpperCase()) + 1 : fallbackCol + 1;
         cPos = cGt + 1;
         continue;
       }
@@ -207,8 +209,8 @@ function parseWorksheetRows(xml: string, sharedStrings: string[], maxRows = 400)
       cPos = cEnd + 4;
 
       const cellBody = rowInner.slice(cGt + 1, cEnd);
-      const refMatch = attrs.match(/\br="([A-Z]+)\d+"/);
-      const colIdx = refMatch ? colLettersToIndex(refMatch[1]) : fallbackCol;
+      const refMatch = attrs.match(/\br="([A-Za-z]+)\d+"/);
+      const colIdx = refMatch ? colLettersToIndex(refMatch[1].toUpperCase()) : fallbackCol;
       fallbackCol = colIdx + 1;
       const typeMatch = attrs.match(/\bt="([^"]+)"/);
       const cellType = typeMatch ? typeMatch[1] : "";
@@ -266,14 +268,14 @@ export function readXlsxWorkbookFromBuffer(buffer: Buffer, maxRowsPerSheet = 400
     }
   }
 
-  const wbXml = wbBuf.toString("utf8");
+  const wbXml = wbBuf.toString("utf8").replace(/<(\/?)[a-zA-Z0-9_-]+:/g, "<$1");
   const sheets: ParsedWorkbookSheet[] = [];
   const shRx = /<sheet\b([^>]+)\/?>/g;
   let sm: RegExpExecArray | null;
   while ((sm = shRx.exec(wbXml)) !== null) {
     const attrs = sm[1];
     const nameM = attrs.match(/\bname="([^"]+)"/);
-    const ridM = attrs.match(/\br:id="([^"]+)"/);
+    const ridM = attrs.match(/\br:id="([^"]+)"/) ?? attrs.match(/\bid="([^"]+)"/);
     const target = (ridM && relMap.get(ridM[1])) || "";
     const shBuf = target ? entries.get(target) : undefined;
     if (!shBuf) continue;

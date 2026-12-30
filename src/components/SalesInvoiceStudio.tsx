@@ -841,6 +841,8 @@ export function SalesInvoiceStudio({
   const [entityTotalItems, setEntityTotalItems] = useState<number>(0);
   const [remoteSearchItems, setRemoteSearchItems] = useState<InventoryItem[]>([]);
   const [remoteSearchParties, setRemoteSearchParties] = useState<PartyProfile[]>([]);
+  const [itemSearchBusy, setItemSearchBusy] = useState(false);
+  const [partySearchBusy, setPartySearchBusy] = useState(false);
   const [remoteSearchLedgers, setRemoteSearchLedgers] = useState<
     Array<{
       id: string;
@@ -2819,9 +2821,11 @@ export function SalesInvoiceStudio({
   const [itemAltSpecs, setItemAltSpecs] = useState<Record<string, AlternateUnitSpec[]>>({});
 
   // Stable active item query string so typing Qty/Rate/AltQty never cancels the debounced item search
+  // Collapse embedded newlines/tabs so multi-line textarea descriptions never break search tokens
   const activeItemQuery = useMemo(() => {
     const activeRow = rows.find((x) => x.id === activeItemPickerRowId);
-    return (rightPanelMode === "ITEMS" ? rightPanelSearch : "") || activeRow?.description || "";
+    const raw = (rightPanelMode === "ITEMS" ? rightPanelSearch : "") || activeRow?.description || "";
+    return raw.replace(/\s+/g, " ").trim();
   }, [rows, activeItemPickerRowId, rightPanelMode, rightPanelSearch]);
 
   // Initial batch enrichment: load real DB Avg Price, Last Purchase Price, Last Purchase Cost & live Alt Unit qty
@@ -2991,12 +2995,18 @@ export function SalesInvoiceStudio({
 
   // Debounced server-side hybrid search (pg_trgm + Double Metaphone + Levenshtein) across all Stock Items
   useEffect(() => {
-    const trimmed = activeItemQuery.trim();
+    const trimmed = activeItemQuery.replace(/\s+/g, " ").trim();
     if (!tenantId || trimmed.length === 0) {
-      queueMicrotask(() => setDidYouMeanItem(null));
+      queueMicrotask(() => {
+        setDidYouMeanItem(null);
+        setItemSearchBusy(false);
+      });
       return;
     }
     let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) setItemSearchBusy(true);
+    });
     const entParam =
       selectedEntityId && selectedEntityId !== "ALL"
         ? `&entityId=${encodeURIComponent(selectedEntityId)}`
@@ -3055,8 +3065,11 @@ export function SalesInvoiceStudio({
         })
         .catch(() => {
           // keep local items on transient network failure
+        })
+        .finally(() => {
+          if (!cancelled) setItemSearchBusy(false);
         });
-    }, 140);
+    }, 100);
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -3070,12 +3083,18 @@ export function SalesInvoiceStudio({
       (rightPanelMode === "PARTIES" && rightPanelSearch.trim() ? rightPanelSearch : "") ||
       partyQuery ||
       (isJournal ? partyName : "")
-    ).trim();
+    ).replace(/\s+/g, " ").trim();
     if (!tenantId || q.length < 1) {
-      queueMicrotask(() => setDidYouMeanParty(null));
+      queueMicrotask(() => {
+        setDidYouMeanParty(null);
+        setPartySearchBusy(false);
+      });
       return;
     }
     let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) setPartySearchBusy(true);
+    });
     const entParam =
       selectedEntityId && selectedEntityId !== "ALL"
         ? `&entityId=${encodeURIComponent(selectedEntityId)}`
@@ -3092,8 +3111,11 @@ export function SalesInvoiceStudio({
         })
         .catch(() => {
           // keep local parties on transient network failure
+        })
+        .finally(() => {
+          if (!cancelled) setPartySearchBusy(false);
         });
-    }, 140);
+    }, 100);
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -10935,14 +10957,14 @@ export function SalesInvoiceStudio({
       cache.liveVer = itemMetricsById;
       cache.map.clear();
     }
-    const cacheKey = query.trim().toLowerCase();
+    const cacheKey = query.replace(/\s+/g, " ").trim().toLowerCase();
     const cached = cache.map.get(cacheKey);
     if (cached) return cached;
 
     const basePool = safeSearchInStockOnly
       ? inventoryItems.filter((it) => Number(it.qty_on_hand || 0) > 0)
       : inventoryItems;
-    const trimmed = query.trim();
+    const trimmed = query.replace(/\s+/g, " ").trim();
     if (!trimmed) {
       cache.map.set(cacheKey, basePool);
       return basePool;
@@ -13346,12 +13368,17 @@ export function SalesInvoiceStudio({
                     );
                     if (exact) {
                       setSelectedPartyId(exact.id);
+                      const matchedGl = accounts.find(
+                        (a) => a.name.trim().toLowerCase() === exact.name.trim().toLowerCase()
+                      );
+                      if (matchedGl) setPartyGlId(matchedGl.id);
                       if (exact.gstin) setPartyGstin(exact.gstin);
                       if (exact.pan) setPartyPan(exact.pan);
                       if (exact.state) setBuyerState(exact.state);
                       if (exact.address) setBuyerAddress(exact.address);
                     } else {
                       setSelectedPartyId("");
+                      setPartyGlId("");
                       setEntryPartyLocations([]);
                       setSelectedEntryLocationId("");
                     }
@@ -13404,7 +13431,20 @@ export function SalesInvoiceStudio({
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-[#4c3cce] focus:outline-none focus:ring-2 focus:ring-[#4c3cce]/15"
                 />
                 {partyDropdownOpen && filteredParties.length > 0 && (
-                  <div className="absolute left-0 right-0 top-full mt-1 z-40 max-h-60 overflow-y-auto rounded-xl border border-indigo-200 bg-white shadow-xl divide-y divide-slate-100 text-xs">
+                  <div
+                    onMouseDown={(ev) => {
+                      if (!(ev.target instanceof HTMLInputElement) && !(ev.target instanceof HTMLTextAreaElement)) {
+                        ev.preventDefault();
+                      }
+                    }}
+                    className="absolute left-0 right-0 top-full mt-1 z-40 max-h-72 overflow-y-auto overscroll-contain rounded-xl border-2 border-[#4c3cce]/60 bg-white shadow-2xl divide-y divide-slate-100 text-xs"
+                  >
+                    <div className="px-3 py-1 bg-[#1c1f2e] text-white flex items-center justify-between text-[10px] font-bold sticky top-0 z-10">
+                      <span>
+                        Matching Parties ({filteredParties.length}{partySearchBusy ? " • Searching VPS…" : ""})
+                      </span>
+                      <span className="text-[9px] font-normal text-slate-300">Grey = Group Co (Click to Add)</span>
+                    </div>
                     {didYouMeanParty && partyQuery.trim().length >= 3 && (
                       <button
                         type="button"
@@ -13419,7 +13459,7 @@ export function SalesInvoiceStudio({
                         <span className="text-[9px] font-bold uppercase text-amber-700">Apply</span>
                       </button>
                     )}
-                    {filteredParties.slice(0, 12).map((p, idx) => {
+                    {filteredParties.slice(0, 25).map((p, idx) => {
                       const isHi = idx === Math.min(rightPanelHighlightIdx, Math.max(0, filteredParties.length - 1));
                       const isSibParty = Boolean(isActiveEntityScoped && currentEntity?.id && p.entity_id && p.entity_id !== currentEntity.id);
                       const sibCode = isSibParty && p.entity_id ? entityCodeById.get(p.entity_id) || "GROUP" : "";
@@ -13470,7 +13510,20 @@ export function SalesInvoiceStudio({
                     a.parent_group_name,
                   ]).slice(0, 10);
                   return (
-                    <div className="absolute left-0 right-0 top-full mt-1 z-40 rounded-xl border border-indigo-200 bg-white shadow-xl overflow-hidden text-[11px]">
+                    <div
+                      onMouseDown={(ev) => {
+                        if (!(ev.target instanceof HTMLInputElement) && !(ev.target instanceof HTMLTextAreaElement)) {
+                          ev.preventDefault();
+                        }
+                      }}
+                      className="absolute left-0 right-0 top-full mt-1 z-40 rounded-xl border-2 border-[#4c3cce]/50 bg-white shadow-2xl overflow-hidden text-[11px]"
+                    >
+                      {partySearchBusy && (
+                        <div className="px-3 py-2 bg-indigo-50 text-indigo-900 font-semibold border-b border-indigo-200 flex items-center gap-2">
+                          <span className="inline-block h-2 w-2 rounded-full bg-[#4c3cce] animate-pulse" />
+                          Searching all VPS companies for &ldquo;{partyQuery.trim()}&rdquo;…
+                        </div>
+                      )}
                       {coaMatches.length > 0 && (
                         <div className="divide-y divide-slate-100 max-h-48 overflow-y-auto">
                           <div className="px-3 py-1 bg-indigo-50 text-[9.5px] font-bold uppercase text-indigo-800">
@@ -15599,6 +15652,11 @@ export function SalesInvoiceStudio({
                                           e.preventDefault();
                                           applyStockItemToRow(r.id, picked, true);
                                           setInlineItemDropdownRowId(null);
+                                        } else if (itemSearchBusy && r.description.trim()) {
+                                          e.preventDefault();
+                                        } else if (r.description.trim()) {
+                                          e.preventDefault();
+                                          setInlineItemDropdownRowId(null);
                                         } else {
                                           setInlineItemDropdownRowId(null);
                                         }
@@ -15610,24 +15668,81 @@ export function SalesInvoiceStudio({
                                     }`}
                                   />
                                   {inlineItemDropdownRowId === r.id && (() => {
-                                    const inlineHits = filterAndRankStockItemsFuzzy(r.description).slice(0, 12);
-                                    if (inlineHits.length === 0 && !r.description.trim()) return null;
+                                    const inlineHits = filterAndRankStockItemsFuzzy(r.description).slice(0, 20);
+                                    if (inlineHits.length === 0 && !r.description.trim() && !itemSearchBusy) return null;
                                     return (
-                                      <div className="absolute left-0 top-full mt-1 z-40 w-[380px] sm:w-[500px] max-h-72 overflow-y-auto overscroll-contain rounded-xl border-2 border-[#4c3cce]/70 bg-white shadow-2xl divide-y divide-slate-100 text-xs">
-                                        <div className="px-2.5 py-1.5 bg-[#1c1f2e] text-white flex items-center justify-between text-[10px] font-bold sticky top-0 z-10">
-                                          <span>Row #{index + 1} • List of Stock Items ({inlineHits.length})</span>
-                                          <button
-                                            type="button"
-                                            onMouseDown={(ev) => {
-                                              ev.preventDefault();
-                                              setInlineItemDropdownRowId(null);
-                                              openCreateStockItemModal(r);
-                                            }}
-                                            className="text-amber-300 hover:underline"
-                                          >
-                                            + New Item
-                                          </button>
+                                      <div
+                                        onMouseDown={(ev) => {
+                                          if (!(ev.target instanceof HTMLInputElement) && !(ev.target instanceof HTMLTextAreaElement)) {
+                                            ev.preventDefault();
+                                          }
+                                        }}
+                                        className="absolute left-0 top-full mt-1 z-40 w-[min(540px,85vw)] max-h-80 overflow-y-auto overscroll-contain rounded-xl border-2 border-[#4c3cce]/70 bg-white shadow-2xl divide-y divide-slate-100 text-xs"
+                                      >
+                                        <div className="px-2.5 py-1.5 bg-[#1c1f2e] text-white sticky top-0 z-10 space-y-0.5">
+                                          <div className="flex items-center justify-between text-[10px] font-bold">
+                                            <span>
+                                              Row #{index + 1} • List of Stock Items ({inlineHits.length}{itemSearchBusy ? " • Searching VPS…" : ""})
+                                            </span>
+                                            <button
+                                              type="button"
+                                              onMouseDown={(ev) => {
+                                                ev.preventDefault();
+                                                setInlineItemDropdownRowId(null);
+                                                openCreateStockItemModal(r);
+                                              }}
+                                              className="text-amber-300 hover:underline"
+                                            >
+                                              + New Item
+                                            </button>
+                                          </div>
+                                          <div className="text-[9px] font-normal text-slate-300 flex items-center gap-2">
+                                            <span className="text-emerald-300">● In Stock (&gt;0)</span>
+                                            <span className="text-rose-300">● Negative (&lt;0)</span>
+                                            <span className="text-slate-300">● Zero (0)</span>
+                                            <span className="text-indigo-200">• Shift+Enter = newline</span>
+                                          </div>
                                         </div>
+                                        {itemSearchBusy && inlineHits.length === 0 && (
+                                          <div className="px-3 py-3 bg-indigo-50 text-indigo-900 font-semibold flex items-center gap-2">
+                                            <span className="inline-block h-2 w-2 rounded-full bg-[#4c3cce] animate-pulse" />
+                                            Searching all VPS stock items for &ldquo;{r.description.replace(/\s+/g, " ").trim()}&rdquo;…
+                                          </div>
+                                        )}
+                                        {!itemSearchBusy && inlineHits.length === 0 && r.description.trim() && (
+                                          <div className="px-3 py-3 bg-amber-50 text-amber-950 flex flex-wrap items-center justify-between gap-2">
+                                            <span>
+                                              {safeSearchInStockOnly
+                                                ? `No in-stock (>0 Qty) item for "${r.description.replace(/\s+/g, " ").trim()}".`
+                                                : `No stock item matching "${r.description.replace(/\s+/g, " ").trim()}".`}
+                                            </span>
+                                            <div className="flex items-center gap-2">
+                                              {safeSearchInStockOnly && (
+                                                <button
+                                                  type="button"
+                                                  onMouseDown={(ev) => {
+                                                    ev.preventDefault();
+                                                    setSafeSearchInStockOnly(false);
+                                                  }}
+                                                  className="rounded border border-emerald-500 bg-white px-2 py-0.5 text-[10px] font-bold text-emerald-800"
+                                                >
+                                                  Show All Stock
+                                                </button>
+                                              )}
+                                              <button
+                                                type="button"
+                                                onMouseDown={(ev) => {
+                                                  ev.preventDefault();
+                                                  setInlineItemDropdownRowId(null);
+                                                  openCreateStockItemModal(r);
+                                                }}
+                                                className="font-bold text-[#4c3cce] hover:underline"
+                                              >
+                                                + Create Item
+                                              </button>
+                                            </div>
+                                          </div>
+                                        )}
                                         {didYouMeanItem && r.description.trim().length >= 3 && (
                                           <button
                                             type="button"
@@ -18095,9 +18210,11 @@ export function SalesInvoiceStudio({
                     {list.length === 0 && (
                       <div className="p-4 text-center text-slate-500 space-y-2">
                         <div>
-                          {safeSearchInStockOnly
-                            ? `No in-stock (>0 Qty) items matching "${q}".`
-                            : `No items matching "${q}".`}
+                          {itemSearchBusy
+                            ? `Searching all VPS items for "${q}"…`
+                            : safeSearchInStockOnly
+                              ? `No in-stock (>0 Qty) items matching "${q}".`
+                              : `No items matching "${q}".`}
                         </div>
                         <div className="flex items-center justify-center gap-2">
                           {safeSearchInStockOnly && (
@@ -18256,6 +18373,10 @@ export function SalesInvoiceStudio({
                               </div>
                             </button>
                           ))}
+                        </div>
+                      ) : partySearchBusy ? (
+                        <div className="p-4 text-center text-indigo-800 font-semibold">
+                          Searching all VPS companies for &quot;{q}&quot;…
                         </div>
                       ) : (
                         <div className="p-4 text-center text-slate-400">
