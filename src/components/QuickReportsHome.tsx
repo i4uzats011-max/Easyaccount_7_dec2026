@@ -175,15 +175,36 @@ interface StockRow {
   isNegative: boolean;
 }
 
+interface ExcStockDetail {
+  groupKey?: string;
+  groupPositiveQty?: number;
+  groupNegativeQty?: number;
+  groupNetQty?: number;
+  hsnCode?: string;
+  categoryName: string;
+  stockGroupName: string;
+  mainQty: number;
+  unit: string;
+  altQty: number | null;
+  altUnit: string;
+  avgSellingPrice: number;
+  lastSellingPrice: number;
+  avgCost: number;
+  lastPurchaseCost: number;
+  lastSellDate: string;
+  lastPurDate: string;
+}
+
 interface ExcRow {
   id: string;
-  kind: "VOUCHER" | "ITEM" | "LEDGER" | "PARTY";
+  kind: "VOUCHER" | "ITEM" | "LEDGER" | "PARTY" | "PARTY_GROUP";
   title: string;
   subText: string;
   entityCode: string;
   date: string;
   metric: string;
   amount: number;
+  stockDetail?: ExcStockDetail;
 }
 
 const EXCEPTION_META: Array<{ key: string; group: "DOC" | "MASTER" | "TXN" | "STOCK" | "GST" | "TDS" | "ITAX"; label: string; desc: string; tone: "rose" | "amber" | "slate" }> = [
@@ -491,11 +512,15 @@ export function QuickReportsHome({
   const [excOverdue180Meta, setExcOverdue180Meta] = useState<{ totalOverdueAmount: number; totalItcAtRisk: number } | null>(null);
   const [excCategory, setExcCategory] = useState("doc_not_linked");
   const [excGroupTab, setExcGroupTab] = useState<"DOC" | "MASTER" | "TXN" | "STOCK" | "GST" | "TDS" | "ITAX">("DOC");
+  const [excViewMode, setExcViewMode] = useState<"voucher" | "party">("voucher");
+  const [excVchType, setExcVchType] = useState("ALL");
+  const [excStockCat, setExcStockCat] = useState("ALL");
+  const [excStockGroupBy, setExcStockGroupBy] = useState<"category" | "hsn2" | "hsn4" | "hsn6" | "hsn8">("hsn4");
   const [excSearch, setExcSearch] = useState("");
   const debExcSearch = useDebounced(excSearch);
   const [excPage, setExcPage] = useState(1);
   const [excDetailLoading, setExcDetailLoading] = useState(false);
-  const [excDetail, setExcDetail] = useState<{ totalCount: number; rows: ExcRow[] } | null>(null);
+  const [excDetail, setExcDetail] = useState<{ totalCount: number; stockCategories?: Array<{ name: string; count: number }>; rows: ExcRow[] } | null>(null);
 
   // 1-Click PAN Consolidated (All GSTINs) + FIFO Payment Discharge modal inside Ledger view
   const [panStmtModal, setPanStmtModal] = useState<{
@@ -673,6 +698,10 @@ export function QuickReportsHome({
         `/api/accounting/quick-reports?${buildQs({
           mode: "exceptions_detail",
           category: excCategory,
+          view: excViewMode,
+          vchType: excVchType,
+          stockCat: excStockCat,
+          stockGroupBy: excStockGroupBy,
           search: debExcSearch,
           page: excPage,
           pageSize: 50,
@@ -685,7 +714,13 @@ export function QuickReportsHome({
           return j;
         })
         .then((j) => {
-          if (!ctrl.signal.aborted) setExcDetail({ totalCount: Number(j.totalCount || 0), rows: j.rows || [] });
+          if (!ctrl.signal.aborted) {
+            setExcDetail({
+              totalCount: Number(j.totalCount || 0),
+              stockCategories: Array.isArray(j.stockCategories) ? j.stockCategories : undefined,
+              rows: j.rows || [],
+            });
+          }
         })
         .catch((err) => {
           if (ctrl.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
@@ -699,7 +734,7 @@ export function QuickReportsHome({
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [mode, tenantId, buildQs, excCategory, debExcSearch, excPage, refreshTick]);
+  }, [mode, tenantId, buildQs, excCategory, excViewMode, excVchType, excStockCat, excStockGroupBy, debExcSearch, excPage, refreshTick]);
 
   // Lazy-fetch single or combined-GSTIN ledger statement (supports F1 Detailed, Month-Wise, Vch Type & Search)
   useEffect(() => {
@@ -1764,7 +1799,7 @@ export function QuickReportsHome({
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => openCsv({ mode: "exceptions_detail", category: excCategory, search: debExcSearch })}
+                onClick={() => openCsv({ mode: "exceptions_detail", category: excCategory, view: excViewMode, vchType: excVchType, stockCat: excStockCat, stockGroupBy: excStockGroupBy, search: debExcSearch })}
                 className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 font-semibold text-emerald-800 hover:bg-emerald-100"
               >
                 <Download className="h-3.5 w-3.5" /> CSV
@@ -1923,19 +1958,224 @@ export function QuickReportsHome({
             />
           )}
 
-          <div className="relative">
-            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2" />
-            <input
-              value={excSearch}
-              onChange={(e) => { setExcSearch(e.target.value); setExcPage(1); }}
-              placeholder={`Search inside "${EXCEPTION_META.find((x) => x.key === excCategory)?.label || excCategory}"...`}
-              className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-1.5 text-xs"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center rounded-lg border border-slate-300 bg-slate-100 p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => { setExcViewMode("voucher"); setExcPage(1); }}
+                className={`rounded-md px-2.5 py-1 font-bold transition whitespace-nowrap ${
+                  excViewMode === "voucher" ? "bg-[#4c3cce] text-white shadow-sm" : "text-slate-700 hover:bg-white"
+                }`}
+              >
+                Voucher-wise
+              </button>
+              <button
+                type="button"
+                onClick={() => { setExcViewMode("party"); setExcPage(1); }}
+                className={`rounded-md px-2.5 py-1 font-bold transition whitespace-nowrap ${
+                  excViewMode === "party" ? "bg-[#4c3cce] text-white shadow-sm" : "text-slate-700 hover:bg-white"
+                }`}
+              >
+                Party-wise
+              </button>
+            </div>
+            {excCategory === "negative_stock" && (
+              <div className="inline-flex items-center rounded-lg border border-indigo-300 bg-indigo-50/70 p-0.5 text-[10.5px]">
+                {(
+                  [
+                    ["category", "Category"],
+                    ["hsn2", "HSN 2d"],
+                    ["hsn4", "HSN 4d"],
+                    ["hsn6", "HSN 6d"],
+                    ["hsn8", "HSN 8d"],
+                  ] as const
+                ).map(([k, lbl]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => {
+                      setExcStockGroupBy(k);
+                      setExcStockCat("ALL");
+                      setExcPage(1);
+                    }}
+                    className={`rounded-md px-2 py-1 font-bold transition whitespace-nowrap ${
+                      excStockGroupBy === k
+                        ? "bg-indigo-700 text-white shadow-sm"
+                        : "text-indigo-900 hover:bg-white"
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            )}
+            {excCategory === "negative_stock" && (excDetail?.stockCategories?.length ?? 0) > 0 && (
+              <select
+                value={excStockCat}
+                onChange={(e) => { setExcStockCat(e.target.value); setExcPage(1); }}
+                aria-label="Filter negative stock by group"
+                className="rounded-lg border border-rose-300 bg-rose-50/70 px-2.5 py-1.5 text-[11px] font-semibold text-rose-900 max-w-[210px]"
+              >
+                <option value="ALL">
+                  {excStockGroupBy === "category"
+                    ? `All Categories (${excDetail?.stockCategories?.length})`
+                    : `All ${excStockGroupBy.toUpperCase()} Groups (${excDetail?.stockCategories?.length})`}
+                </option>
+                {excDetail!.stockCategories!.map((c) => (
+                  <option key={c.name} value={c.name}>
+                    {c.name} ({c.count})
+                  </option>
+                ))}
+              </select>
+            )}
+            <select
+              value={excVchType}
+              onChange={(e) => { setExcVchType(e.target.value); setExcPage(1); }}
+              aria-label="Filter exceptions by voucher type"
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700"
+            >
+              <option value="ALL">All Voucher Types</option>
+              <option value="PURCHASE">PURCHASE</option>
+              <option value="SALES">SALES</option>
+              <option value="CREDIT_NOTE">CREDIT_NOTE</option>
+              <option value="DEBIT_NOTE">DEBIT_NOTE</option>
+              <option value="PAYMENT">PAYMENT</option>
+              <option value="RECEIPT">RECEIPT</option>
+              <option value="EXPENSE">EXPENSE</option>
+              <option value="JOURNAL">JOURNAL</option>
+              <option value="CONTRA">CONTRA</option>
+              <option value="BANK">BANK</option>
+            </select>
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2" />
+              <input
+                value={excSearch}
+                onChange={(e) => { setExcSearch(e.target.value); setExcPage(1); }}
+                placeholder={`Search party, voucher no, GSTIN inside "${EXCEPTION_META.find((x) => x.key === excCategory)?.label || excCategory}"...`}
+                className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-1.5 text-xs"
+              />
+            </div>
+            {(excSearch || excVchType !== "ALL") && (
+              <button
+                type="button"
+                onClick={() => { setExcSearch(""); setExcVchType("ALL"); setExcPage(1); }}
+                className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+              >
+                Clear Filters
+              </button>
+            )}
           </div>
 
           {renderPager(excPage, excDetail?.totalCount || 0, setExcPage)}
 
           <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+            {excCategory === "negative_stock" ? (
+              <table className="w-full text-[11px]">
+                <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
+                  <tr>
+                    <th className="py-2 px-3 text-left">Item Name</th>
+                    <th className="py-2 px-2 text-left">{excStockGroupBy === "category" ? "Category / Co." : "HSN / Category / Co."}</th>
+                    <th className="py-2 px-2 text-right font-mono">Main Qty</th>
+                    <th className="py-2 px-2 text-right font-mono">Alt Qty</th>
+                    <th className="py-2 px-2 text-right font-mono">Avg Sell (₹)</th>
+                    <th className="py-2 px-2 text-right font-mono">Last Sell (₹)</th>
+                    <th className="py-2 px-2 text-right font-mono">Avg Cost (₹)</th>
+                    <th className="py-2 px-3 text-right font-mono">Last Pur (₹)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {excDetailLoading && !excDetail ? (
+                    <tr><td colSpan={8} className="py-8 text-center text-slate-500"><Loader2 className="h-4 w-4 animate-spin inline mr-1.5" />Loading negative stock matrix...</td></tr>
+                  ) : (excDetail?.rows?.length || 0) === 0 ? (
+                    <tr><td colSpan={8} className="py-8 text-center text-emerald-700 font-semibold">Zero negative stock items found.</td></tr>
+                  ) : (
+                    (() => {
+                      const out: React.ReactNode[] = [];
+                      let lastGrp = "";
+                      const grpPrefix =
+                        excStockGroupBy === "category"
+                          ? "Category"
+                          : excStockGroupBy === "hsn2"
+                            ? "HSN (2-Digit)"
+                            : excStockGroupBy === "hsn6"
+                              ? "HSN (6-Digit)"
+                              : excStockGroupBy === "hsn8"
+                                ? "HSN (8-Digit)"
+                                : "HSN (4-Digit)";
+                      excDetail!.rows.forEach((r, i) => {
+                        const sd = r.stockDetail;
+                        const grpKey = sd?.groupKey || sd?.categoryName || "NO_HSN";
+                        if (grpKey !== lastGrp) {
+                          lastGrp = grpKey;
+                          const posPool = sd?.groupPositiveQty ?? 0;
+                          const negSum = sd?.groupNegativeQty ?? 0;
+                          const netSum = sd?.groupNetQty ?? 0;
+                          out.push(
+                            <tr key={`grp-${grpKey}-${i}`} className="bg-indigo-50/85 border-t-2 border-indigo-200">
+                              <td colSpan={8} className="py-1.5 px-3 text-[10.5px]">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-extrabold text-indigo-950 uppercase tracking-wide">
+                                    {grpPrefix}: <span className="font-mono">{grpKey}</span>
+                                  </span>
+                                  <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
+                                    <span className="rounded bg-emerald-100 border border-emerald-300 px-2 py-0.5 font-bold text-emerald-900">
+                                      Pos Stock (Set-off Pool): +{posPool.toLocaleString("en-IN", { maximumFractionDigits: 3 })}
+                                    </span>
+                                    <span className="rounded bg-rose-100 border border-rose-300 px-2 py-0.5 font-bold text-rose-900">
+                                      Neg: {negSum.toLocaleString("en-IN", { maximumFractionDigits: 3 })}
+                                    </span>
+                                    <span className={`rounded border px-2 py-0.5 font-bold ${netSum >= 0 ? "bg-slate-100 border-slate-300 text-slate-900" : "bg-rose-200/70 border-rose-400 text-rose-950"}`}>
+                                      Net: {netSum > 0 ? "+" : ""}{netSum.toLocaleString("en-IN", { maximumFractionDigits: 3 })}
+                                    </span>
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        }
+                        const mainNeg = (sd?.mainQty ?? r.amount) < -0.0001;
+                        const altNeg = sd?.altQty !== null && sd?.altQty !== undefined && sd.altQty < -0.0001;
+                        out.push(
+                          <tr
+                            key={`${r.id}-${i}`}
+                            onClick={() => onOpenStockQuery(r.id, r.title)}
+                            className="hover:bg-rose-50/50 cursor-pointer"
+                          >
+                            <td className="py-1.5 px-3 font-semibold text-slate-900 underline decoration-rose-200 underline-offset-2">{r.title}</td>
+                            <td className="py-1.5 px-2 text-[10px] text-slate-500 whitespace-nowrap">
+                              {sd?.hsnCode ? <span className="font-mono text-indigo-800 mr-1">{sd.hsnCode}</span> : null}
+                              {sd?.categoryName ? <span className="mr-1">{sd.categoryName}</span> : null}
+                              <span className="text-slate-400">• {r.entityCode}</span>
+                            </td>
+                            <td className={`py-1.5 px-2 text-right font-mono whitespace-nowrap font-bold ${mainNeg ? "bg-rose-100/80 text-rose-800" : "text-emerald-700"}`}>
+                              {(sd?.mainQty ?? r.amount).toLocaleString("en-IN", { maximumFractionDigits: 3 })} {sd?.unit || ""}
+                            </td>
+                            <td className={`py-1.5 px-2 text-right font-mono whitespace-nowrap font-bold ${altNeg ? "bg-rose-100/80 text-rose-800" : sd?.altQty !== null && sd?.altQty !== undefined ? "text-emerald-700" : "text-slate-400"}`}>
+                              {sd?.altQty !== null && sd?.altQty !== undefined
+                                ? `${sd.altQty.toLocaleString("en-IN", { maximumFractionDigits: 3 })} ${sd.altUnit || ""}`
+                                : "—"}
+                            </td>
+                            <td className="py-1.5 px-2 text-right font-mono text-slate-800 whitespace-nowrap">
+                              {sd && sd.avgSellingPrice > 0 ? `₹${fmtInr(sd.avgSellingPrice)}` : "—"}
+                            </td>
+                            <td className="py-1.5 px-2 text-right font-mono text-slate-800 whitespace-nowrap">
+                              {sd && sd.lastSellingPrice > 0 ? `₹${fmtInr(sd.lastSellingPrice)}` : "—"}
+                            </td>
+                            <td className="py-1.5 px-2 text-right font-mono text-slate-800 whitespace-nowrap">
+                              {sd && sd.avgCost > 0 ? `₹${fmtInr(sd.avgCost)}` : "—"}
+                            </td>
+                            <td className="py-1.5 px-3 text-right font-mono text-slate-800 whitespace-nowrap">
+                              {sd && sd.lastPurchaseCost > 0 ? `₹${fmtInr(sd.lastPurchaseCost)}` : "—"}
+                            </td>
+                          </tr>
+                        );
+                      });
+                      return out;
+                    })()
+                  )}
+                </tbody>
+              </table>
+            ) : (
             <table className="w-full text-[11px]">
               <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
                 <tr>
@@ -1956,7 +2196,11 @@ export function QuickReportsHome({
                     <tr
                       key={`${r.id}-${i}`}
                       onClick={() => {
-                        if (r.kind === "ITEM") onOpenStockQuery(r.id, r.title);
+                        if (r.kind === "PARTY_GROUP") {
+                          setExcViewMode("voucher");
+                          setExcSearch(r.title === "Unassigned" ? "" : r.title);
+                          setExcPage(1);
+                        } else if (r.kind === "ITEM") onOpenStockQuery(r.id, r.title);
                         else if (r.kind === "LEDGER") { setStmtLedgerId(r.id); setStmtPage(1); }
                         else if (r.kind === "PARTY") onOpenLegacyReport("msme_update");
                         else if (r.id) onOpenVoucher(r.id, "alter");
@@ -1973,6 +2217,7 @@ export function QuickReportsHome({
                 )}
               </tbody>
             </table>
+            )}
           </div>
         </div>
       )}

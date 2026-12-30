@@ -1988,10 +1988,28 @@ export async function GET(request: Request) {
           WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond}
         `),
         db.execute(sql`
+          WITH alt_mov AS (
+            SELECT
+              im.item_id,
+              COALESCE(SUM(CASE
+                WHEN UPPER(im.movement_type) IN ('INWARD','TRANSFER_IN') THEN ABS(COALESCE(im.alt_qty::numeric, 0))
+                WHEN UPPER(im.movement_type) IN ('OUTWARD','TRANSFER_OUT') THEN -ABS(COALESCE(im.alt_qty::numeric, 0))
+                WHEN UPPER(im.movement_type) = 'PHYSICAL_ADJUST' THEN COALESCE(im.alt_qty::numeric, 0)
+                ELSE 0
+              END), 0)::numeric AS net_alt_qty,
+              COUNT(*) FILTER (WHERE ABS(COALESCE(im.alt_qty::numeric, 0)) > 0)::int AS has_alt_mov
+            FROM inventory_movements im
+            WHERE im.tenant_id = ${tenantId}::uuid
+            GROUP BY im.item_id
+          )
           SELECT
-            COUNT(*) FILTER (WHERE i.qty_on_hand::numeric < 0)::int AS negative_stock,
+            COUNT(*) FILTER (
+              WHERE i.qty_on_hand::numeric < -0.0001
+                 OR (COALESCE(am.has_alt_mov, 0) > 0 AND am.net_alt_qty < -0.0001)
+            )::int AS negative_stock,
             COUNT(*) FILTER (WHERE COALESCE(i.hsn_code,'') = '' AND i.gst_rate::numeric > 0)::int AS missing_hsn
           FROM inventory_items i
+          LEFT JOIN alt_mov am ON am.item_id = i.id
           WHERE i.tenant_id = ${tenantId}::uuid AND ${itemEntCond}
         `),
         db.execute(sql`
@@ -2173,15 +2191,228 @@ export async function GET(request: Request) {
     // ── 6. EXCEPTIONS DETAIL (Lazy paginated 50/page for ONE category) ──
     if (mode === "exceptions_detail") {
       const category = (url.searchParams.get("category") || "negative_stock").trim().toLowerCase();
+      const viewMode = (url.searchParams.get("view") || "voucher").trim().toLowerCase() === "party" ? "party" : "voucher";
+      const vchTypeFilter = (url.searchParams.get("vchType") || "ALL").trim().toUpperCase();
+      const vchTypeCond =
+        vchTypeFilter && vchTypeFilter !== "ALL"
+          ? sql`v.voucher_type = ${vchTypeFilter}`
+          : sql`TRUE`;
       const searchPat = search ? `%${search}%` : "";
       const rowLimit = exportCsv ? 2000 : pageSize;
       const rowOffset = exportCsv ? 0 : offset;
 
-      if (category === "negative_stock" || category === "missing_hsn") {
-        const cond =
-          category === "negative_stock"
-            ? sql`i.qty_on_hand::numeric < 0`
-            : sql`COALESCE(i.hsn_code,'') = '' AND i.gst_rate::numeric > 0`;
+      if (category === "negative_stock") {
+        const groupByRaw = (url.searchParams.get("stockGroupBy") || "hsn4").trim().toLowerCase();
+        const stockGroupBy: "category" | "hsn2" | "hsn4" | "hsn6" | "hsn8" =
+          groupByRaw === "category" || groupByRaw === "hsn2" || groupByRaw === "hsn4" || groupByRaw === "hsn6" || groupByRaw === "hsn8"
+            ? groupByRaw
+            : "hsn4";
+        const groupExpr =
+          stockGroupBy === "category"
+            ? sql`COALESCE(NULLIF(TRIM(i.stock_category_name),''), NULLIF(TRIM(i.stock_group_name),''), 'Uncategorized')`
+            : stockGroupBy === "hsn2"
+              ? sql`COALESCE(NULLIF(LEFT(REGEXP_REPLACE(COALESCE(i.hsn_code,''), '[^0-9]', '', 'g'), 2), ''), 'NO_HSN')`
+              : stockGroupBy === "hsn6"
+                ? sql`COALESCE(NULLIF(LEFT(REGEXP_REPLACE(COALESCE(i.hsn_code,''), '[^0-9]', '', 'g'), 6), ''), 'NO_HSN')`
+                : stockGroupBy === "hsn8"
+                  ? sql`COALESCE(NULLIF(LEFT(REGEXP_REPLACE(COALESCE(i.hsn_code,''), '[^0-9]', '', 'g'), 8), ''), 'NO_HSN')`
+                  : sql`COALESCE(NULLIF(LEFT(REGEXP_REPLACE(COALESCE(i.hsn_code,''), '[^0-9]', '', 'g'), 4), ''), 'NO_HSN')`;
+        const catFilter = (url.searchParams.get("stockCat") || "ALL").trim();
+        const catCond = catFilter && catFilter !== "ALL" ? sql`${groupExpr} = ${catFilter}` : sql`TRUE`;
+        const sCond = search
+          ? sql`(i.name ILIKE ${searchPat} OR i.sku ILIKE ${searchPat} OR i.hsn_code ILIKE ${searchPat} OR i.stock_category_name ILIKE ${searchPat} OR i.stock_group_name ILIKE ${searchPat})`
+          : sql`TRUE`;
+        const altCte = sql`
+          WITH alt_mov AS (
+            SELECT
+              im.item_id,
+              COALESCE(SUM(CASE
+                WHEN UPPER(im.movement_type) IN ('INWARD','TRANSFER_IN') THEN ABS(COALESCE(im.alt_qty::numeric, 0))
+                WHEN UPPER(im.movement_type) IN ('OUTWARD','TRANSFER_OUT') THEN -ABS(COALESCE(im.alt_qty::numeric, 0))
+                WHEN UPPER(im.movement_type) = 'PHYSICAL_ADJUST' THEN COALESCE(im.alt_qty::numeric, 0)
+                ELSE 0
+              END), 0)::numeric AS net_alt_qty,
+              MAX(NULLIF(TRIM(im.alt_unit_code), '')) AS mov_alt_unit,
+              COUNT(*) FILTER (WHERE ABS(COALESCE(im.alt_qty::numeric, 0)) > 0)::int AS has_alt_mov
+            FROM inventory_movements im
+            WHERE im.tenant_id = ${tenantId}::uuid
+            GROUP BY im.item_id
+          ),
+          grp_pool AS (
+            SELECT
+              ${groupExpr} AS gk,
+              COALESCE(SUM(CASE WHEN i.qty_on_hand::numeric > 0 THEN i.qty_on_hand::numeric ELSE 0 END), 0)::float8 AS grp_pos_qty,
+              COALESCE(SUM(CASE WHEN i.qty_on_hand::numeric < 0 THEN i.qty_on_hand::numeric ELSE 0 END), 0)::float8 AS grp_neg_qty,
+              COALESCE(SUM(i.qty_on_hand::numeric), 0)::float8 AS grp_net_qty
+            FROM inventory_items i
+            WHERE i.tenant_id = ${tenantId}::uuid AND ${itemEntCond}
+            GROUP BY 1
+          )
+        `;
+        const negWhere = sql`(i.qty_on_hand::numeric < -0.0001 OR (COALESCE(am.has_alt_mov, 0) > 0 AND am.net_alt_qty < -0.0001))`;
+        const [cntRes, catRes, listRes] = await Promise.all([
+          db.execute(sql`
+            ${altCte}
+            SELECT COUNT(*)::int AS cnt
+            FROM inventory_items i
+            LEFT JOIN alt_mov am ON am.item_id = i.id
+            WHERE i.tenant_id = ${tenantId}::uuid AND ${itemEntCond} AND ${negWhere} AND ${catCond} AND ${sCond}
+          `),
+          db.execute(sql`
+            ${altCte}
+            SELECT ${groupExpr} AS cat_name, COUNT(*)::int AS cnt
+            FROM inventory_items i
+            LEFT JOIN alt_mov am ON am.item_id = i.id
+            WHERE i.tenant_id = ${tenantId}::uuid AND ${itemEntCond} AND ${negWhere}
+            GROUP BY 1
+            ORDER BY cnt DESC, cat_name ASC
+            LIMIT 120
+          `),
+          db.execute(sql`
+            ${altCte}
+            SELECT
+              i.id, i.name, i.sku, COALESCE(i.hsn_code, '') AS hsn_code, i.gst_rate::float8 AS gst_rate,
+              COALESCE(NULLIF(TRIM(i.unit),''), 'NOS') AS unit,
+              ${groupExpr} AS group_key,
+              COALESCE(NULLIF(TRIM(i.stock_category_name),''), NULLIF(TRIM(i.stock_group_name),''), 'Uncategorized') AS category_name,
+              COALESCE(i.stock_group_name, '') AS stock_group_name,
+              COALESCE(gp.grp_pos_qty, 0)::float8 AS grp_pos_qty,
+              COALESCE(gp.grp_neg_qty, 0)::float8 AS grp_neg_qty,
+              COALESCE(gp.grp_net_qty, 0)::float8 AS grp_net_qty,
+              COALESCE(i.qty_on_hand::numeric, 0)::float8 AS main_qty,
+              COALESCE(i.avg_cost::numeric, 0)::float8 AS item_avg_cost,
+              COALESCE(i.conversion_numerator::numeric, 1)::float8 AS conv_num,
+              COALESCE(i.conversion_denominator::numeric, 1)::float8 AS conv_den,
+              COALESCE(am.net_alt_qty, 0)::float8 AS mov_alt_qty,
+              COALESCE(am.has_alt_mov, 0)::int AS has_alt_mov,
+              COALESCE(NULLIF(TRIM(am.mov_alt_unit),''), NULLIF(TRIM(um_alt.code),''), '') AS alt_unit,
+              COALESCE(e.company_code, '') AS entity_code,
+              sls.avg_sell_rate,
+              sls.last_sell_rate,
+              sls.last_sell_date,
+              pur.avg_pur_rate,
+              pur.last_pur_rate,
+              pur.last_pur_date
+            FROM inventory_items i
+            LEFT JOIN alt_mov am ON am.item_id = i.id
+            LEFT JOIN grp_pool gp ON gp.gk = ${groupExpr}
+            LEFT JOIN unit_masters um_alt ON um_alt.id = i.additional_unit_id
+            LEFT JOIN entities e ON e.id = i.entity_id
+            LEFT JOIN LATERAL (
+              SELECT
+                CASE WHEN SUM(ABS(vil.qty::numeric)) > 0
+                     THEN (SUM(ABS(vil.taxable_amount::numeric)) / SUM(ABS(vil.qty::numeric)))::float8
+                     ELSE NULL END AS avg_sell_rate,
+                (ARRAY_AGG(vil.rate::float8 ORDER BY v.posting_date DESC, vil.created_at DESC) FILTER (WHERE vil.rate::numeric > 0))[1] AS last_sell_rate,
+                MAX(v.posting_date) AS last_sell_date
+              FROM voucher_inventory_lines vil
+              JOIN vouchers v ON v.id = vil.voucher_id
+              WHERE vil.tenant_id = ${tenantId}::uuid
+                AND vil.item_id = i.id
+                AND v.status = 'POSTED'
+                AND v.voucher_type = 'SALES'
+            ) sls ON true
+            LEFT JOIN LATERAL (
+              SELECT
+                CASE WHEN SUM(ABS(vil.qty::numeric)) > 0
+                     THEN (SUM(ABS(vil.taxable_amount::numeric)) / SUM(ABS(vil.qty::numeric)))::float8
+                     ELSE NULL END AS avg_pur_rate,
+                (ARRAY_AGG(vil.rate::float8 ORDER BY v.posting_date DESC, vil.created_at DESC) FILTER (WHERE vil.rate::numeric > 0))[1] AS last_pur_rate,
+                MAX(v.posting_date) AS last_pur_date
+              FROM voucher_inventory_lines vil
+              JOIN vouchers v ON v.id = vil.voucher_id
+              WHERE vil.tenant_id = ${tenantId}::uuid
+                AND vil.item_id = i.id
+                AND v.status = 'POSTED'
+                AND v.voucher_type = 'PURCHASE'
+            ) pur ON true
+            WHERE i.tenant_id = ${tenantId}::uuid AND ${itemEntCond} AND ${negWhere} AND ${catCond} AND ${sCond}
+            ORDER BY group_key ASC, main_qty ASC, i.name ASC
+            LIMIT ${rowLimit} OFFSET ${rowOffset}
+          `),
+        ]);
+        const items = rowsOf(listRes).map((r) => {
+          const mainQty = Number(r.main_qty || 0);
+          const hasAltMov = Number(r.has_alt_mov || 0) > 0;
+          const convNum = Number(r.conv_num || 1);
+          const convDen = Number(r.conv_den || 1) || 1;
+          const altUnit = String(r.alt_unit || "");
+          const altQty = hasAltMov
+            ? Number(r.mov_alt_qty || 0)
+            : altUnit && convNum > 0
+              ? Number((mainQty * (convNum / convDen)).toFixed(4))
+              : null;
+          const avgCost = Number(r.item_avg_cost || 0) > 0 ? Number(r.item_avg_cost) : Number(r.avg_pur_rate || 0);
+          const lastPurchaseCost = r.last_pur_rate !== null && r.last_pur_rate !== undefined ? Number(r.last_pur_rate) : 0;
+          const avgSellingPrice = r.avg_sell_rate !== null && r.avg_sell_rate !== undefined ? Number(r.avg_sell_rate) : 0;
+          const lastSellingPrice = r.last_sell_rate !== null && r.last_sell_rate !== undefined ? Number(r.last_sell_rate) : 0;
+          return {
+            id: String(r.id),
+            kind: "ITEM",
+            title: String(r.name || ""),
+            subText: `${String(r.group_key || "")}${r.hsn_code ? ` • HSN ${String(r.hsn_code)}` : ""}`,
+            entityCode: String(r.entity_code || ""),
+            date: String(r.last_sell_date || r.last_pur_date || ""),
+            metric: `${mainQty.toLocaleString("en-IN", { maximumFractionDigits: 3 })} ${String(r.unit || "")}`,
+            amount: mainQty,
+            stockDetail: {
+              groupKey: String(r.group_key || "NO_HSN"),
+              groupPositiveQty: Number(r.grp_pos_qty || 0),
+              groupNegativeQty: Number(r.grp_neg_qty || 0),
+              groupNetQty: Number(r.grp_net_qty || 0),
+              hsnCode: String(r.hsn_code || ""),
+              categoryName: String(r.category_name || "Uncategorized"),
+              stockGroupName: String(r.stock_group_name || ""),
+              mainQty,
+              unit: String(r.unit || "NOS"),
+              altQty,
+              altUnit,
+              avgSellingPrice: Number(avgSellingPrice.toFixed(2)),
+              lastSellingPrice: Number(lastSellingPrice.toFixed(2)),
+              avgCost: Number(avgCost.toFixed(2)),
+              lastPurchaseCost: Number(lastPurchaseCost.toFixed(2)),
+              lastSellDate: String(r.last_sell_date || ""),
+              lastPurDate: String(r.last_pur_date || ""),
+            },
+          };
+        });
+        if (exportCsv) {
+          return csvResponse(
+            `Exception_negative_stock_${stockGroupBy}_${today}.csv`,
+            ["Group Key", "HSN", "Category", "Item Name", "Entity", "Main Qty", "Unit", "Alt Qty", "Alt Unit", "Pos Pool Same Group", "Net Group Qty", "Avg Selling Price", "Last Selling Price", "Avg Cost", "Last Purchase Cost"],
+            items.map((x) => [
+              x.stockDetail.groupKey,
+              x.stockDetail.hsnCode,
+              x.stockDetail.categoryName,
+              x.title,
+              x.entityCode,
+              x.stockDetail.mainQty.toFixed(3),
+              x.stockDetail.unit,
+              x.stockDetail.altQty !== null ? x.stockDetail.altQty.toFixed(3) : "",
+              x.stockDetail.altUnit,
+              x.stockDetail.groupPositiveQty.toFixed(3),
+              x.stockDetail.groupNetQty.toFixed(3),
+              x.stockDetail.avgSellingPrice.toFixed(2),
+              x.stockDetail.lastSellingPrice.toFixed(2),
+              x.stockDetail.avgCost.toFixed(2),
+              x.stockDetail.lastPurchaseCost.toFixed(2),
+            ])
+          );
+        }
+        return NextResponse.json({
+          ok: true,
+          category,
+          stockGroupBy,
+          page,
+          pageSize,
+          totalCount: Number(rowsOf(cntRes)[0]?.cnt || 0),
+          stockCategories: rowsOf(catRes).map((c) => ({ name: String(c.cat_name || "Uncategorized"), count: Number(c.cnt || 0) })),
+          rows: items,
+        });
+      }
+
+      if (category === "missing_hsn") {
+        const cond = sql`COALESCE(i.hsn_code,'') = '' AND i.gst_rate::numeric > 0`;
         const sCond = search
           ? sql`(i.name ILIKE ${searchPat} OR i.sku ILIKE ${searchPat} OR i.hsn_code ILIKE ${searchPat})`
           : sql`TRUE`;
@@ -2193,7 +2424,7 @@ export async function GET(request: Request) {
             FROM inventory_items i
             LEFT JOIN entities e ON e.id = i.entity_id
             WHERE i.tenant_id = ${tenantId}::uuid AND ${itemEntCond} AND ${cond} AND ${sCond}
-            ORDER BY ${category === "negative_stock" ? sql`i.qty_on_hand::numeric ASC` : sql`i.name ASC`}
+            ORDER BY i.name ASC
             LIMIT ${rowLimit} OFFSET ${rowOffset}
           `),
         ]);
@@ -2717,8 +2948,55 @@ export async function GET(request: Request) {
       const sCond = search
         ? sql`(v.party_name ILIKE ${searchPat} OR v.voucher_number ILIKE ${searchPat} OR v.supplier_invoice_no ILIKE ${searchPat} OR v.party_gstin ILIKE ${searchPat} OR v.voucher_type ILIKE ${searchPat})`
         : sql`TRUE`;
+      if (viewMode === "party") {
+        const [cntRes, listRes] = await Promise.all([
+          db.execute(sql`
+            SELECT COUNT(*)::int AS cnt FROM (
+              SELECT COALESCE(NULLIF(UPPER(TRIM(v.party_name)), ''), 'UNASSIGNED') AS pk
+              FROM vouchers v
+              WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND ${vCond} AND ${vchTypeCond} AND ${sCond}
+              GROUP BY 1
+            ) p
+          `),
+          db.execute(sql`
+            SELECT
+              COALESCE(NULLIF(TRIM(MAX(v.party_name)), ''), 'Unassigned') AS party_name,
+              COUNT(*)::int AS vch_cnt,
+              STRING_AGG(DISTINCT v.voucher_type, ', ') AS vtypes,
+              STRING_AGG(DISTINCT COALESCE(e.company_code, ''), ', ') AS entities,
+              MIN(v.posting_date) AS min_dt,
+              MAX(v.posting_date) AS max_dt,
+              COALESCE(SUM(ABS(COALESCE(v.total_amount::numeric, 0))), 0)::float8 AS sum_amt
+            FROM vouchers v
+            LEFT JOIN entities e ON e.id = v.entity_id
+            WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND ${vCond} AND ${vchTypeCond} AND ${sCond}
+            GROUP BY COALESCE(NULLIF(UPPER(TRIM(v.party_name)), ''), 'UNASSIGNED')
+            ORDER BY vch_cnt DESC, sum_amt DESC
+            LIMIT ${rowLimit} OFFSET ${rowOffset}
+          `),
+        ]);
+        const items = rowsOf(listRes).map((r) => ({
+          id: String(r.party_name || "Unassigned"),
+          kind: "PARTY_GROUP",
+          title: String(r.party_name || "Unassigned"),
+          subText: `${Number(r.vch_cnt || 0)} exception voucher(s) • Types: ${String(r.vtypes || "—")} • Dates: ${String(r.min_dt || "")} → ${String(r.max_dt || "")} — click to view vouchers`,
+          entityCode: String(r.entities || ""),
+          date: String(r.max_dt || ""),
+          metric: `${Number(r.vch_cnt || 0)} vch • ₹${Number(r.sum_amt || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          amount: Number(r.sum_amt || 0),
+        }));
+        if (exportCsv) {
+          return csvResponse(
+            `Exception_${category}_PARTY_WISE_${today}.csv`,
+            ["Party Name", "Exception Summary", "Entities", "Latest Date", "Count & Total Amount"],
+            items.map((x) => [x.title, x.subText, x.entityCode, x.date, x.metric])
+          );
+        }
+        return NextResponse.json({ ok: true, category, viewMode, page, pageSize, totalCount: Number(rowsOf(cntRes)[0]?.cnt || 0), rows: items });
+      }
+
       const [cntRes, listRes] = await Promise.all([
-        db.execute(sql`SELECT COUNT(*)::int AS cnt FROM vouchers v WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND ${vCond} AND ${sCond}`),
+        db.execute(sql`SELECT COUNT(*)::int AS cnt FROM vouchers v WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND ${vCond} AND ${vchTypeCond} AND ${sCond}`),
         db.execute(sql`
           SELECT v.id, v.voucher_number, v.voucher_type, v.posting_date, v.party_name,
                  v.party_gstin, v.supplier_invoice_no, v.eway_bill_no, v.gst_uncertain_reason,
@@ -2726,7 +3004,7 @@ export async function GET(request: Request) {
                  e.company_code AS entity_code
           FROM vouchers v
           LEFT JOIN entities e ON e.id = v.entity_id
-          WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND ${vCond} AND ${sCond}
+          WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND ${vCond} AND ${vchTypeCond} AND ${sCond}
           ORDER BY v.posting_date DESC, v.created_at DESC
           LIMIT ${rowLimit} OFFSET ${rowOffset}
         `),

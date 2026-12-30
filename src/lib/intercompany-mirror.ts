@@ -1,0 +1,731 @@
+import "server-only";
+import crypto from "crypto";
+import { and, eq, ne, sql } from "drizzle-orm";
+import {
+  chartOfAccounts,
+  db,
+  entities,
+  inventoryItems,
+  inventoryMovements,
+  journalLines,
+  voucherInventoryLines,
+  vouchers,
+} from "@/db";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
+
+/**
+ * Strictly non-banking voucher types allowed for Inter-Company Mirroring.
+ * Banking transactions (PAYMENT, RECEIPT, CASH_PAYMENT, CASH_RECEIPT, BANK, CONTRA)
+ * are intentionally excluded per accounting policy.
+ */
+export const ALLOWED_MIRROR_TYPES = [
+  "SALES",
+  "PURCHASE",
+  "CREDIT_NOTE",
+  "DEBIT_NOTE",
+  "JOURNAL",
+] as const;
+
+export type AllowedMirrorType = (typeof ALLOWED_MIRROR_TYPES)[number];
+
+const ALLOWED_MIRROR_TYPE_SET = new Set<string>(ALLOWED_MIRROR_TYPES);
+
+export function isInterCompanyMirrorEligible(srcType: string): boolean {
+  return ALLOWED_MIRROR_TYPE_SET.has(String(srcType || "").trim().toUpperCase());
+}
+
+export function getMirrorTargetVoucherType(
+  srcType: string
+): AllowedMirrorType {
+  const t = String(srcType || "").trim().toUpperCase();
+  if (t === "SALES") return "PURCHASE";
+  if (t === "PURCHASE") return "SALES";
+  if (t === "CREDIT_NOTE") return "DEBIT_NOTE";
+  if (t === "DEBIT_NOTE") return "CREDIT_NOTE";
+  if (t === "JOURNAL") return "JOURNAL";
+  throw new Error(
+    `Inter-company mirror is strictly limited to Sales, Purchase, Credit Note, Debit Note, and Journal vouchers. "${t || "UNKNOWN"}" (Banking / Payment / Receipt / Contra / Stock) is excluded.`
+  );
+}
+
+export interface InterCompanyMirrorResult {
+  ok: true;
+  alreadyExisted?: boolean;
+  sourceVoucherId: string;
+  sourceVoucherNumber: string;
+  sourceVoucherType: string;
+  sourceEntityCode: string;
+  mirroredVoucherId: string;
+  mirroredVoucherNumber: string;
+  mirroredVoucherType: string;
+  targetEntityId: string;
+  targetEntityCode: string;
+  targetEntityName: string;
+  totalAmount: number;
+}
+
+function safeRateFromAmounts(taxAmt: number, taxable: number): number {
+  if (taxable <= 0 || taxAmt <= 0) return 0;
+  const raw = (taxAmt / taxable) * 100;
+  const std = [2.5, 5, 6, 9, 12, 14, 18, 20, 28, 40];
+  let best = std[0];
+  for (const s of std) if (Math.abs(s - raw) < Math.abs(best - raw)) best = s;
+  return Math.abs(best - raw) <= 1.2 ? best : Number(raw.toFixed(1));
+}
+
+async function ensureEntityAccount(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  params: {
+    tenantId: string;
+    entityId: string;
+    name: string;
+    accountGroup: "ASSET" | "LIABILITY" | "REVENUE" | "EXPENSE" | "EQUITY";
+    subGroup: string;
+    parentGroupName: string;
+    glCodePrefix: string;
+  }
+): Promise<{ id: string; name: string }> {
+  const cleanName = params.name.trim();
+  const [hit] = await tx
+    .select({ id: chartOfAccounts.id, name: chartOfAccounts.name })
+    .from(chartOfAccounts)
+    .where(
+      and(
+        eq(chartOfAccounts.tenant_id, params.tenantId),
+        eq(chartOfAccounts.entity_id, params.entityId),
+        sql`lower(trim(${chartOfAccounts.name})) = ${cleanName.toLowerCase()}`
+      )
+    )
+    .limit(1);
+  if (hit) return hit;
+
+  const glCode = `${params.glCodePrefix}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+  const [created] = await tx
+    .insert(chartOfAccounts)
+    .values({
+      tenant_id: params.tenantId,
+      entity_id: params.entityId,
+      gl_code: glCode,
+      name: cleanName,
+      account_group: params.accountGroup,
+      sub_group: params.subGroup,
+      parent_group_name: params.parentGroupName,
+    })
+    .returning({ id: chartOfAccounts.id, name: chartOfAccounts.name });
+  return created;
+}
+
+async function pickUniqueMirrorVoucherNumber(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  tenantId: string,
+  targetEntityId: string,
+  base: string
+): Promise<string> {
+  const trimmedBase = base.slice(0, 60);
+  const [clash] = await tx
+    .select({ id: vouchers.id })
+    .from(vouchers)
+    .where(
+      and(
+        eq(vouchers.tenant_id, tenantId),
+        eq(vouchers.entity_id, targetEntityId),
+        eq(vouchers.voucher_number, trimmedBase)
+      )
+    )
+    .limit(1);
+  if (!clash) return trimmedBase;
+
+  for (let i = 2; i <= 50; i++) {
+    const suffix = `-M${i}`;
+    const candidate = `${base.slice(0, 60 - suffix.length)}${suffix}`;
+    const [c] = await tx
+      .select({ id: vouchers.id })
+      .from(vouchers)
+      .where(
+        and(
+          eq(vouchers.tenant_id, tenantId),
+          eq(vouchers.entity_id, targetEntityId),
+          eq(vouchers.voucher_number, candidate)
+        )
+      )
+      .limit(1);
+    if (!c) return candidate;
+  }
+  return `${base.slice(0, 51)}-${Date.now().toString().slice(-8)}`;
+}
+
+/**
+ * Creates a balanced, idempotent, loop-proof mirror voucher in a sibling subsidiary entity.
+ *
+ * Strictly allowed mappings (Banking / Payment / Receipt / Contra excluded):
+ *   SALES        -> PURCHASE     (Dr Purchases + Dr Credit Ledger GST, Cr Supplier) | Inv IN
+ *   PURCHASE     -> SALES        (Dr Debtor, Cr Sales + Cr Liability Ledger GST)    | Inv OUT
+ *   CREDIT_NOTE  -> DEBIT_NOTE   (Dr Supplier, Cr Purchase Return + Cr Credit GST)  | Inv OUT
+ *   DEBIT_NOTE   -> CREDIT_NOTE  (Dr Sales Return + Dr Liability GST, Cr Debtor)    | Inv IN
+ *   JOURNAL      -> JOURNAL      (exact reversed Dr/Cr entries)
+ */
+export async function mirrorVoucherToSiblingEntity(params: {
+  tenantId: string;
+  sourceVoucherId: string;
+  targetEntityId?: string;
+  actorUserId: string;
+  actorEmail: string;
+}): Promise<InterCompanyMirrorResult> {
+  const [src] = await db
+    .select()
+    .from(vouchers)
+    .where(and(eq(vouchers.id, params.sourceVoucherId), eq(vouchers.tenant_id, params.tenantId)))
+    .limit(1);
+  if (!src) throw new Error("Source voucher not found.");
+
+  // Enforce strict non-banking allowlist up front
+  const dstType = getMirrorTargetVoucherType(src.voucher_type);
+
+  if (String(src.status || "").toUpperCase() === "CANCELLED") {
+    throw new Error("Cancelled vouchers cannot be mirrored to another subsidiary.");
+  }
+  if (String(src.narration || "").includes("[IC-MIRROR:")) {
+    throw new Error("This voucher is already an auto-mirrored inter-company entry (reverse mirroring blocked to prevent loops).");
+  }
+
+  const [srcEnt] = await db
+    .select()
+    .from(entities)
+    .where(and(eq(entities.id, src.entity_id), eq(entities.tenant_id, params.tenantId)))
+    .limit(1);
+  if (!srcEnt) throw new Error("Source subsidiary entity not found.");
+
+  const siblings = await db
+    .select()
+    .from(entities)
+    .where(and(eq(entities.tenant_id, params.tenantId), ne(entities.id, src.entity_id)));
+
+  let targetEnt = params.targetEntityId
+    ? siblings.find((e) => e.id === params.targetEntityId)
+    : undefined;
+
+  if (!targetEnt && params.targetEntityId) {
+    throw new Error("Target entity must be a different subsidiary company within the same tenant.");
+  }
+
+  if (!targetEnt) {
+    const srcGstin = (src.party_gstin || "").trim().toUpperCase();
+    const srcPartyNorm = (src.party_name || "").trim().toLowerCase();
+    targetEnt =
+      (srcGstin.length === 15
+        ? siblings.find((e) => (e.gstin || "").trim().toUpperCase() === srcGstin)
+        : undefined) ||
+      (srcPartyNorm
+        ? siblings.find((e) => (e.name || "").trim().toLowerCase() === srcPartyNorm)
+        : undefined);
+  }
+
+  if (!targetEnt) {
+    throw new Error("Matching sibling subsidiary company not found. Select a target company explicitly.");
+  }
+
+  const mirrorTag = `[IC-MIRROR:${src.id}]`;
+  const [existing] = await db
+    .select({
+      id: vouchers.id,
+      voucher_number: vouchers.voucher_number,
+      voucher_type: vouchers.voucher_type,
+      total_amount: vouchers.total_amount,
+    })
+    .from(vouchers)
+    .where(
+      and(
+        eq(vouchers.tenant_id, params.tenantId),
+        eq(vouchers.entity_id, targetEnt.id),
+        sql`${vouchers.narration} LIKE ${"%" + mirrorTag + "%"}`
+      )
+    )
+    .limit(1);
+
+  if (existing) {
+    return {
+      ok: true,
+      alreadyExisted: true,
+      sourceVoucherId: src.id,
+      sourceVoucherNumber: src.voucher_number,
+      sourceVoucherType: src.voucher_type,
+      sourceEntityCode: srcEnt.company_code,
+      mirroredVoucherId: existing.id,
+      mirroredVoucherNumber: existing.voucher_number,
+      mirroredVoucherType: existing.voucher_type,
+      targetEntityId: targetEnt.id,
+      targetEntityCode: targetEnt.company_code,
+      targetEntityName: targetEnt.name,
+      totalAmount: Number(existing.total_amount || 0),
+    };
+  }
+
+  const srcInvLines = await db
+    .select()
+    .from(voucherInventoryLines)
+    .where(and(eq(voucherInventoryLines.voucher_id, src.id), eq(voucherInventoryLines.tenant_id, params.tenantId)));
+  const srcJlRows = await db.execute(sql`
+    SELECT jl.debit::numeric AS dr, jl.credit::numeric AS cr, jl.description,
+           coa.name AS acc_name, coa.account_group, coa.sub_group, coa.parent_group_name
+    FROM journal_lines jl
+    JOIN chart_of_accounts coa ON coa.id = jl.account_id
+    WHERE jl.voucher_id = ${src.id}::uuid AND jl.tenant_id = ${params.tenantId}::uuid
+    ORDER BY jl.line_no ASC
+  `);
+  const jlRows = (Array.isArray(srcJlRows) ? srcJlRows : (srcJlRows as { rows?: unknown[] }).rows ?? []) as Array<Record<string, unknown>>;
+
+  const taxable = Math.max(0, Number(src.taxable_amount || 0));
+  const cgst = Math.max(0, Number(src.cgst_amount || 0));
+  const sgst = Math.max(0, Number(src.sgst_amount || 0));
+  const igst = Math.max(0, Number(src.igst_amount || 0));
+  const cess = Math.max(0, Number(src.cess_amount || 0));
+  const gstAmt = Math.max(0, Number(src.gst_amount || 0)) || cgst + sgst + igst + cess;
+  const rawTotal = Math.abs(Number(src.total_amount || 0)) || taxable + gstAmt;
+
+  if (dstType === "JOURNAL" && jlRows.length < 2) {
+    throw new Error("Source Journal voucher has fewer than 2 ledger lines and cannot be safely mirrored.");
+  }
+
+  const targetEntity = targetEnt;
+  const res = await db.transaction(async (tx) => {
+    const mirrorVno = await pickUniqueMirrorVoucherNumber(
+      tx,
+      params.tenantId,
+      targetEntity.id,
+      `${srcEnt.company_code}-${src.voucher_number}`
+    );
+    const narration = `${mirrorTag} Auto-mirrored from ${srcEnt.company_code} ${src.voucher_type} ${src.voucher_number}${src.narration ? ` | ${src.narration}` : ""}`.slice(0, 500);
+
+    const [created] = await tx
+      .insert(vouchers)
+      .values({
+        tenant_id: params.tenantId,
+        entity_id: targetEntity.id,
+        counterparty_entity_id: srcEnt.id,
+        voucher_number: mirrorVno,
+        voucher_type: dstType,
+        posting_date: src.posting_date,
+        effective_date: src.effective_date || src.posting_date,
+        supplier_invoice_no:
+          dstType === "PURCHASE" || dstType === "DEBIT_NOTE"
+            ? src.voucher_number
+            : src.supplier_invoice_no || "",
+        supplier_invoice_date:
+          dstType === "PURCHASE" || dstType === "DEBIT_NOTE"
+            ? src.posting_date
+            : src.supplier_invoice_date || "",
+        narration,
+        party_name: srcEnt.name,
+        party_gstin: srcEnt.gstin || "",
+        place_of_supply: src.place_of_supply || "",
+        gst_registration_type: srcEnt.gstin ? "Regular" : "Unregistered",
+        taxable_amount: taxable.toFixed(2),
+        gst_amount: gstAmt.toFixed(2),
+        igst_amount: igst.toFixed(2),
+        cgst_amount: cgst.toFixed(2),
+        sgst_amount: sgst.toFixed(2),
+        cess_amount: cess.toFixed(2),
+        round_off_amount: Number(src.round_off_amount || 0).toFixed(2),
+        total_amount: rawTotal.toFixed(2),
+        currency_code: src.currency_code || "INR",
+        exchange_rate: src.exchange_rate || "1",
+        forex_amount: src.forex_amount || "0",
+        assessable_value: src.assessable_value || "0",
+        is_rcm: Boolean(src.is_rcm),
+        eway_bill_no: src.eway_bill_no || "",
+        vehicle_no: src.vehicle_no || "",
+        transporter_name: src.transporter_name || "",
+        transporter_id: src.transporter_id || "",
+        irn_no: src.irn_no || "",
+        irn_ack_no: src.irn_ack_no || "",
+        irn_ack_date: src.irn_ack_date || "",
+        irn_signed_qr: src.irn_signed_qr || "",
+        status: "POSTED",
+        created_by: params.actorEmail || params.actorUserId,
+      })
+      .returning();
+
+    const linesToInsert: Array<{
+      voucher_id: string;
+      tenant_id: string;
+      entity_id: string;
+      account_id: string;
+      line_no: number;
+      debit: string;
+      credit: string;
+      description: string;
+    }> = [];
+
+    if (dstType === "JOURNAL") {
+      // Exact reversed Dr/Cr mirror for Journal vouchers between subsidiaries
+      let ln = 1;
+      for (const r of jlRows) {
+        const origDr = Number(r.dr || 0);
+        const origCr = Number(r.cr || 0);
+        if (origDr <= 0.005 && origCr <= 0.005) continue;
+        const origName = String(r.acc_name || "Inter-Company Adjustment");
+        const isPartySelf =
+          origName.trim().toLowerCase() === (targetEntity.name || "").trim().toLowerCase();
+        const mappedName = isPartySelf ? srcEnt.name : origName;
+        const acc = await ensureEntityAccount(tx, {
+          tenantId: params.tenantId,
+          entityId: targetEntity.id,
+          name: mappedName,
+          accountGroup: (String(r.account_group || "LIABILITY") as
+            | "ASSET"
+            | "LIABILITY"
+            | "REVENUE"
+            | "EXPENSE"
+            | "EQUITY"),
+          subGroup: String(r.sub_group || "Inter-Company"),
+          parentGroupName: String(r.parent_group_name || "Inter-Company Accounts"),
+          glCodePrefix: isPartySelf ? "IC" : "GL",
+        });
+        linesToInsert.push({
+          voucher_id: created.id,
+          tenant_id: params.tenantId,
+          entity_id: targetEntity.id,
+          account_id: acc.id,
+          line_no: ln++,
+          debit: origCr.toFixed(2),
+          credit: origDr.toFixed(2),
+          description: `IC mirror of ${srcEnt.company_code} JOURNAL ${src.voucher_number}`,
+        });
+      }
+    } else {
+      // Double-entry side configuration (fixed accurately for CN & DN too!):
+      //   PURCHASE    -> Dr Purchases + Dr Credit Ledger GST (+RO), Cr Creditor   | Inv IN
+      //   SALES       -> Dr Debtor, Cr Sales + Cr Liability Ledger GST (+RO)      | Inv OUT
+      //   DEBIT_NOTE  -> Dr Creditor, Cr Purchase Return + Cr Credit GST (+RO)    | Inv OUT
+      //   CREDIT_NOTE -> Dr Sales Return + Dr Liability GST (+RO), Cr Debtor      | Inv IN
+      const partyIsCreditor = dstType === "PURCHASE" || dstType === "DEBIT_NOTE";
+      const mainAndTaxOnDebit = dstType === "PURCHASE" || dstType === "CREDIT_NOTE";
+      const usesInputTaxLedger = dstType === "PURCHASE" || dstType === "DEBIT_NOTE";
+
+      const partyAcc = await ensureEntityAccount(tx, {
+        tenantId: params.tenantId,
+        entityId: targetEntity.id,
+        name: srcEnt.name,
+        accountGroup: partyIsCreditor ? "LIABILITY" : "ASSET",
+        subGroup: partyIsCreditor ? "Sundry Creditors" : "Sundry Debtors",
+        parentGroupName: partyIsCreditor ? "Sundry Creditors" : "Sundry Debtors",
+        glCodePrefix: partyIsCreditor ? "CR" : "DR",
+      });
+
+      const mainAccSpec =
+        dstType === "PURCHASE"
+          ? { name: "Inter-Company Purchases", grp: "EXPENSE" as const, sub: "Purchase Accounts", pfx: "PUR" }
+          : dstType === "DEBIT_NOTE"
+            ? { name: "Inter-Company Purchase Returns", grp: "EXPENSE" as const, sub: "Purchase Accounts", pfx: "PRET" }
+            : dstType === "CREDIT_NOTE"
+              ? { name: "Inter-Company Sales Returns", grp: "REVENUE" as const, sub: "Sales Accounts", pfx: "SRET" }
+              : { name: "Inter-Company Sales", grp: "REVENUE" as const, sub: "Sales Accounts", pfx: "SLS" };
+
+      const mainAcc = await ensureEntityAccount(tx, {
+        tenantId: params.tenantId,
+        entityId: targetEntity.id,
+        name: mainAccSpec.name,
+        accountGroup: mainAccSpec.grp,
+        subGroup: mainAccSpec.sub,
+        parentGroupName: mainAccSpec.sub,
+        glCodePrefix: mainAccSpec.pfx,
+      });
+
+      const baseTaxable = taxable > 0 ? taxable : Math.max(0, rawTotal - gstAmt);
+      const effectiveTotal = Number((baseTaxable + cgst + sgst + igst + cess).toFixed(2));
+      const roundDiff = Number((rawTotal - effectiveTotal).toFixed(2));
+      let ln = 1;
+
+      linesToInsert.push({
+        voucher_id: created.id,
+        tenant_id: params.tenantId,
+        entity_id: targetEntity.id,
+        account_id: mainAcc.id,
+        line_no: ln++,
+        debit: mainAndTaxOnDebit ? baseTaxable.toFixed(2) : "0.00",
+        credit: mainAndTaxOnDebit ? "0.00" : baseTaxable.toFixed(2),
+        description: `IC ${dstType} from ${srcEnt.company_code} (${src.voucher_number})`,
+      });
+
+      const taxPrefix = usesInputTaxLedger ? "Credit Ledger" : "Liability Ledger";
+      const taxLegs: Array<[string, number]> = [
+        [`${taxPrefix} CGST ${safeRateFromAmounts(cgst, baseTaxable)}%`, cgst],
+        [`${taxPrefix} SGST ${safeRateFromAmounts(sgst, baseTaxable)}%`, sgst],
+        [`${taxPrefix} IGST ${safeRateFromAmounts(igst, baseTaxable)}%`, igst],
+        [`${taxPrefix} CESS`, cess],
+      ];
+      for (const [tName, tAmt] of taxLegs) {
+        if (tAmt <= 0.005) continue;
+        const tAcc = await ensureEntityAccount(tx, {
+          tenantId: params.tenantId,
+          entityId: targetEntity.id,
+          name: tName,
+          accountGroup: usesInputTaxLedger ? "ASSET" : "LIABILITY",
+          subGroup: "Duties & Taxes",
+          parentGroupName: "Duties & Taxes",
+          glCodePrefix: usesInputTaxLedger ? "ITC" : "GST",
+        });
+        linesToInsert.push({
+          voucher_id: created.id,
+          tenant_id: params.tenantId,
+          entity_id: targetEntity.id,
+          account_id: tAcc.id,
+          line_no: ln++,
+          debit: mainAndTaxOnDebit ? tAmt.toFixed(2) : "0.00",
+          credit: mainAndTaxOnDebit ? "0.00" : tAmt.toFixed(2),
+          description: tName,
+        });
+      }
+
+      if (Math.abs(roundDiff) >= 0.01) {
+        const roAcc = await ensureEntityAccount(tx, {
+          tenantId: params.tenantId,
+          entityId: targetEntity.id,
+          name: "Round Off",
+          accountGroup: "EXPENSE",
+          subGroup: "Indirect Expenses",
+          parentGroupName: "Indirect Expenses",
+          glCodePrefix: "RO",
+        });
+        const roDr = mainAndTaxOnDebit
+          ? roundDiff > 0 ? roundDiff : 0
+          : roundDiff < 0 ? Math.abs(roundDiff) : 0;
+        const roCr = mainAndTaxOnDebit
+          ? roundDiff < 0 ? Math.abs(roundDiff) : 0
+          : roundDiff > 0 ? roundDiff : 0;
+        linesToInsert.push({
+          voucher_id: created.id,
+          tenant_id: params.tenantId,
+          entity_id: targetEntity.id,
+          account_id: roAcc.id,
+          line_no: ln++,
+          debit: roDr.toFixed(2),
+          credit: roCr.toFixed(2),
+          description: "Round Off",
+        });
+      }
+
+      linesToInsert.push({
+        voucher_id: created.id,
+        tenant_id: params.tenantId,
+        entity_id: targetEntity.id,
+        account_id: partyAcc.id,
+        line_no: ln++,
+        debit: mainAndTaxOnDebit ? "0.00" : rawTotal.toFixed(2),
+        credit: mainAndTaxOnDebit ? rawTotal.toFixed(2) : "0.00",
+        description: `Inter-company party ${srcEnt.company_code}`,
+      });
+    }
+
+    // Strict double-entry guard: refuse to persist any unbalanced mirror voucher
+    const sumDr = linesToInsert.reduce((s, l) => s + Number(l.debit || 0), 0);
+    const sumCr = linesToInsert.reduce((s, l) => s + Number(l.credit || 0), 0);
+    if (linesToInsert.length < 2 || Math.abs(sumDr - sumCr) > 0.05) {
+      throw new Error(
+        `Mirror double-entry guard rejected unbalanced entry (Dr ₹${sumDr.toFixed(2)} vs Cr ₹${sumCr.toFixed(2)}).`
+      );
+    }
+
+    await tx.insert(journalLines).values(linesToInsert);
+
+    if (srcInvLines.length > 0 && dstType !== "JOURNAL") {
+      const runningStock = new Map<string, { qty: number; avg: number }>();
+      const invDir: "IN" | "OUT" =
+        dstType === "PURCHASE" || dstType === "CREDIT_NOTE" ? "IN" : "OUT";
+      const invRowsToInsert: Array<typeof voucherInventoryLines.$inferInsert> = [];
+      const movRowsToInsert: Array<typeof inventoryMovements.$inferInsert> = [];
+
+      for (let idx = 0; idx < srcInvLines.length; idx++) {
+        const il = srcInvLines[idx];
+        const cleanItemName = String(il.item_name || "Stock Item").trim();
+        let [targetItem] = await tx
+          .select()
+          .from(inventoryItems)
+          .where(
+            and(
+              eq(inventoryItems.tenant_id, params.tenantId),
+              eq(inventoryItems.entity_id, targetEntity.id),
+              sql`lower(trim(${inventoryItems.name})) = ${cleanItemName.toLowerCase()}`
+            )
+          )
+          .limit(1);
+
+        if (!targetItem) {
+          let srcItemMeta: typeof inventoryItems.$inferSelect | undefined;
+          if (il.item_id) {
+            [srcItemMeta] = await tx
+              .select()
+              .from(inventoryItems)
+              .where(
+                and(
+                  eq(inventoryItems.tenant_id, params.tenantId),
+                  eq(inventoryItems.id, il.item_id)
+                )
+              )
+              .limit(1);
+          }
+          const skuSuffix = crypto.randomBytes(3).toString("hex").toUpperCase();
+          const [createdItem] = await tx
+            .insert(inventoryItems)
+            .values({
+              tenant_id: params.tenantId,
+              entity_id: targetEntity.id,
+              sku: `IC-${skuSuffix}`,
+              name: srcItemMeta?.name || cleanItemName,
+              stock_group_name: srcItemMeta?.stock_group_name || "",
+              stock_category_name: srcItemMeta?.stock_category_name || "",
+              hsn_code: il.hsn_code || srcItemMeta?.hsn_code || "",
+              gst_rate: il.gst_rate || srcItemMeta?.gst_rate || "18.00",
+              unit: (il.unit_code || srcItemMeta?.unit || "NOS").trim().toUpperCase(),
+              conversion_numerator: srcItemMeta?.conversion_numerator || "1.0000",
+              conversion_denominator: srcItemMeta?.conversion_denominator || "1.0000",
+              qty_on_hand: "0", // Never copy sibling qty — movement below posts exact mirror delta
+              avg_cost: Math.max(0, Number(il.rate || srcItemMeta?.avg_cost || 0)).toFixed(4),
+              is_unit_locked: true,
+              effective_from: src.posting_date,
+              tally_original_name: srcItemMeta?.tally_original_name || cleanItemName,
+            })
+            .returning();
+          targetItem = createdItem;
+        }
+
+        const effQty = Math.abs(Number(il.qty || 0));
+        const effAltQty = Math.abs(Number(il.alt_qty || 0));
+        const taxableLine = Math.abs(Number(il.taxable_amount || 0));
+        const rawUnitCost =
+          effQty > 0 && taxableLine > 0
+            ? Number((taxableLine / effQty).toFixed(4))
+            : Math.max(0, Number(il.rate || 0));
+
+        if (targetItem && effQty > 0) {
+          const cur = runningStock.get(targetItem.id) ?? {
+            qty: Number(targetItem.qty_on_hand || 0),
+            avg: Number(targetItem.avg_cost || 0),
+          };
+          // AS-2: Sales returns (CREDIT_NOTE) restore carrying avg_cost when known
+          const isSalesReturnIn = dstType === "CREDIT_NOTE" && invDir === "IN";
+          const effUnitCost = isSalesReturnIn && cur.avg > 0 ? cur.avg : rawUnitCost;
+          let nextQty = cur.qty;
+          let nextAvg = cur.avg;
+          if (invDir === "IN") {
+            const posCur = Math.max(0, cur.qty);
+            nextQty = cur.qty + effQty;
+            const denom = posCur + effQty;
+            if (!isSalesReturnIn && denom > 0 && effUnitCost > 0) {
+              nextAvg = (posCur * cur.avg + effQty * effUnitCost) / denom;
+            } else if (isSalesReturnIn && cur.avg <= 0 && effUnitCost > 0) {
+              nextAvg = effUnitCost;
+            }
+          } else {
+            nextQty = cur.qty - effQty;
+          }
+          runningStock.set(targetItem.id, { qty: nextQty, avg: Math.max(0, nextAvg) });
+
+          await tx
+            .update(inventoryItems)
+            .set({
+              qty_on_hand: nextQty.toFixed(4),
+              avg_cost: Math.max(0, nextAvg).toFixed(4),
+              is_unit_locked: true,
+            })
+            .where(
+              and(
+                eq(inventoryItems.id, targetItem.id),
+                eq(inventoryItems.tenant_id, params.tenantId)
+              )
+            );
+
+          movRowsToInsert.push({
+            tenant_id: params.tenantId,
+            entity_id: targetEntity.id,
+            item_id: targetItem.id,
+            voucher_id: created.id,
+            godown_name: "Main Location",
+            batch_name: il.batch_name || "Primary Batch",
+            movement_type: invDir === "IN" ? "INWARD" : "OUTWARD",
+            unit_code: (il.unit_code || targetItem.unit || "NOS").trim().toUpperCase(),
+            qty: effQty.toFixed(4),
+            alt_qty: effAltQty.toFixed(4),
+            alt_unit_code: (il.alt_unit_code || "").trim().toUpperCase(),
+            unit_cost: Math.max(0, effUnitCost).toFixed(4),
+            rate_unit_code: (il.rate_unit_code || il.unit_code || targetItem.unit || "NOS").trim().toUpperCase(),
+            total_value: (
+              isSalesReturnIn && cur.avg > 0 ? effQty * effUnitCost : taxableLine || effQty * effUnitCost
+            ).toFixed(2),
+            currency_code: il.currency_code || "INR",
+            exchange_rate: il.exchange_rate || "1",
+            forex_amount: il.forex_amount || "0",
+            assessable_value: il.assessable_value || "0",
+            movement_date: src.posting_date,
+            reference_note: `IC Mirror from ${srcEnt.company_code} ${src.voucher_type} ${src.voucher_number}`,
+          });
+        }
+
+        invRowsToInsert.push({
+          voucher_id: created.id,
+          tenant_id: params.tenantId,
+          entity_id: targetEntity.id,
+          item_id: targetItem?.id ?? null,
+          line_no: idx + 1,
+          item_name: cleanItemName,
+          godown_name: "Main Location",
+          batch_name: il.batch_name || "Primary Batch",
+          entry_direction: invDir,
+          hsn_code: il.hsn_code || "",
+          gst_rate: il.gst_rate,
+          qty: il.qty,
+          billed_qty: il.billed_qty,
+          unit_code: il.unit_code,
+          alt_qty: il.alt_qty,
+          alt_unit_code: il.alt_unit_code,
+          rate: il.rate,
+          rate_unit_code: il.rate_unit_code,
+          discount_pct: il.discount_pct,
+          taxable_amount: il.taxable_amount,
+          assessable_value: il.assessable_value,
+          currency_code: il.currency_code,
+          exchange_rate: il.exchange_rate,
+          forex_amount: il.forex_amount,
+        });
+      }
+
+      if (invRowsToInsert.length > 0) {
+        await tx.insert(voucherInventoryLines).values(invRowsToInsert);
+      }
+      if (movRowsToInsert.length > 0) {
+        await tx.insert(inventoryMovements).values(movRowsToInsert);
+      }
+    }
+
+    return created;
+  });
+
+  await appendTamperEvidentAuditLog({
+    tenantId: params.tenantId,
+    entityId: targetEntity.id,
+    actorUserId: params.actorUserId,
+    actorEmail: params.actorEmail,
+    action: "INTERCOMPANY_MIRROR_CREATED",
+    resourceType: "vouchers",
+    resourceId: res.id,
+    voucherNumber: res.voucher_number,
+    partyName: srcEnt.name,
+    summary: `Mirrored ${src.voucher_type} ${src.voucher_number} (${srcEnt.company_code}) → ${dstType} ${res.voucher_number} (${targetEntity.company_code}) for ₹${rawTotal.toFixed(2)}`,
+    after: { sourceVoucherId: src.id, targetEntityId: targetEntity.id, dstType, totalAmount: rawTotal },
+  });
+
+  return {
+    ok: true,
+    sourceVoucherId: src.id,
+    sourceVoucherNumber: src.voucher_number,
+    sourceVoucherType: src.voucher_type,
+    sourceEntityCode: srcEnt.company_code,
+    mirroredVoucherId: res.id,
+    mirroredVoucherNumber: res.voucher_number,
+    mirroredVoucherType: dstType,
+    targetEntityId: targetEntity.id,
+    targetEntityCode: targetEntity.company_code,
+    targetEntityName: targetEntity.name,
+    totalAmount: rawTotal,
+  };
+}

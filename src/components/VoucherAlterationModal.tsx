@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
+  ArrowLeftRight,
   Copy,
   Download,
   ExternalLink,
@@ -19,6 +20,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { downloadEwayBillPdf } from "@/lib/eway-pdf";
+import { InterCompanyMirrorModal, INTERCOMPANY_MIRROR_TYPES } from "./InterCompanyMirrorModal";
 import { parseApiFieldErrors } from "@/lib/format-error";
 
 interface VoucherHeader {
@@ -282,6 +284,7 @@ export function VoucherAlterationModal({
   const [expandEwayIrn, setExpandEwayIrn] = useState(false);
   const [expandStockItems, setExpandStockItems] = useState(false);
   const [showAllOptional, setShowAllOptional] = useState(false);
+  const [showIcMirrorModal, setShowIcMirrorModal] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1903,6 +1906,19 @@ export function VoucherAlterationModal({
           <div className="flex flex-wrap items-center justify-between gap-2">
           {!isReadOnly ? (
             <div className="flex flex-wrap items-center gap-1.5">
+              {v &&
+                v.status !== "CANCELLED" &&
+                INTERCOMPANY_MIRROR_TYPES.has(String(v.voucher_type || "").toUpperCase()) && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setShowIcMirrorModal(true)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-400 bg-indigo-50 hover:bg-indigo-100 px-3 py-1.5 font-bold text-indigo-900"
+                    title="Mirror this Sales / Purchase / Credit Note / Debit Note / Journal voucher to a sibling subsidiary company (Banking excluded)"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5" /> Inter-Co Mirror
+                  </button>
+                )}
               <button
                 type="button"
                 disabled={busy || !v}
@@ -1932,9 +1948,24 @@ export function VoucherAlterationModal({
               </button>
             </div>
           ) : (
-            <span className="text-[11px] font-semibold text-sky-800">
-              Safe Read-Only Mode active • No changes can be saved here.
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {v &&
+                v.status !== "CANCELLED" &&
+                INTERCOMPANY_MIRROR_TYPES.has(String(v.voucher_type || "").toUpperCase()) && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setShowIcMirrorModal(true)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-400 bg-indigo-50 hover:bg-indigo-100 px-3 py-1.5 font-bold text-indigo-900"
+                    title="Retroactively mirror this Sales / Purchase / Credit Note / Debit Note / Journal voucher to a sibling subsidiary company (Banking excluded)"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5" /> Inter-Co Mirror
+                  </button>
+                )}
+              <span className="text-[11px] font-semibold text-sky-800">
+                Safe Read-Only Mode active • No changes can be saved here.
+              </span>
+            </div>
           )}
           <div className="flex items-center gap-2">
             {v && ["SALES", "PURCHASE", "CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type) && (
@@ -2168,6 +2199,18 @@ export function VoucherAlterationModal({
           </div>
         </div>
       </div>
+      {showIcMirrorModal && v && (
+        <InterCompanyMirrorModal
+          tenantId={tenantId}
+          sourceVoucherId={v.id}
+          mode="manual"
+          onClose={() => setShowIcMirrorModal(false)}
+          onMirrored={(_res, msg) => {
+            setInfoMsg(msg);
+            onMutated?.(msg);
+          }}
+        />
+      )}
     </div>
   );
 }

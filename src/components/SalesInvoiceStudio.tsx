@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowLeftRight,
   Boxes,
   Building2,
   Calendar,
@@ -87,6 +88,7 @@ import { downloadNicEwayJsonBlob, stripBoeDescPrefix } from "@/lib/eway-period-j
 import { InvoiceLivePreview } from "./InvoiceLivePreview";
 import { MyBillBookInvoiceCanvas } from "./MyBillBookInvoiceCanvas";
 import { EwayBillPopupModal } from "./EwayBillPopupModal";
+import { InterCompanyMirrorModal, INTERCOMPANY_MIRROR_TYPES } from "./InterCompanyMirrorModal";
 import { MASTER_DOC_PRESET_LABELS, MasterDocumentsModal } from "./MasterDocumentsModal";
 import { PackingListModal } from "./PackingListModal";
 import {
@@ -1951,6 +1953,34 @@ export function SalesInvoiceStudio({
     secondaryLabel?: string;
     onSecondary?: () => void;
   } | null>(null);
+  const [icMirrorModal, setIcMirrorModal] = useState<{
+    sourceVoucherId: string;
+    mode: "save_prompt" | "manual";
+  } | null>(null);
+  const [icMirrorBanner, setIcMirrorBanner] = useState<string | null>(null);
+
+  function findMatchingSiblingEntity(gstinRaw: string, partyNameRaw: string, accountNames: string[] = []) {
+    if (!entities || entities.length <= 1) return null;
+    const myId = currentEntity?.id || selectedEntityId;
+    const siblings = entities.filter((e) => e.id !== myId);
+    const g = (gstinRaw || "").trim().toUpperCase();
+    if (g.length === 15) {
+      const hit = siblings.find((e) => (e.gstin || "").trim().toUpperCase() === g);
+      if (hit) return hit;
+    }
+    const nm = (partyNameRaw || "").trim().toLowerCase();
+    if (nm) {
+      const hit = siblings.find((e) => (e.name || "").trim().toLowerCase() === nm);
+      if (hit) return hit;
+    }
+    for (const an of accountNames) {
+      const norm = (an || "").trim().toLowerCase();
+      if (!norm) continue;
+      const hit = siblings.find((e) => (e.name || "").trim().toLowerCase() === norm);
+      if (hit) return hit;
+    }
+    return null;
+  }
 
   function syncRightPanelAlign(targetEl?: HTMLElement | null) {
     // Persistent lg:sticky Right Options & Masters panel stays anchored at viewport eye-level.
@@ -5730,6 +5760,14 @@ export function SalesInvoiceStudio({
       }
       await postFilesToByos(json.voucher.id);
       setSavedInvoice({ id: json.voucher.id, voucher_number: json.voucher.voucher_number, public_share_id: json.voucher.public_share_id || undefined });
+      const jvAccountNames = lines
+        .map((jl) => accounts.find((a) => a.id === jl.accountId)?.name || "")
+        .filter(Boolean);
+      const jvMatchedSibling = findMatchingSiblingEntity(
+        jvGstConfig?.partyGstin || "",
+        "",
+        jvAccountNames
+      );
       setJvGstApplied(null);
       setJvGstConfig(null);
       setJvMode("NON_GST");
@@ -5749,6 +5787,9 @@ export function SalesInvoiceStudio({
           nextStepLabel: "Ready for Next Journal",
         })
       );
+      if (jvMatchedSibling) {
+        setIcMirrorModal({ sourceVoucherId: json.voucher.id, mode: "save_prompt" });
+      }
       await onReloadWorkspace();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Journal error");
@@ -6392,11 +6433,17 @@ export function SalesInvoiceStudio({
 
       const createdVoucher = json.voucher as { id: string; voucher_number: string };
       const attachedMeta = await postFilesToByos(createdVoucher.id);
+      const icMatchedSibling = INTERCOMPANY_MIRROR_TYPES.has(String(effectiveVoucherType || "").toUpperCase())
+        ? findMatchingSiblingEntity(isGstActive ? partyGstin : "", partyName)
+        : null;
       if (attachedMeta.savedCount > 0) {
         setScanDocResult(null);
         onStatus(
           `Saved ${createdVoucher.voucher_number} + mapped ${attachedMeta.savedCount} bill file(s) (${attachedMeta.names.join(", ")}) to voucher ✓`
         );
+      }
+      if (icMatchedSibling) {
+        setIcMirrorModal({ sourceVoucherId: createdVoucher.id, mode: "save_prompt" });
       }
 
       // Automatically remove the saved bill from the Batch Queue list
@@ -11218,6 +11265,23 @@ export function SalesInvoiceStudio({
         </div>
       )}
 
+      {icMirrorBanner && (
+        <div className="bg-emerald-50 border border-emerald-300 rounded-lg px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-950 font-semibold">
+          <span className="inline-flex items-center gap-1.5">
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+            {icMirrorBanner}
+          </span>
+          <button
+            type="button"
+            onClick={() => setIcMirrorBanner(null)}
+            className="text-emerald-700 hover:text-emerald-950"
+            aria-label="Dismiss mirror banner"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {alteringVoucher && (
         <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -11272,6 +11336,19 @@ export function SalesInvoiceStudio({
                 E-Way PDF
               </button>
             )}
+            {alteringVoucher.status !== "CANCELLED" &&
+              entities.length > 1 &&
+              INTERCOMPANY_MIRROR_TYPES.has(String(alteringVoucher.voucher_type || "").toUpperCase()) && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setIcMirrorModal({ sourceVoucherId: alteringVoucher.id, mode: "manual" })}
+                  className="inline-flex items-center gap-1 rounded border border-indigo-400 bg-indigo-50 px-2.5 py-1 text-[10.5px] font-bold text-indigo-900 hover:bg-indigo-100 disabled:opacity-50"
+                  title="Mirror this Sales / Purchase / Credit Note / Debit Note / Journal voucher to a sibling subsidiary company (Banking excluded)"
+                >
+                  <ArrowLeftRight className="h-3 w-3" /> Inter-Co Mirror
+                </button>
+              )}
             {alteringVoucher.status === "CANCELLED" ? (
               <button
                 type="button"
@@ -16748,6 +16825,19 @@ export function SalesInvoiceStudio({
             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
               {alteringVoucher && (
                 <>
+                  {alteringVoucher.status !== "CANCELLED" &&
+                    entities.length > 1 &&
+                    INTERCOMPANY_MIRROR_TYPES.has(String(alteringVoucher.voucher_type || "").toUpperCase()) && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setIcMirrorModal({ sourceVoucherId: alteringVoucher.id, mode: "manual" })}
+                        className="inline-flex items-center gap-1 rounded-lg border border-indigo-400 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-bold text-indigo-900 hover:bg-indigo-100 disabled:opacity-50 whitespace-nowrap"
+                        title="Mirror this Sales / Purchase / Credit Note / Debit Note / Journal voucher to a sibling subsidiary company (Banking excluded)"
+                      >
+                        <ArrowLeftRight className="h-3.5 w-3.5" /> Inter-Co Mirror
+                      </button>
+                    )}
                   {alteringVoucher.status === "CANCELLED" ? (
                     <button
                       type="button"
@@ -23685,6 +23775,28 @@ export function SalesInvoiceStudio({
             </div>
           </div>
         </div>
+      )}
+
+      {icMirrorModal && (
+        <InterCompanyMirrorModal
+          tenantId={tenantId}
+          sourceVoucherId={icMirrorModal.sourceVoucherId}
+          mode={icMirrorModal.mode}
+          onClose={() => setIcMirrorModal(null)}
+          onMirrored={(res, msg) => {
+            setIcMirrorBanner(msg);
+            onStatus(msg);
+            dispatch(
+              notifySaveSuccess({
+                kind: "VOUCHER",
+                title: res.alreadyExisted ? "Mirror Already Exists ✓" : "Inter-Company Mirror Saved ✓",
+                subtitle: msg,
+                nextStepLabel: `Check ${res.targetEntityCode} Daybook`,
+              })
+            );
+            void onReloadWorkspace();
+          }}
+        />
       )}
 
       {/* ===================== MULTI-FORMAT CONTAINER PDF (BOE + INVOICE + PACKING LIST) & SHEET IMPORTER MODAL ===================== */}
