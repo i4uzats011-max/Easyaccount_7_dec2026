@@ -62,6 +62,12 @@ interface VisionStructuredInvoice {
   placeOfSupply?: string;
   vehicleNo?: string;
   ewayBillNo?: string;
+  ewayDate?: string;
+  ewayValidUntil?: string;
+  transporterName?: string;
+  transporterId?: string;
+  transportMode?: string;
+  distanceKm?: number;
   irnNo?: string;
   irnAckNo?: string;
   irnAckDate?: string;
@@ -77,7 +83,7 @@ interface VisionStructuredInvoice {
 }
 
 const VISION_INVOICE_PROMPT =
-  "Extract this Indian GST invoice / Credit Note / Debit Note / Bill of Entry / E-Way Bill (printed, tilted phone photo, multi-page, or handwritten) as strict JSON ONLY (no markdown): {\"docCategory\":\"TAX_INVOICE|CREDIT_DEBIT_NOTE|EWAY_BILL_ONLY|CUSTOMS_BOE|LEDGER_STATEMENT\",\"voucherType\":\"SALES|PURCHASE|CREDIT_NOTE|DEBIT_NOTE|JOURNAL\",\"pageNumber\":1,\"isContinuationPage\":false,\"sellerName\":\"\",\"sellerGstin\":\"\",\"buyerName\":\"\",\"buyerGstin\":\"\",\"partyName\":\"\",\"partyGstin\":\"\",\"supplierInvoiceNo\":\"\",\"originalInvoiceNo\":\"\",\"originalInvoiceDate\":\"YYYY-MM-DD\",\"invoiceDate\":\"YYYY-MM-DD\",\"dueDate\":\"\",\"placeOfSupply\":\"\",\"vehicleNo\":\"\",\"ewayBillNo\":\"\",\"irnNo\":\"\",\"irnAckNo\":\"\",\"irnAckDate\":\"\",\"taxableAmount\":0,\"cgstAmount\":0,\"sgstAmount\":0,\"igstAmount\":0,\"gstAmount\":0,\"freightAmount\":0,\"roundOff\":0,\"grandTotal\":0,\"items\":[{\"description\":\"\",\"hsnCode\":\"\",\"qty\":1,\"unit\":\"PCS\",\"rate\":0,\"gstRate\":18,\"taxableAmount\":0,\"taxAmount\":0,\"lineTotal\":0}]}. IMPORTANT: Read Credit Note No. even if heading says Tax Invoice. Read supplier & buyer GSTINs accurately (15 chars). Keep handwritten embedded qty/rate/freight accurately. Preserve exact pageNumber & set isContinuationPage=true for Page 2+. Read OUT PUT IGST / Igst / CGST / SGST even with spaces.";
+  "Extract this Indian GST invoice / Credit Note / Debit Note / Bill of Entry / E-Way Bill (printed, tilted phone photo, multi-page, or handwritten) as strict JSON ONLY (no markdown): {\"docCategory\":\"TAX_INVOICE|CREDIT_DEBIT_NOTE|EWAY_BILL_ONLY|CUSTOMS_BOE|LEDGER_STATEMENT\",\"voucherType\":\"SALES|PURCHASE|CREDIT_NOTE|DEBIT_NOTE|JOURNAL\",\"pageNumber\":1,\"isContinuationPage\":false,\"sellerName\":\"\",\"sellerGstin\":\"\",\"buyerName\":\"\",\"buyerGstin\":\"\",\"partyName\":\"\",\"partyGstin\":\"\",\"supplierInvoiceNo\":\"\",\"originalInvoiceNo\":\"\",\"originalInvoiceDate\":\"YYYY-MM-DD\",\"invoiceDate\":\"YYYY-MM-DD\",\"dueDate\":\"\",\"placeOfSupply\":\"\",\"vehicleNo\":\"\",\"ewayBillNo\":\"\",\"ewayDate\":\"YYYY-MM-DD\",\"ewayValidUntil\":\"YYYY-MM-DD\",\"transporterName\":\"\",\"transporterId\":\"\",\"transportMode\":\"Road|Rail|Air|Ship\",\"distanceKm\":0,\"irnNo\":\"\",\"irnAckNo\":\"\",\"irnAckDate\":\"\",\"taxableAmount\":0,\"cgstAmount\":0,\"sgstAmount\":0,\"igstAmount\":0,\"gstAmount\":0,\"freightAmount\":0,\"roundOff\":0,\"grandTotal\":0,\"items\":[{\"description\":\"\",\"hsnCode\":\"\",\"qty\":1,\"unit\":\"PCS\",\"rate\":0,\"gstRate\":18,\"taxableAmount\":0,\"taxAmount\":0,\"lineTotal\":0}]}. IMPORTANT: Read Credit Note No. even if heading says Tax Invoice. Read supplier & buyer GSTINs accurately (15 chars). Keep ALL line items separately in exact invoice order — DO NOT merge repeated identical items. Strip irrelevant row serial numbers (like '1.', 'Sr.2') from description while keeping model/size/grade specs. Capture E-Way Bill No, Date, Validity, Vehicle No, Transporter Name/ID & Distance accurately. Keep handwritten embedded qty/rate/freight accurately. Preserve exact pageNumber & set isContinuationPage=true for Page 2+. Read OUT PUT IGST / Igst / CGST / SGST even with spaces.";
 
 async function tryOllamaVisionOcrImage(bytes: Uint8Array): Promise<VisionStructuredInvoice | null> {
   const ollamaUrl = (process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434").trim().replace(/\/+$/, "");

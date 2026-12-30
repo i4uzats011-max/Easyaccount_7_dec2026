@@ -252,14 +252,22 @@ export function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
     let samt = Number(inv.samt ?? inv.sgst ?? 0);
     let csamt = Number(inv.csamt ?? inv.cess ?? boeObj?.csamt ?? boeObj?.cess ?? 0);
 
-    if (items.length > 0 && txval === 0) {
+    if (items.length > 0 && (txval === 0 || (iamt === 0 && camt === 0 && samt === 0 && csamt === 0))) {
+      let iTx = 0, iI = 0, iC = 0, iS = 0, iCs = 0;
       for (const it of items) {
         const det = (it.itm_det as Record<string, unknown> | undefined) || it;
-        txval += Number(det.txval ?? 0);
-        iamt += Number(det.iamt ?? det.igst ?? 0);
-        camt += Number(det.camt ?? det.cgst ?? 0);
-        samt += Number(det.samt ?? det.sgst ?? 0);
-        csamt += Number(det.csamt ?? det.cess ?? 0);
+        iTx += Number(det.txval ?? 0);
+        iI += Number(det.iamt ?? det.igst ?? 0);
+        iC += Number(det.camt ?? det.cgst ?? 0);
+        iS += Number(det.samt ?? det.sgst ?? 0);
+        iCs += Number(det.csamt ?? det.cess ?? 0);
+      }
+      if (txval === 0) txval = iTx;
+      if (iamt === 0 && camt === 0 && samt === 0 && csamt === 0) {
+        iamt = iI;
+        camt = iC;
+        samt = iS;
+        csamt = iCs;
       }
     }
 
@@ -268,7 +276,7 @@ export function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
     let val = isImpSec || section === "B2CS" || !Number.isFinite(rawVal) || rawVal === 0 ? computedInvTotal : rawVal;
 
     // Credit Notes (ntty/typ = "C") carry positive JSON values in GST returns but reduce liability / ITC
-    if (section === "CDNR" || section === "CDNUR" || section === "CDNRA") {
+    if (["CDNR", "CDNA", "CDNUR", "CDNRA", "CDNURA"].includes(section)) {
       const noteType = String(inv.ntty || inv.typ || "").trim().toUpperCase();
       if (noteType === "C" || noteType === "CREDIT") {
         txval = -Math.abs(txval);
@@ -360,10 +368,36 @@ export function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
     }
     if (
       Array.isArray(dataRoot.b2b) ||
-      Array.isArray(dataRoot.cdnr) ||
-      Array.isArray(dataRoot.impg) ||
+      Array.isArray(dataRoot.b2ba) ||
+      Array.isArray(dataRoot.b2cl) ||
+      Array.isArray(dataRoot.b2cla) ||
       Array.isArray(dataRoot.b2cs) ||
-      Array.isArray(dataRoot.exp)
+      Array.isArray(dataRoot.b2csa) ||
+      Array.isArray(dataRoot.cdnr) ||
+      Array.isArray(dataRoot.cdn) ||
+      Array.isArray(dataRoot.cdna) ||
+      Array.isArray(dataRoot.cdnra) ||
+      Array.isArray(dataRoot.cdnur) ||
+      Array.isArray(dataRoot.cdnura) ||
+      Array.isArray(dataRoot.impg) ||
+      Array.isArray(dataRoot.impgsez) ||
+      Array.isArray(dataRoot.exp) ||
+      Array.isArray(dataRoot.expa) ||
+      Array.isArray(dataRoot.isd) ||
+      Array.isArray(dataRoot.isda) ||
+      Array.isArray(dataRoot.at) ||
+      Array.isArray(dataRoot.ata) ||
+      Array.isArray(dataRoot.txp) ||
+      Array.isArray(dataRoot.txpd) ||
+      Array.isArray(dataRoot.txpda) ||
+      Array.isArray(dataRoot.tds) ||
+      Array.isArray(dataRoot.tdsa) ||
+      Array.isArray(dataRoot.tcs) ||
+      Boolean(dataRoot.ecom) ||
+      Boolean(dataRoot.ecoma) ||
+      Boolean(dataRoot.supeco) ||
+      Boolean(dataRoot.supecoa) ||
+      Boolean(dataRoot.nil)
     ) {
       break;
     }
@@ -385,7 +419,16 @@ export function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
   for (const secKey of ["b2b", "b2ba", "cdnr", "cdn", "cdna", "cdnra", "isd", "isda"] as const) {
     const groups = docdata[secKey];
     if (!Array.isArray(groups)) continue;
-    const normSec = secKey.startsWith("cdn") ? "CDNR" : secKey.startsWith("isd") ? "ISD" : secKey.toUpperCase();
+    const normSec =
+      secKey === "cdna" || secKey === "cdnra"
+        ? "CDNA"
+        : secKey.startsWith("cdn")
+          ? "CDNR"
+          : secKey === "isda"
+            ? "ISD"
+            : secKey.startsWith("isd")
+              ? "ISD"
+              : secKey.toUpperCase();
     for (const g of groups as Array<Record<string, unknown>>) {
       if (!g || typeof g !== "object") continue;
       const ctin = String(g.ctin || "");
@@ -401,10 +444,10 @@ export function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
     }
   }
 
-  for (const secKey of ["b2cl", "exp", "expa"] as const) {
+  for (const secKey of ["b2cl", "b2cla", "exp", "expa"] as const) {
     const groups = docdata[secKey];
     if (!Array.isArray(groups)) continue;
-    const normSec = secKey === "b2cl" ? "B2CL" : "EXP";
+    const normSec = secKey === "b2cl" || secKey === "b2cla" ? (secKey === "b2cla" ? "B2CLA" : "B2CL") : "EXP";
     for (const g of groups as Array<Record<string, unknown>>) {
       if (!g || typeof g !== "object") continue;
       const pos = String(g.pos || "");
@@ -424,26 +467,32 @@ export function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
     }
   }
 
-  const b2cs = docdata.b2cs;
-  if (Array.isArray(b2cs)) {
-    for (const row of b2cs as Array<Record<string, unknown>>) {
-      if (row && typeof row === "object") pushInv("B2CS", "", "Unregistered B2CS", row);
+  for (const b2csKey of ["b2cs", "b2csa"] as const) {
+    const b2cs = docdata[b2csKey];
+    if (Array.isArray(b2cs)) {
+      const sec = b2csKey === "b2csa" ? "B2CSA" : "B2CS";
+      for (const row of b2cs as Array<Record<string, unknown>>) {
+        if (row && typeof row === "object") pushInv(sec, "", `Unregistered ${sec}`, row);
+      }
     }
   }
 
-  // GSTR-1 Table 9B Unregistered Credit/Debit Notes (CDNUR)
-  const cdnur = docdata.cdnur;
-  if (Array.isArray(cdnur)) {
-    for (const row of cdnur as Array<Record<string, unknown>>) {
-      if (row && typeof row === "object") pushInv("CDNUR", "", "Unregistered Note", row);
+  // GSTR-1 Table 9B / 9C Unregistered Credit/Debit Notes (CDNUR & CDNURA)
+  for (const urKey of ["cdnur", "cdnura"] as const) {
+    const cdnur = docdata[urKey];
+    if (Array.isArray(cdnur)) {
+      const sec = urKey === "cdnura" ? "CDNURA" : "CDNUR";
+      for (const row of cdnur as Array<Record<string, unknown>>) {
+        if (row && typeof row === "object") pushInv(sec, "", `Unregistered Note (${sec})`, row);
+      }
     }
   }
 
-  // GSTR-1 Table 11A / 11B Advances Received (AT) & Adjusted (TXP)
-  for (const advKey of ["at", "txp", "txpd"] as const) {
+  // GSTR-1 Table 11A / 11B Advances Received (AT / ATA) & Adjusted (TXP / TXPD / TXPA / TXPDA)
+  for (const advKey of ["at", "ata", "txp", "txpd", "txpa", "txpda"] as const) {
     const arr = docdata[advKey];
     if (!Array.isArray(arr)) continue;
-    const sec = advKey === "at" ? "AT" : "TXP";
+    const sec = advKey === "at" || advKey === "ata" ? (advKey === "ata" ? "ATA" : "AT") : (advKey === "txpa" || advKey === "txpda" ? "TXPA" : "TXP");
     for (const grp of arr as Array<Record<string, unknown>>) {
       if (!grp || typeof grp !== "object") continue;
       const pos = String(grp.pos || "");
@@ -460,6 +509,65 @@ export function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
             csamt: Number(it.csamt ?? 0),
           });
         });
+      }
+    }
+  }
+
+  // GSTR-1 Tables 14 & 15 (SUPECO / SUPECOA / ECOM / ECOMA)
+  for (const ecoKey of ["supeco", "supecoa", "ecom", "ecoma"] as const) {
+    const ecoVal = docdata[ecoKey];
+    if (!ecoVal || typeof ecoVal !== "object") continue;
+    const sec = ecoKey.endsWith("a") ? "SUPECOA" : "SUPECO";
+    if (Array.isArray(ecoVal)) {
+      for (const row of ecoVal as Array<Record<string, unknown>>) {
+        if (row && typeof row === "object") {
+          const ctin = String(row.etin || row.ctin || "");
+          pushInv(sec, ctin, String(row.trdnm || `E-Com Operator (${sec})`), {
+            inum: String(row.inum || `${sec}-${ctin.slice(0, 8) || "OP"}`),
+            txval: Number(row.suppval ?? row.txval ?? 0),
+            iamt: Number(row.igst ?? row.iamt ?? 0),
+            camt: Number(row.cgst ?? row.camt ?? 0),
+            samt: Number(row.sgst ?? row.samt ?? 0),
+            csamt: Number(row.cess ?? row.csamt ?? 0),
+          });
+        }
+      }
+      continue;
+    }
+    const ecoObj = ecoVal as Record<string, unknown>;
+    for (const subKey of ["clttx", "paytx"] as const) {
+      const subArr = ecoObj[subKey];
+      if (!Array.isArray(subArr)) continue;
+      for (const row of subArr as Array<Record<string, unknown>>) {
+        if (!row || typeof row !== "object") continue;
+        const ctin = String(row.etin || row.ctin || "");
+        pushInv(sec, ctin, `E-Com ${subKey === "clttx" ? "u/s 52" : "u/s 9(5)"}`, {
+          inum: `${sec}-${subKey.toUpperCase()}-${ctin.slice(0, 8) || "OP"}`,
+          txval: Number(row.suppval ?? row.txval ?? 0),
+          iamt: Number(row.igst ?? row.iamt ?? 0),
+          camt: Number(row.cgst ?? row.camt ?? 0),
+          samt: Number(row.sgst ?? row.samt ?? 0),
+          csamt: Number(row.cess ?? row.csamt ?? 0),
+        });
+      }
+    }
+    for (const subKey of ["b2b", "urp2b"] as const) {
+      const groups = ecoObj[subKey];
+      if (!Array.isArray(groups)) continue;
+      for (const g of groups as Array<Record<string, unknown>>) {
+        if (!g || typeof g !== "object") continue;
+        const ctin = String(g.ctin || g.rtin || "");
+        const invs = Array.isArray(g.inv) ? (g.inv as Array<Record<string, unknown>>) : [];
+        for (const inv of invs) {
+          if (inv && typeof inv === "object") pushInv(sec, ctin, String(g.trdnm || `ECO ${subKey.toUpperCase()}`), inv);
+        }
+      }
+    }
+    for (const subKey of ["b2c", "urp2c"] as const) {
+      const rows = ecoObj[subKey];
+      if (!Array.isArray(rows)) continue;
+      for (const row of rows as Array<Record<string, unknown>>) {
+        if (row && typeof row === "object") pushInv(sec, String(row.etin || ""), `ECO ${subKey.toUpperCase()}`, row);
       }
     }
   }
@@ -687,7 +795,14 @@ export async function getGstr1ExtraTablesFromSnapshots(
       if (reqTbl) seenTables.add(reqTbl);
 
       const root = unwrapRoot(r.response_json);
-      for (const k of ["b2b", "b2ba", "b2cl", "b2cs", "cdnr", "cdnur", "exp", "nil", "hsn", "doc_issue", "at", "txp"]) {
+      for (const k of [
+        "b2b", "b2ba", "b2cl", "b2cla", "b2cs", "b2csa",
+        "cdnr", "cdn", "cdna", "cdnra", "cdnur", "cdnura",
+        "exp", "expa", "nil", "hsn", "doc_issue",
+        "at", "ata", "txp", "txpd", "txpa", "txpda",
+        "supeco", "supecoa", "ecom", "ecoma",
+        "impg", "impgsez", "isd", "isda", "tds", "tdsa", "tcs", "amdhist",
+      ]) {
         if (root[k] !== undefined && root[k] !== null) seenTables.add(k);
       }
       if (root.hsnsum || root.hsn_b2b || root.hsn_b2c) seenTables.add("hsn");
@@ -1256,8 +1371,9 @@ export async function persistPortalReturnRowsToDb(params: {
         }
         if (!row.ctin || row.ctin.trim().length < 15) return false;
         const ctinMatch = (v.party_gstin || "").trim().toUpperCase() === row.ctin.trim().toUpperCase();
-        const numMatch =
-          normalizeInvKey(v.supplier_invoice_no || v.voucher_number) === normalizeInvKey(row.inum);
+        const isOutwardReturn = params.returnType === "GSTR1" || params.returnType === "GSTR1A";
+        const bookInvRef = isOutwardReturn ? v.voucher_number : (v.supplier_invoice_no || v.voucher_number);
+        const numMatch = normalizeInvKey(bookInvRef) === normalizeInvKey(row.inum);
         return ctinMatch && numMatch;
       });
 

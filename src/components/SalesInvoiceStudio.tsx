@@ -1710,8 +1710,8 @@ export function SalesInvoiceStudio({
       const strictPurchase = groupAccs.filter((a) => {
         const sg = (a.sub_group || "").toLowerCase();
         const nm = (a.name || "").toLowerCase();
-        const isPurchaseHead = /purchase\s*accounts?|purchase\s*head|\bpurchases\b/.test(sg);
-        const isPurchaseName = /\b(import\s+)?purchase\b|\bpurchases\b/.test(nm) && !/order|duty|freight|round|discount/.test(nm);
+        const isPurchaseHead = /purchase|direct\s*exp|cost\s*of\s*goods|import|freight|raw\s*material|job\s*work/.test(sg);
+        const isPurchaseName = /\b(import|purchase|purchases|raw\s*material|freight|job\s*work|clearing|handling|packing)\b/.test(nm) && !/\b(order|round|discount\s*rec)\b/.test(nm);
         return isPurchaseHead || isPurchaseName;
       });
       const baseList = strictPurchase.length > 0 ? strictPurchase : groupAccs;
@@ -1731,20 +1731,28 @@ export function SalesInvoiceStudio({
         return a.name.localeCompare(b.name);
       });
     }
+    // Include ALL Sales, Income & Revenue ledgers (Export, Service, Commission, Job Work, Scrap, Trading, etc.)
+    // while keeping "Sales*" heads ranked first so the default ledger stays unchanged.
     const strictSales = groupAccs.filter((a) => {
       const sg = (a.sub_group || "").toLowerCase();
       const nm = (a.name || "").toLowerCase();
-      return /^sales/i.test(sg) || (/sale/i.test(nm) && !/interest|discount|refund|gain/i.test(nm));
+      return (
+        /sales|revenue|direct\s*income|other\s*income|indirect\s*income|export|service|commission|job\s*work|scrap|freight|packing/.test(sg) ||
+        (/sale|revenue|income|export|service|commission|consult|job\s*work|scrap|trading|handling|packing|freight/.test(nm) && !/interest\s*paid|round\s*off|discount\s*allowed/.test(nm))
+      );
     });
     const baseSales = strictSales.length > 0 ? strictSales : groupAccs;
-    const sortedSales = isCreditNote
-      ? [...baseSales].sort((a, b) => {
-          const aRet = /return|credit\s*note|price\s*diff|allowance/i.test(a.name) ? 1 : 0;
-          const bRet = /return|credit\s*note|price\s*diff|allowance/i.test(b.name) ? 1 : 0;
-          if (aRet !== bRet) return bRet - aRet;
-          return a.name.localeCompare(b.name);
-        })
-      : baseSales;
+    const sortedSales = [...baseSales].sort((a, b) => {
+      if (isCreditNote) {
+        const aRet = /return|credit\s*note|price\s*diff|allowance/i.test(a.name) ? 1 : 0;
+        const bRet = /return|credit\s*note|price\s*diff|allowance/i.test(b.name) ? 1 : 0;
+        if (aRet !== bRet) return bRet - aRet;
+      }
+      const aTop = /^sales/i.test(a.name) || /^sales/i.test(a.sub_group || "") ? 0 : 1;
+      const bTop = /^sales/i.test(b.name) || /^sales/i.test(b.sub_group || "") ? 0 : 1;
+      if (aTop !== bTop) return aTop - bTop;
+      return a.name.localeCompare(b.name);
+    });
     return sortedSales.length > 0 ? sortedSales : accounts;
   }, [accounts, useRevenueSide, isNote, isDebitNote, isCreditNote, showAllPrimaryLedgers, enableImportExport, activeSeries?.id]);
   const [mainLedgerId, setMainLedgerId] = useState<string>("");
@@ -2539,6 +2547,8 @@ export function SalesInvoiceStudio({
   const [ewbTransporterName, setEwbTransporterName] = useState("");
   const [ewbVehicleType, setEwbVehicleType] = useState<"R" | "O">("R");
   const [scannedEwayBillNo, setScannedEwayBillNo] = useState("");
+  const [scannedEwayDate, setScannedEwayDate] = useState("");
+  const [scannedEwayValidUntil, setScannedEwayValidUntil] = useState("");
   const [scannedIrnNo, setScannedIrnNo] = useState("");
   const [scannedIrnAckNo, setScannedIrnAckNo] = useState("");
   const [scannedIrnAckDate, setScannedIrnAckDate] = useState("");
@@ -3634,6 +3644,8 @@ export function SalesInvoiceStudio({
     syncSupplierDateFromIso(alteringVoucher.supplier_invoice_date || alteringVoucher.posting_date);
     syncEffectiveDateFromIso(alteringVoucher.effective_date || alteringVoucher.posting_date);
     setScannedEwayBillNo(alteringVoucher.eway_bill_no || "");
+    setScannedEwayDate((alteringVoucher as { eway_date?: string }).eway_date || "");
+    setScannedEwayValidUntil((alteringVoucher as { eway_valid_until?: string }).eway_valid_until || "");
     setEwbVehicleNo((alteringVoucher.vehicle_no || "").replace(/\s+/g, "").toUpperCase());
     setScannedIrnNo((alteringVoucher as { irn_no?: string }).irn_no || "");
     setScannedIrnAckNo((alteringVoucher as { irn_ack_no?: string }).irn_ack_no || "");
@@ -6023,8 +6035,8 @@ export function SalesInvoiceStudio({
           postingDate,
           effectiveDate: (gstMeta && jvGstConfig?.effectiveDate) || (effectiveDateCustomized ? effectiveDate : postingDate),
           ewayBillNo: savedInvoice?.eway_bill_no || alteringVoucher?.eway_bill_no || scannedEwayBillNo.trim(),
-          ewayDate: savedInvoice?.eway_date || (alteringVoucher as { eway_date?: string } | null)?.eway_date || "",
-          ewayValidUntil: savedInvoice?.eway_valid_until || (alteringVoucher as { eway_valid_until?: string } | null)?.eway_valid_until || "",
+          ewayDate: savedInvoice?.eway_date || scannedEwayDate.trim() || (alteringVoucher as { eway_date?: string } | null)?.eway_date || "",
+          ewayValidUntil: savedInvoice?.eway_valid_until || scannedEwayValidUntil.trim() || (alteringVoucher as { eway_valid_until?: string } | null)?.eway_valid_until || "",
           irnNo: savedInvoice?.irn_no || (alteringVoucher as { irn_no?: string } | null)?.irn_no || scannedIrnNo.trim(),
           irnAckNo: savedInvoice?.irn_ack_no || (alteringVoucher as { irn_ack_no?: string } | null)?.irn_ack_no || scannedIrnAckNo.trim(),
           irnAckDate: savedInvoice?.irn_ack_date || (alteringVoucher as { irn_ack_date?: string } | null)?.irn_ack_date || scannedIrnAckDate.trim(),
@@ -6150,6 +6162,8 @@ export function SalesInvoiceStudio({
       setServiceFromDate("");
       setServiceToDate("");
       setScannedEwayBillNo("");
+      setScannedEwayDate("");
+      setScannedEwayValidUntil("");
       setScannedIrnNo("");
       setScannedIrnAckNo("");
       setScannedIrnAckDate("");
@@ -6601,8 +6615,8 @@ export function SalesInvoiceStudio({
           transporterName: ewbTransporterName.trim(),
           transporterId: ewbTransporterId.trim().toUpperCase(),
           ewayBillNo: savedInvoice?.eway_bill_no || alteringVoucher?.eway_bill_no || scannedEwayBillNo.trim(),
-          ewayDate: savedInvoice?.eway_date || (alteringVoucher as { eway_date?: string } | null)?.eway_date || "",
-          ewayValidUntil: savedInvoice?.eway_valid_until || (alteringVoucher as { eway_valid_until?: string } | null)?.eway_valid_until || "",
+          ewayDate: savedInvoice?.eway_date || scannedEwayDate.trim() || (alteringVoucher as { eway_date?: string } | null)?.eway_date || "",
+          ewayValidUntil: savedInvoice?.eway_valid_until || scannedEwayValidUntil.trim() || (alteringVoucher as { eway_valid_until?: string } | null)?.eway_valid_until || "",
           ewayPartBUpdated: Boolean(ewbVehicleNo.trim()),
           irnNo: savedInvoice?.irn_no || (alteringVoucher as { irn_no?: string } | null)?.irn_no || scannedIrnNo.trim(),
           irnAckNo: savedInvoice?.irn_ack_no || (alteringVoucher as { irn_ack_no?: string } | null)?.irn_ack_no || scannedIrnAckNo.trim(),
@@ -6910,6 +6924,8 @@ export function SalesInvoiceStudio({
         setEwbTransporterId("");
         setEwbTransporterName("");
         setScannedEwayBillNo("");
+      setScannedEwayDate("");
+      setScannedEwayValidUntil("");
         setScannedIrnNo("");
         setScannedIrnAckNo("");
         setScannedIrnAckDate("");
@@ -8339,12 +8355,17 @@ export function SalesInvoiceStudio({
       if (inv.partyName) {
         setPartyName(inv.partyName);
         setPartyQuery(inv.partyName);
+        setNewPartyName(inv.partyName);
       }
       if (inv.partyGstin) {
         setPartyGstin(inv.partyGstin);
+        setNewPartyGstin(inv.partyGstin);
         setPartyPan(inv.partyPan || inv.partyGstin.slice(2, 12));
       } else if (inv.partyPan) {
         setPartyPan(inv.partyPan);
+      }
+      if (inv.partyGstin || inv.partyName) {
+        onStatus?.(`Party "${inv.partyName || inv.partyGstin}" DB mein GSTIN se nahi mili — '+ Create Party' se naya party master bana sakte hain.`);
       }
     }
 
@@ -8373,6 +8394,18 @@ export function SalesInvoiceStudio({
       setScannedEwayBillNo(inv.ewayBillNo.trim());
       setShowTransportBox(true);
     }
+    const invLogistics = inv as typeof inv & { ewayDate?: string; ewayValidUntil?: string; transporterName?: string; transporterId?: string; distanceKm?: number };
+    if (invLogistics.ewayDate) {
+      setScannedEwayDate(invLogistics.ewayDate.trim());
+      setShowTransportBox(true);
+    }
+    if (invLogistics.ewayValidUntil) setScannedEwayValidUntil(invLogistics.ewayValidUntil.trim());
+    if (invLogistics.transporterName) {
+      setEwbTransporterName(invLogistics.transporterName.trim());
+      setShowTransportBox(true);
+    }
+    if (invLogistics.transporterId) setEwbTransporterId(invLogistics.transporterId.trim().toUpperCase());
+    if (invLogistics.distanceKm && invLogistics.distanceKm > 0) setEwbDistanceKm(String(Math.round(invLogistics.distanceKm)));
     if (inv.irnNo) setScannedIrnNo(inv.irnNo.trim());
     if (inv.irnAckNo) setScannedIrnAckNo(inv.irnAckNo.trim());
     if (inv.irnAckDate) setScannedIrnAckDate(inv.irnAckDate.trim());
@@ -8691,8 +8724,8 @@ export function SalesInvoiceStudio({
         matchedParty = parties.find((p) => (p.gstin || "").trim().toUpperCase() === normGstin);
       }
       if (!matchedParty && ext.partyName) {
-        const ranked = filterAndRankFuzzy(parties, ext.partyName, (p) => [p.name, p.gstin || "", p.party_code || ""]);
-        if (ranked[0]) matchedParty = ranked[0];
+        const ranked = filterAndRankFuzzyWithScores(parties, ext.partyName, (p) => [p.name, p.gstin || "", p.party_code || ""]);
+        if (ranked[0] && ranked[0].score >= 700) matchedParty = ranked[0].item;
       }
       if (matchedParty) {
         selectExistingParty(matchedParty, false);
@@ -8700,12 +8733,17 @@ export function SalesInvoiceStudio({
         if (ext.partyName) {
           setPartyName(ext.partyName);
           setPartyQuery(ext.partyName);
+          setNewPartyName(ext.partyName);
         }
         if (ext.partyGstin) {
           setPartyGstin(ext.partyGstin);
+          setNewPartyGstin(ext.partyGstin);
           setPartyPan(ext.partyPan || ext.partyGstin.slice(2, 12));
         } else if (ext.partyPan) {
           setPartyPan(ext.partyPan);
+        }
+        if (ext.partyGstin || ext.partyName) {
+          onStatus?.(`Party "${ext.partyName || ext.partyGstin}" DB mein GSTIN se nahi mili — '+ Create Party' se naya party master bana sakte hain.`);
         }
       }
 
@@ -8749,6 +8787,18 @@ export function SalesInvoiceStudio({
         setScannedEwayBillNo(ext.ewayBillNo.trim());
         setShowTransportBox(true);
       }
+      const extLogistics = ext as typeof ext & { ewayDate?: string; ewayValidUntil?: string; transporterName?: string; transporterId?: string; distanceKm?: number };
+      if (extLogistics.ewayDate) {
+        setScannedEwayDate(extLogistics.ewayDate.trim());
+        setShowTransportBox(true);
+      }
+      if (extLogistics.ewayValidUntil) setScannedEwayValidUntil(extLogistics.ewayValidUntil.trim());
+      if (extLogistics.transporterName) {
+        setEwbTransporterName(extLogistics.transporterName.trim());
+        setShowTransportBox(true);
+      }
+      if (extLogistics.transporterId) setEwbTransporterId(extLogistics.transporterId.trim().toUpperCase());
+      if (extLogistics.distanceKm && extLogistics.distanceKm > 0) setEwbDistanceKm(String(Math.round(extLogistics.distanceKm)));
       const extWithIrn = ext as typeof ext & { irnNo?: string; irnAckNo?: string; irnAckDate?: string };
       if (extWithIrn.irnNo) setScannedIrnNo(extWithIrn.irnNo.trim());
       if (extWithIrn.irnAckNo) setScannedIrnAckNo(extWithIrn.irnAckNo.trim());
@@ -13129,6 +13179,8 @@ export function SalesInvoiceStudio({
                     setEwbTransporterId("");
                     setEwbTransporterName("");
                     setScannedEwayBillNo("");
+      setScannedEwayDate("");
+      setScannedEwayValidUntil("");
                     setLrNo("");
                     setNarration("");
                   }}

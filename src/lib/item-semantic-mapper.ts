@@ -116,11 +116,17 @@ export function normalizeItemForSemanticMatch(raw: string): {
   hadCodeSuffix: boolean;
 } {
   const cleaned = stripSpecialCharsClean(raw || "");
+  // Strip ONLY irrelevant row serial prefixes ("Sr.No 1:", "SL# 04 -", "1.", "02)") and BIS R-codes,
+  // while preserving genuine model/size/grade/capacity numbers (e.g. "Model 100", "Size 42", "SS 304", "500G", "200ML").
+  const preserveSpecRe = /\b(?:model|size|grade|ss|type|volt|amp|watt|mm|cm|mtr|inch|kg|gm|ml|ltr|pack|set|box|pcs)\s*\d+/i;
   let base = cleaned
     .replace(/\bR[\s\-]?\d{6,10}\b/gi, " ")
-    .replace(/[\s\-_\/#]+(?:\d{2,8}|[A-Z]{1,3}\d{2,6}|\d{1,4}[A-Z]{1,3})$/i, " ")
-    .replace(/^\s*\d{1,4}[\s.\-_]+/, " ")
+    .replace(/^\s*(?:sr\.?\s*no\.?|s\.?\s*no\.?|sl\.?\s*#?|item\s*#?)\s*\d{1,4}[\s.\-_/:)]*/i, " ")
+    .replace(/^\s*\d{1,4}[\s.\-_:)]+(?=[A-Za-z])/i, " ")
     .replace(/\([^)]*\)/g, " ");
+  if (!preserveSpecRe.test(base)) {
+    base = base.replace(/[\s\-_\/#]+(?:\d{2,8}|[A-Z]{1,3}\d{2,6}|\d{1,4}[A-Z]{1,3})$/i, " ");
+  }
 
   for (const [rx, rep] of COMMON_TRADE_SYNONYMS) {
     base = base.replace(rx, rep);

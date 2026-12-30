@@ -425,6 +425,16 @@ export interface DocumentFeedbackSample {
   };
 }
 
+function normalizeIsoDate(raw?: string | null): string {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const dmy = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
+  if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+  return s.toUpperCase();
+}
+
 function applyFeedbackSampleToState(state: DocumentLearnerModelState, sample: DocumentFeedbackSample, countAccuracy = true) {
   const dt = ALL_LEARNABLE_DOC_TYPES.includes(sample.docType) ? sample.docType : "PURCHASE_INVOICE";
   const st = state.byDocType[dt];
@@ -445,14 +455,27 @@ function applyFeedbackSampleToState(state: DocumentLearnerModelState, sample: Do
         st.holdoutChecks!.exact += 1;
       }
     };
-    checkEq(st.invoiceNo, sample.predicted.invoiceNo, sample.confirmed.invoiceNo);
-    checkEq(st.party, sample.predicted.partyName, sample.confirmed.partyName);
-    checkEq(st.date, sample.predicted.invoiceDate, sample.confirmed.invoiceDate);
-    checkEq(st.voucherType, sample.predicted.voucherType, sample.confirmed.voucherType);
-    if (Number.isFinite(Number(sample.confirmed.grandTotal)) && Number(sample.confirmed.grandTotal || 0) > 0) {
+    const isMultiRowBankArchive =
+      dt === "BANK_STATEMENT" && !sample.predicted.invoiceNo && !sample.predicted.partyName;
+    if (!isMultiRowBankArchive) {
+      checkEq(st.invoiceNo, sample.predicted.invoiceNo, sample.confirmed.invoiceNo);
+      checkEq(st.party, sample.predicted.partyName, sample.confirmed.partyName);
+      checkEq(st.date, normalizeIsoDate(sample.predicted.invoiceDate), normalizeIsoDate(sample.confirmed.invoiceDate));
+    }
+    // Apples-to-apples voucherType check: map both predicted doc_kind & confirmed voucher_type to LearnableDocType
+    const mappedPredVt = sample.predicted.voucherType
+      ? mapVoucherTypeToLearnableDocType(sample.predicted.voucherType, sample.predicted.voucherType)
+      : "";
+    const mappedConfVt = sample.confirmed.voucherType
+      ? mapVoucherTypeToLearnableDocType(sample.confirmed.voucherType, sample.confirmed.voucherType)
+      : "";
+    checkEq(st.voucherType, mappedPredVt, mappedConfVt);
+    const predTot = Number(sample.predicted.grandTotal || 0);
+    const confTot = Number(sample.confirmed.grandTotal || 0);
+    if (!isMultiRowBankArchive && Number.isFinite(confTot) && confTot > 0 && Number.isFinite(predTot) && predTot > 0) {
       st.total.total += 1;
       st.holdoutChecks.total += 1;
-      if (Math.abs(Number(sample.predicted.grandTotal || 0) - Number(sample.confirmed.grandTotal || 0)) <= 2) {
+      if (Math.abs(predTot - confTot) <= 2) {
         st.total.exact += 1;
         st.holdoutChecks.exact += 1;
       }
@@ -606,6 +629,9 @@ export async function learnFromArchiveVoucherConfirmation(params: {
     : {}) as Record<string, unknown>;
   const rawText = typeof extra.rawPageText === "string" ? extra.rawPageText : arc.searchable_text || "";
   const docType = mapVoucherTypeToLearnableDocType(params.voucherType, params.voucherSubType);
+  const storedGrandTotal = Number(
+    extra.grandTotal ?? extra.invoiceTotal ?? extra.totalAmount ?? extra.grand_total_inr ?? 0
+  );
   await recordDocumentFeedbackSample({
     tenantId: params.tenantId,
     docType,
@@ -615,7 +641,8 @@ export async function learnFromArchiveVoucherConfirmation(params: {
       invoiceNo: arc.invoice_no || "",
       partyName: arc.party_name || "",
       invoiceDate: arc.invoice_date || arc.doc_date || "",
-      grandTotal: Number(arc.total_basic_inr || arc.total_forex || 0),
+      // Only compare apples-to-apples grand total when archive actually captured grand total (not pre-tax basic only)
+      grandTotal: Number.isFinite(storedGrandTotal) && storedGrandTotal > 0 ? storedGrandTotal : 0,
       voucherType: arc.doc_kind,
     },
     confirmed: {

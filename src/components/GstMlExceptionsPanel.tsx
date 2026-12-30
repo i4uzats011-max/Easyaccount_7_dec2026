@@ -71,7 +71,49 @@ export function GstMlExceptionsPanel({
   const [training, setTraining] = useState(false);
   const [expandedCodes, setExpandedCodes] = useState<Record<string, boolean>>({});
   const [showZeroHeadings, setShowZeroHeadings] = useState(false);
-  const [activeTab, setActiveTab] = useState<"EXCEPTIONS" | "SCHEMA_GL" | "ERROR_LOG">("EXCEPTIONS");
+  const [activeTab, setActiveTab] = useState<"EXCEPTIONS" | "UNIFIED" | "SCHEMA_GL" | "ERROR_LOG">("EXCEPTIONS");
+  const [unifiedLoading, setUnifiedLoading] = useState(false);
+  const [unifiedData, setUnifiedData] = useState<{
+    scannedLines: number;
+    openCount: number;
+    openExceptions: Array<{
+      fingerprint: string;
+      voucherNo: string;
+      voucherType: string;
+      postingDate: string;
+      partyName: string;
+      itemName: string;
+      hsnCode: string;
+      billedGstRate: number;
+      expectedGstRate: number;
+      taxDiffInr: number;
+      issueType: string;
+      severity: string;
+      reason: string;
+    }>;
+    unifiedExceptions: {
+      documentation: {
+        missingAttachmentCount: number;
+        samples: Array<{ id: string; voucher_number: string; voucher_type: string; posting_date: string; party_name: string; total_amount: number }>;
+      };
+      negativeStock: {
+        negativeItemCount: number;
+        samples: Array<{ id: string; name: string; sku: string; hsn_code: string; qty: number; unit: string }>;
+      };
+      incompleteMasters: {
+        partyNoGstinCount: number;
+        partyNoMsmeCount: number;
+        partyNoPanCount: number;
+        itemsNoHsnCount: number;
+        partySamples: Array<{ id: string; name: string; party_type: string; gstin: string; pan: string; udyam_reg_no: string }>;
+        itemNoHsnSamples: Array<{ id: string; name: string; sku: string; unit: string }>;
+      };
+      otherAudit: {
+        unbalancedVoucherCount: number;
+        duplicateBills: Array<{ gstin: string; inv_no: string; cnt: number; voucher_nos: string[] }>;
+      };
+    };
+  } | null>(null);
   const [schemaAudit, setSchemaAudit] = useState<{
     checkedAt: string;
     glIntegrity: { postedCount: number; imbalancedCount: number; sampleImbalancedVouchers: string[] };
@@ -186,10 +228,34 @@ export function GstMlExceptionsPanel({
     }
   }, [tenantId, entityId, returnType, fromDate, toDate, allPeriodsMode, onError]);
 
+  const loadUnifiedExceptions = useCallback(async () => {
+    setUnifiedLoading(true);
+    try {
+      const qs = new URLSearchParams({ tenantId });
+      if (entityId) qs.set("entityId", entityId);
+      const res = await fetch(`/api/gst/exceptions?${qs.toString()}`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || "Failed to load unified exceptions");
+      if (json.unifiedExceptions) {
+        setUnifiedData({
+          scannedLines: Number(json.scannedLines || 0),
+          openCount: Number(json.openCount || 0),
+          openExceptions: Array.isArray(json.openExceptions) ? json.openExceptions : [],
+          unifiedExceptions: json.unifiedExceptions,
+        });
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Unified exceptions load failed");
+    } finally {
+      setUnifiedLoading(false);
+    }
+  }, [tenantId, entityId, onError]);
+
   useEffect(() => {
     void loadAudit();
     void loadErrorLog();
-  }, [loadAudit, loadErrorLog]);
+    void loadUnifiedExceptions();
+  }, [loadAudit, loadErrorLog, loadUnifiedExceptions]);
 
   async function handleTrainModel() {
     setTraining(true);
@@ -424,6 +490,28 @@ export function GstMlExceptionsPanel({
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab("UNIFIED")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition ${
+              activeTab === "UNIFIED"
+                ? "bg-[#4c3cce] text-white shadow-xs"
+                : "bg-white text-slate-700 border border-slate-200 hover:bg-indigo-50"
+            }`}
+          >
+            <ShieldAlert className="h-3.5 w-3.5" />
+            Docs, Stock &amp; Masters
+            {unifiedData && (
+              <span className="ml-0.5 rounded-full bg-rose-500 text-white px-1.5 py-0 text-[10px] font-mono font-bold">
+                {(
+                  unifiedData.unifiedExceptions.negativeStock.negativeItemCount +
+                  unifiedData.unifiedExceptions.incompleteMasters.partyNoGstinCount +
+                  unifiedData.unifiedExceptions.incompleteMasters.itemsNoHsnCount +
+                  unifiedData.openCount
+                ).toLocaleString("en-IN")}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab("SCHEMA_GL")}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition ${
               activeTab === "SCHEMA_GL"
@@ -473,7 +561,224 @@ export function GstMlExceptionsPanel({
         )}
       </div>
 
-      {activeTab === "SCHEMA_GL" ? (
+      {activeTab === "UNIFIED" ? (
+        <div className="p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-bold text-slate-900 text-sm">
+                Unified Audit Exceptions Suite (Documentation • Negative Stock • Incomplete Masters • Duplicates &amp; GST Rate)
+              </div>
+              <div className="text-[10.5px] text-slate-600">
+                Live PostgreSQL counts — auto-delete disabled; fix missing PDFs, negative items, GSTIN/PAN/MSME/HSN &amp; duplicates safely.
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={!unifiedData}
+                onClick={() => {
+                  if (!unifiedData) return;
+                  const u = unifiedData.unifiedExceptions;
+                  const lines: string[] = [["Category", "Reference", "Name / Party", "Detail 1", "Detail 2", "Amount / Qty"].map(csvSafeCell).join(",")];
+                  for (const d of u.documentation.samples) lines.push(["MISSING_DOCUMENT", d.voucher_number, d.party_name, d.voucher_type, d.posting_date, String(d.total_amount)].map(csvSafeCell).join(","));
+                  for (const s of u.negativeStock.samples) lines.push(["NEGATIVE_STOCK", s.sku || s.hsn_code, s.name, s.hsn_code, s.unit, String(s.qty)].map(csvSafeCell).join(","));
+                  for (const p of u.incompleteMasters.partySamples) lines.push(["INCOMPLETE_PARTY", p.party_type, p.name, p.gstin ? "GSTIN_OK" : "NO_GSTIN", p.udyam_reg_no ? "MSME_OK" : "NO_MSME", p.pan ? "PAN_OK" : "NO_PAN"].map(csvSafeCell).join(","));
+                  for (const it of u.incompleteMasters.itemNoHsnSamples) lines.push(["ITEM_NO_HSN", it.sku, it.name, it.unit, "MISSING_HSN", ""].map(csvSafeCell).join(","));
+                  for (const dup of u.otherAudit.duplicateBills) lines.push(["DUPLICATE_BILL", dup.inv_no, dup.gstin, String(dup.cnt) + "x", (dup.voucher_nos || []).join(" | "), ""].map(csvSafeCell).join(","));
+                  for (const ex of unifiedData.openExceptions) lines.push([ex.issueType, ex.voucherNo, ex.partyName, ex.itemName, ex.reason, String(ex.taxDiffInr)].map(csvSafeCell).join(","));
+                  const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `Unified_Exceptions_${entityName.replace(/[^a-zA-Z0-9]+/g, "_")}.csv`;
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  setTimeout(() => URL.revokeObjectURL(url), 1000);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] hover:bg-[#3e30b0] text-white px-2.5 py-1.5 font-semibold disabled:opacity-45"
+              >
+                <Download className="h-3.5 w-3.5" /> Export Unified CSV
+              </button>
+              <button
+                type="button"
+                disabled={unifiedLoading}
+                onClick={() => void loadUnifiedExceptions()}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-2.5 py-1.5 text-slate-700 font-semibold"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${unifiedLoading ? "animate-spin" : ""}`} />
+              </button>
+            </div>
+          </div>
+
+          {!unifiedData ? (
+            <div className="p-6 text-center text-slate-500 flex items-center justify-center gap-2">
+              <Loader2 className="h-4 w-4 animate-spin text-[#4c3cce]" /> Loading Documentation, Negative Stock &amp; Incomplete Masters exceptions...
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-2.5">
+                  <div className="text-[10px] font-bold uppercase text-amber-800">Missing Docs</div>
+                  <div className="font-mono font-extrabold text-sm text-amber-950 mt-0.5">{unifiedData.unifiedExceptions.documentation.missingAttachmentCount.toLocaleString("en-IN")}</div>
+                  <div className="text-[10px] text-amber-800">posted w/o PDF</div>
+                </div>
+                <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-2.5">
+                  <div className="text-[10px] font-bold uppercase text-rose-700">Negative Stock</div>
+                  <div className="font-mono font-extrabold text-sm text-rose-900 mt-0.5">{unifiedData.unifiedExceptions.negativeStock.negativeItemCount.toLocaleString("en-IN")}</div>
+                  <div className="text-[10px] text-rose-700">qty_on_hand &lt; 0</div>
+                </div>
+                <div className="rounded-lg border border-purple-200 bg-purple-50/70 p-2.5">
+                  <div className="text-[10px] font-bold uppercase text-purple-800">No GSTIN Parties</div>
+                  <div className="font-mono font-extrabold text-sm text-purple-950 mt-0.5">{unifiedData.unifiedExceptions.incompleteMasters.partyNoGstinCount.toLocaleString("en-IN")}</div>
+                  <div className="text-[10px] text-purple-800">PAN missing: {unifiedData.unifiedExceptions.incompleteMasters.partyNoPanCount.toLocaleString("en-IN")}</div>
+                </div>
+                <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-2.5">
+                  <div className="text-[10px] font-bold uppercase text-sky-800">No MSME / Udyam</div>
+                  <div className="font-mono font-extrabold text-sm text-sky-950 mt-0.5">{unifiedData.unifiedExceptions.incompleteMasters.partyNoMsmeCount.toLocaleString("en-IN")}</div>
+                  <div className="text-[10px] text-sky-800">Sec 43B(h) check</div>
+                </div>
+                <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-2.5">
+                  <div className="text-[10px] font-bold uppercase text-indigo-800">Items No HSN</div>
+                  <div className="font-mono font-extrabold text-sm text-indigo-950 mt-0.5">{unifiedData.unifiedExceptions.incompleteMasters.itemsNoHsnCount.toLocaleString("en-IN")}</div>
+                  <div className="text-[10px] text-indigo-800">HSN/SAC missing</div>
+                </div>
+                <div className={`rounded-lg border p-2.5 ${unifiedData.unifiedExceptions.otherAudit.unbalancedVoucherCount === 0 && unifiedData.unifiedExceptions.otherAudit.duplicateBills.length === 0 ? "border-emerald-200 bg-emerald-50/70" : "border-rose-300 bg-rose-50"}`}>
+                  <div className="text-[10px] font-bold uppercase text-slate-700">GL / Dup Bills</div>
+                  <div className="font-mono font-extrabold text-sm text-slate-900 mt-0.5">{unifiedData.unifiedExceptions.otherAudit.unbalancedVoucherCount} / {unifiedData.unifiedExceptions.otherAudit.duplicateBills.length}</div>
+                  <div className="text-[10px] text-slate-600">unbal / dup groups</div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                <div className="rounded-xl border border-amber-200 overflow-hidden">
+                  <div className="bg-amber-50 px-3 py-2 font-bold text-amber-950 border-b border-amber-200">
+                    1. Documentation Exceptions (Top Unattached Vouchers)
+                  </div>
+                  <div className="max-h-60 overflow-auto">
+                    <table className="w-full text-[11px] text-left">
+                      <thead className="bg-white text-[10px] uppercase text-slate-500 border-b sticky top-0">
+                        <tr>
+                          <th className="px-2.5 py-1.5">Voucher</th>
+                          <th className="px-2.5 py-1.5">Date</th>
+                          <th className="px-2.5 py-1.5">Party</th>
+                          <th className="px-2.5 py-1.5 text-right">Amount ₹</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 bg-white">
+                        {unifiedData.unifiedExceptions.documentation.samples.slice(0, 40).map((d) => (
+                          <tr key={d.id} className="hover:bg-amber-50/40">
+                            <td className="px-2.5 py-1 font-mono font-bold text-slate-900">{d.voucher_number} <span className="text-[9.5px] font-normal text-slate-500">{d.voucher_type}</span></td>
+                            <td className="px-2.5 py-1 font-mono whitespace-nowrap">{d.posting_date}</td>
+                            <td className="px-2.5 py-1 truncate max-w-[160px]">{d.party_name || "—"}</td>
+                            <td className="px-2.5 py-1 text-right font-mono">₹{fmtInr(d.total_amount)}</td>
+                          </tr>
+                        ))}
+                        {unifiedData.unifiedExceptions.documentation.samples.length === 0 && (
+                          <tr><td colSpan={4} className="px-3 py-3 text-center text-emerald-700 font-semibold">All sampled vouchers have attached documents ✓</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-rose-200 overflow-hidden">
+                  <div className="bg-rose-50 px-3 py-2 font-bold text-rose-950 border-b border-rose-200">
+                    2. Negative Stock / Item Exceptions
+                  </div>
+                  <div className="max-h-60 overflow-auto">
+                    <table className="w-full text-[11px] text-left">
+                      <thead className="bg-white text-[10px] uppercase text-slate-500 border-b sticky top-0">
+                        <tr>
+                          <th className="px-2.5 py-1.5">Item</th>
+                          <th className="px-2.5 py-1.5">HSN</th>
+                          <th className="px-2.5 py-1.5 text-right">Qty On Hand</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 bg-white">
+                        {unifiedData.unifiedExceptions.negativeStock.samples.slice(0, 50).map((s) => (
+                          <tr key={s.id} className="hover:bg-rose-50/40">
+                            <td className="px-2.5 py-1 font-semibold text-slate-900">{s.name}</td>
+                            <td className="px-2.5 py-1 font-mono text-slate-600">{s.hsn_code || "—"}</td>
+                            <td className="px-2.5 py-1 text-right font-mono font-bold text-rose-700">{s.qty.toLocaleString("en-IN")} {s.unit}</td>
+                          </tr>
+                        ))}
+                        {unifiedData.unifiedExceptions.negativeStock.samples.length === 0 && (
+                          <tr><td colSpan={3} className="px-3 py-3 text-center text-emerald-700 font-semibold">Zero negative stock items ✓</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-purple-200 overflow-hidden">
+                  <div className="bg-purple-50 px-3 py-2 font-bold text-purple-950 border-b border-purple-200">
+                    3. Incomplete Party Masters (Missing GSTIN / PAN / MSME)
+                  </div>
+                  <div className="max-h-60 overflow-auto">
+                    <table className="w-full text-[11px] text-left">
+                      <thead className="bg-white text-[10px] uppercase text-slate-500 border-b sticky top-0">
+                        <tr>
+                          <th className="px-2.5 py-1.5">Party Name</th>
+                          <th className="px-2.5 py-1.5">Type</th>
+                          <th className="px-2.5 py-1.5">Missing Fields</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 bg-white">
+                        {unifiedData.unifiedExceptions.incompleteMasters.partySamples.slice(0, 50).map((p) => {
+                          const missing = [
+                            !p.gstin?.trim() ? "GSTIN" : "",
+                            !p.pan?.trim() ? "PAN" : "",
+                            !p.udyam_reg_no?.trim() ? "MSME" : "",
+                          ].filter(Boolean);
+                          return (
+                            <tr key={p.id} className="hover:bg-purple-50/40">
+                              <td className="px-2.5 py-1 font-semibold text-slate-900">{p.name}</td>
+                              <td className="px-2.5 py-1 text-slate-600">{p.party_type}</td>
+                              <td className="px-2.5 py-1">
+                                {missing.map((m) => (
+                                  <span key={m} className="mr-1 rounded bg-purple-100 border border-purple-200 px-1.5 py-0 text-[9.5px] font-bold text-purple-900">{m}</span>
+                                ))}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-indigo-200 overflow-hidden">
+                  <div className="bg-indigo-50 px-3 py-2 font-bold text-indigo-950 border-b border-indigo-200">
+                    4. Duplicate Bills &amp; Items Missing HSN ({unifiedData.unifiedExceptions.otherAudit.duplicateBills.length} dup • {unifiedData.unifiedExceptions.incompleteMasters.itemsNoHsnCount} no-HSN)
+                  </div>
+                  <div className="max-h-60 overflow-auto divide-y divide-slate-100 bg-white">
+                    {unifiedData.unifiedExceptions.otherAudit.duplicateBills.map((dup, i) => (
+                      <div key={`${dup.gstin}-${dup.inv_no}-${i}`} className="px-3 py-1.5 text-[11px] flex items-center justify-between gap-2 bg-rose-50/40">
+                        <div>
+                          <span className="font-mono font-bold text-rose-800">{dup.cnt}× DUP</span>{" "}
+                          <span className="font-mono font-bold">{dup.inv_no}</span>{" "}
+                          <span className="text-slate-500 font-mono text-[10px]">{dup.gstin}</span>
+                        </div>
+                        <div className="font-mono text-[10px] text-slate-700">{(dup.voucher_nos || []).join(", ")}</div>
+                      </div>
+                    ))}
+                    {unifiedData.unifiedExceptions.incompleteMasters.itemNoHsnSamples.slice(0, 40).map((it) => (
+                      <div key={it.id} className="px-3 py-1 text-[11px] flex items-center justify-between gap-2">
+                        <span className="font-medium text-slate-900">{it.name}</span>
+                        <span className="rounded bg-indigo-100 text-indigo-900 px-1.5 py-0 text-[9.5px] font-bold">NO HSN ({it.unit})</span>
+                      </div>
+                    ))}
+                    {unifiedData.unifiedExceptions.otherAudit.duplicateBills.length === 0 && unifiedData.unifiedExceptions.incompleteMasters.itemNoHsnSamples.length === 0 && (
+                      <div className="px-3 py-3 text-center text-emerald-700 font-semibold">Zero duplicate bills &amp; all items have HSN ✓</div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      ) : activeTab === "SCHEMA_GL" ? (
         <div className="p-4 space-y-4">
           {!schemaAudit ? (
             <div className="p-6 text-center text-slate-500 flex items-center justify-center gap-2">

@@ -153,7 +153,7 @@ export async function GET(request: Request) {
           ${effectiveActiveEntityId ? sql`CASE WHEN a.entity_id = ${effectiveActiveEntityId}::uuid THEN 0 ELSE 1 END,` : sql``}
           score DESC,
           a.name ASC
-        LIMIT 25
+        LIMIT 80
       `),
       db.execute(sql`
         SELECT p.id, p.entity_id, e.company_code, p.name, p.gstin, p.pan, p.party_type,
@@ -186,7 +186,7 @@ export async function GET(request: Request) {
           ${effectiveActiveEntityId ? sql`CASE WHEN p.entity_id = ${effectiveActiveEntityId}::uuid THEN 0 ELSE 1 END,` : sql``}
           score DESC,
           p.name ASC
-        LIMIT 25
+        LIMIT 80
       `),
       db.execute(sql`
         SELECT i.id, i.entity_id, e.company_code, i.name, i.sku, i.hsn_code, i.qty_on_hand::float8 AS qty, i.unit, i.gst_rate::text AS gst_rate,
@@ -219,7 +219,7 @@ export async function GET(request: Request) {
           ${effectiveActiveEntityId ? sql`CASE WHEN i.entity_id = ${effectiveActiveEntityId}::uuid THEN 0 ELSE 1 END,` : sql``}
           score DESC,
           i.name ASC
-        LIMIT 25
+        LIMIT 80
       `),
       db.execute(sql`
         SELECT v.id, v.entity_id, e.company_code, v.voucher_number, v.voucher_type, v.posting_date,

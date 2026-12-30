@@ -2917,14 +2917,17 @@ export function mergeMultiPageImageInvoices(invoices: ParsedBatchInvoice[]): Par
             (target.items.length === 0 && target.grandTotal > 0 && inv.items.length > 0)
         );
       if (isContinuationMerge) {
-        const seenItemKeys = new Set<string>();
-        const mergedItems: ParsedInvoiceItem[] = [];
-        for (const it of [...target.items, ...inv.items]) {
-          const ik = `${(it.description || "").trim().toLowerCase()}|${it.qty}|${it.taxableAmount ?? round2(it.qty * it.rate)}`;
-          if (seenItemKeys.has(ik)) continue;
-          seenItemKeys.add(ik);
-          mergedItems.push(it);
-        }
+        // Task 4: NEVER deduplicate or collapse repeated identical item lines inside the same invoice!
+        // Only skip inv.items if the entire page is an exact duplicate re-upload of target.items.
+        const itemSig = (it: ParsedInvoiceItem) =>
+          `${(it.description || "").trim().toLowerCase()}|${it.hsnCode || ""}|${it.qty}|${it.rate}|${it.taxableAmount ?? round2(it.qty * it.rate)}`;
+        const isExactDuplicatePage =
+          target.items.length > 0 &&
+          target.items.length === inv.items.length &&
+          target.items.every((it, idx) => itemSig(it) === itemSig(inv.items[idx]));
+        const mergedItems: ParsedInvoiceItem[] = isExactDuplicatePage
+          ? [...target.items]
+          : [...target.items, ...inv.items];
         const mergedTaxable = Math.max(target.taxableAmount, inv.taxableAmount);
         const mergedCgst = Math.max(target.cgstAmount, inv.cgstAmount);
         const mergedSgst = Math.max(target.sgstAmount, inv.sgstAmount);

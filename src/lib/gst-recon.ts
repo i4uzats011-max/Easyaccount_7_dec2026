@@ -289,7 +289,12 @@ function classifyPortalSection(p: GstPortalRecord): string {
     return "RCM";
   }
   if (rawSec === "CDN") return "CDNR";
-  if (rawSec === "CDNRA") return "CDNA";
+  if (rawSec === "CDNRA" || rawSec === "CDNURA") return "CDNA";
+  if (rawSec === "B2CLA") return "B2BA";
+  if (rawSec === "ATA") return "AT";
+  if (rawSec === "TXPA" || rawSec === "TXPDA") return "TXP";
+  if (rawSec === "TDSA") return "TDS";
+  if (rawSec === "ISDA") return "ISD";
   if (rawSec === "ECOM" || rawSec === "SUPECOA" || rawSec === "ECOMA") return "SUPECO";
   return rawSec;
 }
@@ -307,9 +312,10 @@ function sectionMeta(returnType: GstReturnKind, code: string): { title: string; 
       case "CDNR": return { title: "9B — Credit / Debit Notes (Reg. Non-RCM)", part: "PART_A" };
       case "CDNR_RCM": return { title: "9B — Credit / Debit Notes (Reg. RCM)", part: "PART_A" };
       case "CDNUR": return { title: "9B — Credit / Debit Notes (Unreg.)", part: "PART_A" };
-      case "CDNA": return { title: "9C — Amended Credit / Debit Notes (CDNA)", part: "PART_A" };
-      case "AT": return { title: "11A — Advance Received (Tax Liability)", part: "PART_A" };
-      case "TXP": return { title: "11B — Advance Adjusted", part: "PART_A" };
+      case "CDNA": return { title: "9C — Amended Credit / Debit Notes (CDNA / CDNURA)", part: "PART_A" };
+      case "B2CSA": return { title: "10 — Amended B2C (Others) (B2CSA)", part: "PART_A" };
+      case "AT": return { title: "11A — Advance Received (Tax Liability / ATA)", part: "PART_A" };
+      case "TXP": return { title: "11B — Advance Adjusted (TXPD / TXPA)", part: "PART_A" };
       case "SUPECO": return { title: "14 / 15 — Supplies via E-Commerce Operators", part: "PART_A" };
       default: return { title: code, part: "PART_A" };
     }
