@@ -43,7 +43,9 @@ export async function GET(request: Request) {
     branchEntityId || (!includeSiblings && entityId && entityId !== "ALL" && UUID_RE.test(entityId) ? entityId : null);
   const qLower = q.toLowerCase();
   const qLike = `%${qLower}%`;
-  const fuzzyCacheKey = `erp:fuzzy:${tenantId}:${scopedEntityId || "ALL"}:${effectiveActiveEntityId || "NONE"}:${qLower}`;
+  const qCompact = qLower.replace(/[^a-z0-9]+/g, "");
+  const qCompactLike = qCompact.length >= 2 ? `%${qCompact}%` : qLike;
+  const fuzzyCacheKey = `erp:fuzzy2:${tenantId}:${scopedEntityId || "ALL"}:${effectiveActiveEntityId || "NONE"}:${qLower}`;
   const cachedFuzzy = await redisGet(fuzzyCacheKey);
   if (cachedFuzzy) {
     try {
@@ -64,7 +66,12 @@ export async function GET(request: Request) {
           GREATEST(
             similarity(lower(a.name), ${qLower}),
             similarity(lower(COALESCE(a.gl_code, '')), ${qLower}),
-            CASE WHEN lower(a.name) LIKE ${qLike} OR lower(COALESCE(a.gl_code, '')) LIKE ${qLike} THEN 0.72 ELSE 0 END
+            CASE
+              WHEN regexp_replace(lower(a.name), '[^a-z0-9]+', '', 'g') = ${qCompact} THEN 0.98
+              WHEN regexp_replace(lower(a.name), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike} THEN 0.85
+              WHEN lower(a.name) LIKE ${qLike} OR lower(COALESCE(a.gl_code, '')) LIKE ${qLike} THEN 0.78
+              ELSE 0
+            END
           )::float8 AS score
         FROM chart_of_accounts a
         LEFT JOIN entities e ON e.id = a.entity_id
@@ -75,17 +82,23 @@ export async function GET(request: Request) {
             OR lower(COALESCE(a.gl_code, '')) % ${qLower}
             OR lower(a.name) LIKE ${qLike}
             OR lower(COALESCE(a.gl_code, '')) LIKE ${qLike}
-            OR word_similarity(${qLower}, lower(a.name)) >= 0.45
+            OR (${qCompact.length >= 2} AND regexp_replace(lower(a.name), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})
+            OR word_similarity(${qLower}, lower(a.name)) >= 0.42
           )
         ORDER BY score DESC, a.name ASC
-        LIMIT 12
+        LIMIT 20
       `),
       db.execute(sql`
         SELECT p.id, p.entity_id, e.company_code, p.name, p.gstin, p.pan, p.party_type,
           GREATEST(
             similarity(lower(p.name), ${qLower}),
             similarity(lower(COALESCE(p.gstin, '')), ${qLower}),
-            CASE WHEN lower(p.name) LIKE ${qLike} OR lower(COALESCE(p.gstin, '')) LIKE ${qLike} THEN 0.72 ELSE 0 END
+            CASE
+              WHEN regexp_replace(lower(p.name), '[^a-z0-9]+', '', 'g') = ${qCompact} THEN 0.98
+              WHEN regexp_replace(lower(p.name), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike} THEN 0.85
+              WHEN lower(p.name) LIKE ${qLike} OR lower(COALESCE(p.gstin, '')) LIKE ${qLike} THEN 0.78
+              ELSE 0
+            END
           )::float8 AS score
         FROM party_profiles p
         LEFT JOIN entities e ON e.id = p.entity_id
@@ -96,17 +109,23 @@ export async function GET(request: Request) {
             OR lower(COALESCE(p.gstin, '')) % ${qLower}
             OR lower(p.name) LIKE ${qLike}
             OR lower(COALESCE(p.gstin, '')) LIKE ${qLike}
-            OR word_similarity(${qLower}, lower(p.name)) >= 0.45
+            OR (${qCompact.length >= 2} AND regexp_replace(lower(p.name), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})
+            OR word_similarity(${qLower}, lower(p.name)) >= 0.42
           )
         ORDER BY score DESC, p.name ASC
-        LIMIT 12
+        LIMIT 20
       `),
       db.execute(sql`
         SELECT i.id, i.entity_id, e.company_code, i.name, i.sku, i.hsn_code, i.qty_on_hand::float8 AS qty, i.unit, i.gst_rate::text AS gst_rate,
           GREATEST(
             similarity(lower(i.name), ${qLower}),
             similarity(lower(COALESCE(i.hsn_code, '')), ${qLower}),
-            CASE WHEN lower(i.name) LIKE ${qLike} OR lower(COALESCE(i.hsn_code, '')) LIKE ${qLike} THEN 0.72 ELSE 0 END
+            CASE
+              WHEN regexp_replace(lower(i.name), '[^a-z0-9]+', '', 'g') = ${qCompact} THEN 0.98
+              WHEN regexp_replace(lower(i.name), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike} THEN 0.85
+              WHEN lower(i.name) LIKE ${qLike} OR lower(COALESCE(i.hsn_code, '')) LIKE ${qLike} THEN 0.78
+              ELSE 0
+            END
           )::float8 AS score
         FROM inventory_items i
         LEFT JOIN entities e ON e.id = i.entity_id
@@ -117,10 +136,11 @@ export async function GET(request: Request) {
             OR lower(COALESCE(i.hsn_code, '')) % ${qLower}
             OR lower(i.name) LIKE ${qLike}
             OR lower(COALESCE(i.hsn_code, '')) LIKE ${qLike}
-            OR word_similarity(${qLower}, lower(i.name)) >= 0.45
+            OR (${qCompact.length >= 2} AND regexp_replace(lower(i.name), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})
+            OR word_similarity(${qLower}, lower(i.name)) >= 0.42
           )
         ORDER BY score DESC, i.name ASC
-        LIMIT 12
+        LIMIT 20
       `),
       db.execute(sql`
         SELECT v.id, v.entity_id, e.company_code, v.voucher_number, v.voucher_type, v.posting_date,
@@ -128,7 +148,11 @@ export async function GET(request: Request) {
           GREATEST(
             similarity(lower(COALESCE(v.voucher_number, '')), ${qLower}),
             similarity(lower(COALESCE(v.party_name, '')), ${qLower}),
-            CASE WHEN lower(COALESCE(v.voucher_number, '')) LIKE ${qLike} OR lower(COALESCE(v.party_name, '')) LIKE ${qLike} THEN 0.72 ELSE 0 END
+            CASE
+              WHEN regexp_replace(lower(COALESCE(v.party_name, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike} THEN 0.85
+              WHEN lower(COALESCE(v.voucher_number, '')) LIKE ${qLike} OR lower(COALESCE(v.party_name, '')) LIKE ${qLike} THEN 0.78
+              ELSE 0
+            END
           )::float8 AS score
         FROM vouchers v
         LEFT JOIN entities e ON e.id = v.entity_id
@@ -139,6 +163,7 @@ export async function GET(request: Request) {
             OR lower(COALESCE(v.party_name, '')) % ${qLower}
             OR lower(COALESCE(v.voucher_number, '')) LIKE ${qLike}
             OR lower(COALESCE(v.party_name, '')) LIKE ${qLike}
+            OR (${qCompact.length >= 2} AND regexp_replace(lower(COALESCE(v.party_name, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})
           )
         ORDER BY score DESC, v.posting_date DESC
         LIMIT 15

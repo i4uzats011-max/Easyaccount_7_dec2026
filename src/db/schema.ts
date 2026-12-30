@@ -1364,6 +1364,30 @@ export const xmlImportJobs = pgTable("xml_import_jobs", {
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const gstPortalApiSnapshots = pgTable("gst_portal_api_snapshots", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id").references(() => tenants.id, { onDelete: "set null" }),
+  entity_id: uuid("entity_id").references(() => entities.id, { onDelete: "set null" }),
+  gstin: text("gstin").notNull().default(""),
+  return_type: text("return_type").notNull().default(""),
+  ret_period: text("ret_period").notNull().default(""),
+  action_name: text("action_name").notNull().default(""),
+  api_path: text("api_path").notNull(),
+  http_method: text("http_method").notNull().default("POST"),
+  http_status: integer("http_status").notNull().default(0),
+  ok: boolean("ok").notNull().default(false),
+  is_test_mode: boolean("is_test_mode").notNull().default(false),
+  target_ref: text("target_ref").notNull().default(""),
+  payload_sha256: text("payload_sha256").notNull().default(""),
+  request_meta_json: jsonb("request_meta_json").$type<Record<string, unknown>>().notNull().default({}),
+  response_json: jsonb("response_json").$type<Record<string, unknown>>().notNull().default({}),
+  parsed_rows_count: integer("parsed_rows_count").notNull().default(0),
+  actor_user_id: text("actor_user_id").notNull().default(""),
+  actor_email: text("actor_email").notNull().default(""),
+  source_route: text("source_route").notNull().default(""),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const gstApiUsageLogs = pgTable("gst_api_usage_logs", {
   id: uuid("id").defaultRandom().primaryKey(),
   tenant_id: uuid("tenant_id").references(() => tenants.id, { onDelete: "set null" }),

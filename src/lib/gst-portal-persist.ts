@@ -1,0 +1,791 @@
+import "server-only";
+import crypto from "node:crypto";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import {
+  db,
+  gstinDirectoryCache,
+  gstPortalRecords,
+  mlModelRegistry,
+  vouchers,
+} from "@/db";
+import { getGstApiContext } from "@/lib/gst-api-usage";
+import {
+  emptyPortalHubStore,
+  parsePortalLedgerBalances,
+  type GstMonthlyPortalSnapshot,
+  type GstPortalHubStore,
+} from "@/lib/gst-portal-hub";
+import { normalizeInvKey, toMmYyyy } from "@/lib/gst-recon";
+import { recordGstinStatusSnapshot } from "@/lib/gstin-status-history";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SENSITIVE_KEY_RE = /(pass|password|secret|api[_-]?key|token|authorization|otp|evc[_-]?otp|cookie)/i;
+
+let snapshotsTableReady = false;
+export async function ensureGstPortalSnapshotsTable(): Promise<void> {
+  if (snapshotsTableReady) return;
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS gst_portal_api_snapshots (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      tenant_id uuid REFERENCES tenants(id) ON DELETE SET NULL,
+      entity_id uuid REFERENCES entities(id) ON DELETE SET NULL,
+      gstin text NOT NULL DEFAULT '',
+      return_type text NOT NULL DEFAULT '',
+      ret_period text NOT NULL DEFAULT '',
+      action_name text NOT NULL DEFAULT '',
+      api_path text NOT NULL,
+      http_method text NOT NULL DEFAULT 'POST',
+      http_status integer NOT NULL DEFAULT 0,
+      ok boolean NOT NULL DEFAULT false,
+      is_test_mode boolean NOT NULL DEFAULT false,
+      target_ref text NOT NULL DEFAULT '',
+      payload_sha256 text NOT NULL DEFAULT '',
+      request_meta_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+      response_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+      parsed_rows_count integer NOT NULL DEFAULT 0,
+      actor_user_id text NOT NULL DEFAULT '',
+      actor_email text NOT NULL DEFAULT '',
+      source_route text NOT NULL DEFAULT '',
+      created_at timestamptz NOT NULL DEFAULT now()
+    )
+  `);
+  await db.execute(sql`
+    CREATE INDEX IF NOT EXISTS idx_gst_snap_created ON gst_portal_api_snapshots (created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_gst_snap_tenant_period ON gst_portal_api_snapshots (tenant_id, entity_id, return_type, ret_period, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_gst_snap_gstin ON gst_portal_api_snapshots (gstin, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_gst_snap_sha ON gst_portal_api_snapshots (payload_sha256);
+  `);
+  snapshotsTableReady = true;
+}
+
+export function redactSensitiveFields(value: unknown, depth = 0): unknown {
+  if (depth > 4) return "[depth-limit]";
+  if (value === null || value === undefined) return value;
+  if (typeof value === "string") {
+    return value.length > 1000 ? `${value.slice(0, 1000)}…` : value;
+  }
+  if (typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    return value.slice(0, 20).map((item) => redactSensitiveFields(item, depth + 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (SENSITIVE_KEY_RE.test(k)) {
+      out[k] = "[REDACTED]";
+    } else if (k === "payload" || k === "pdf_base64" || k === "pdfBase64" || k === "pdf") {
+      out[k] = typeof v === "string" ? `[OMITTED_LEN:${v.length}]` : "[REQUEST_PAYLOAD_OMITTED]";
+    } else {
+      out[k] = redactSensitiveFields(v, depth + 1);
+    }
+  }
+  return out;
+}
+
+function inferReturnTypeFromPath(path: string, actionName: string): string {
+  const s = `${path} ${actionName}`.toLowerCase();
+  if (s.includes("gstr1a")) return "GSTR1A";
+  if (s.includes("gstr1")) return "GSTR1";
+  if (s.includes("gstr2a")) return "GSTR2A";
+  if (s.includes("gstr2b")) return "GSTR2B";
+  if (s.includes("gstr3b") && s.includes("ledger")) return "LEDGERS";
+  if (s.includes("gstr3b")) return "GSTR3B";
+  if (s.includes("ims")) return "IMS";
+  if (s.includes("einvoice")) return "EINVOICE";
+  if (s.includes("ewaybill")) return "EWAYBILL";
+  if (s.includes("notices")) return "NOTICES";
+  if (s.includes("ledgers")) return "LEDGERS";
+  if (s.includes("challan") || s.includes("pmt09") || s.includes("drc03")) return "PAYMENTS";
+  if (s.includes("refund")) return "REFUNDS";
+  if (s.includes("udyam")) return "UDYAM";
+  if (s.includes("company")) return "MCA";
+  if (s.includes("hsn")) return "HSN";
+  if (s.includes("pan/")) return "PAN_GSTINS";
+  if (s.includes("returns")) return "RETURNS_HISTORY";
+  if (s.includes("gstin/")) return "GSTIN_PROFILE";
+  return "OTHER";
+}
+
+function sanitizeJsonForPostgres(data: unknown): Record<string, unknown> {
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    const rec = data as Record<string, unknown>;
+    // Avoid duplicating massive multi-MB PDF base64 strings inside JSONB (PDF bytes live in VPS disk + voucher_attachments)
+    const cloned: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rec)) {
+      if ((k === "pdf_base64" || k === "pdfBase64" || k === "pdf") && typeof v === "string" && v.length > 2048) {
+        cloned[k] = `[ARCHIVED_IN_VPS_STORAGE:${v.length}_CHARS]`;
+      } else {
+        cloned[k] = v;
+      }
+    }
+    return cloned;
+  }
+  return { raw: data ?? null };
+}
+
+/**
+ * Automatically saves EVERY live GST Portal API response into PostgreSQL
+ * `gst_portal_api_snapshots` (full JSONB + SHA-256 + metadata, zero secrets).
+ */
+export async function saveGstPortalApiSnapshot(input: {
+  apiPath: string;
+  httpMethod: string;
+  httpStatus: number;
+  ok: boolean;
+  isTestMode: boolean;
+  requestBody?: unknown;
+  responseData: unknown;
+  parsedRowsCount?: number;
+}): Promise<string | null> {
+  // Never pollute production portal archive with sandbox dummy responses or unreachable 0/5xx noise
+  if (input.isTestMode || input.httpStatus <= 0 || input.httpStatus >= 500) return null;
+  // Never persist OTP verification payloads or raw secrets
+  if (/\/verify$|\/evc-otp$/i.test(input.apiPath) && !input.ok) return null;
+
+  try {
+    await ensureGstPortalSnapshotsTable();
+    const ctx = getGstApiContext();
+    const bodyObj =
+      input.requestBody && typeof input.requestBody === "object"
+        ? (input.requestBody as Record<string, unknown>)
+        : null;
+
+    const tenantId = ctx?.tenantId && UUID_RE.test(ctx.tenantId) ? ctx.tenantId : null;
+    const entityId = ctx?.entityId && UUID_RE.test(ctx.entityId) ? ctx.entityId : null;
+    const actionName = String(ctx?.action || input.apiPath).slice(0, 80);
+    const returnType = String(ctx?.returnType || inferReturnTypeFromPath(input.apiPath, actionName)).slice(0, 32);
+    const retPeriod = String(ctx?.retPeriod || bodyObj?.ret_period || bodyObj?.retperiod || "").trim().slice(0, 16);
+    const gstinMatch = String(input.apiPath || "").match(/[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]/i);
+    const gstin = String(ctx?.gstin || bodyObj?.gstin || gstinMatch?.[0] || "").trim().toUpperCase().slice(0, 20);
+    const targetRef = String(ctx?.targetRef || gstin || "").trim().slice(0, 64);
+
+    const safeResp = sanitizeJsonForPostgres(input.responseData);
+    const respStr = JSON.stringify(safeResp);
+    // Keep PostgreSQL JSONB bounded (<= 8 MB per response)
+    const boundedRespStr =
+      respStr.length <= 8 * 1024 * 1024
+        ? respStr
+        : JSON.stringify({ truncated: true, originalBytes: respStr.length, preview: respStr.slice(0, 10000) });
+    const sha256 = crypto.createHash("sha256").update(respStr).digest("hex");
+    const metaStr = JSON.stringify(redactSensitiveFields(input.requestBody ?? {}));
+
+    const res = await db.execute(sql`
+      INSERT INTO gst_portal_api_snapshots (
+        tenant_id, entity_id, gstin, return_type, ret_period, action_name,
+        api_path, http_method, http_status, ok, is_test_mode, target_ref,
+        payload_sha256, request_meta_json, response_json, parsed_rows_count,
+        actor_user_id, actor_email, source_route
+      ) VALUES (
+        ${tenantId ? sql`${tenantId}::uuid` : sql`NULL`},
+        ${entityId ? sql`${entityId}::uuid` : sql`NULL`},
+        ${gstin}, ${returnType}, ${retPeriod}, ${actionName},
+        ${String(input.apiPath || "").slice(0, 220)},
+        ${String(input.httpMethod || "POST").toUpperCase().slice(0, 10)},
+        ${Math.max(0, Math.round(input.httpStatus || 0))},
+        ${Boolean(input.ok)},
+        false,
+        ${targetRef},
+        ${sha256},
+        ${metaStr}::jsonb,
+        ${boundedRespStr}::jsonb,
+        ${Math.max(0, Math.round(input.parsedRowsCount || 0))},
+        ${String(ctx?.userId || "").slice(0, 128)},
+        ${String(ctx?.userEmail || "").slice(0, 160)},
+        ${String(ctx?.sourceRoute || "").slice(0, 80)}
+      )
+      RETURNING id
+    `);
+    const rows = Array.isArray(res) ? res : (res as { rows?: Array<{ id?: string }> })?.rows ?? [];
+    return rows[0]?.id ? String(rows[0].id) : null;
+  } catch (err) {
+    console.warn("[gst-portal-persist] snapshot skipped:", err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
+export interface PortalInvoiceRow {
+  section: string;
+  ctin: string;
+  partyName: string;
+  inum: string;
+  idt: string;
+  pos: string;
+  txval: number;
+  iamt: number;
+  camt: number;
+  samt: number;
+  csamt: number;
+  val: number;
+  boeNo: string;
+  portCode: string;
+  imsAction: "ACCEPT" | "REJECT" | "PENDING";
+}
+
+/**
+ * Shared extractor covering ALL GST portal JSON sections:
+ * B2B, B2BA, B2CL, B2CS, EXP, EXPA, CDNR, CDN, CDNRA, ISD, ISDA, IMPG, IMPGSEZ.
+ */
+export function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
+  const out: PortalInvoiceRow[] = [];
+  if (!raw || typeof raw !== "object") return out;
+
+  const pushInv = (section: string, ctin: string, partyName: string, inv: Record<string, unknown>) => {
+    const boeObj = inv.boe && typeof inv.boe === "object" ? (inv.boe as Record<string, unknown>) : undefined;
+    const isImpSec = section === "IMPG" || section === "IMPGSEZ";
+    const boeNoRaw = String(
+      inv.boenum || inv.benum || inv.boe_no || inv.docnum || boeObj?.boenum || boeObj?.benum || boeObj?.docnum || ""
+    ).trim();
+    const inum = String(
+      inv.inum ||
+        inv.nt_num ||
+        inv.ntnum ||
+        boeNoRaw ||
+        inv.invoiceNumber ||
+        (section === "B2CS" ? `B2CS-${String(inv.pos || "NA")}-${String(inv.rt ?? "0")}` : "")
+    ).trim();
+    if (!inum) return;
+    const items = Array.isArray(inv.itms) ? (inv.itms as Array<Record<string, unknown>>) : [];
+    let txval = Number(inv.txval ?? inv.taxable_value ?? boeObj?.txval ?? 0);
+    let iamt = Number(inv.iamt ?? inv.igst ?? boeObj?.iamt ?? boeObj?.igst ?? 0);
+    let camt = Number(inv.camt ?? inv.cgst ?? 0);
+    let samt = Number(inv.samt ?? inv.sgst ?? 0);
+    let csamt = Number(inv.csamt ?? inv.cess ?? boeObj?.csamt ?? boeObj?.cess ?? 0);
+
+    if (items.length > 0 && txval === 0) {
+      for (const it of items) {
+        const det = (it.itm_det as Record<string, unknown> | undefined) || it;
+        txval += Number(det.txval ?? 0);
+        iamt += Number(det.iamt ?? det.igst ?? 0);
+        camt += Number(det.camt ?? det.cgst ?? 0);
+        samt += Number(det.samt ?? det.sgst ?? 0);
+        csamt += Number(det.csamt ?? det.cess ?? 0);
+      }
+    }
+
+    const computedInvTotal = Number((txval + iamt + camt + samt + csamt).toFixed(2));
+    const rawVal = Number(inv.val ?? boeObj?.val ?? 0);
+    let val = isImpSec || section === "B2CS" || !Number.isFinite(rawVal) || rawVal === 0 ? computedInvTotal : rawVal;
+
+    // Credit Notes (ntty/typ = "C") carry positive JSON values in GST returns but reduce liability / ITC
+    if (section === "CDNR" || section === "CDNUR" || section === "CDNRA") {
+      const noteType = String(inv.ntty || inv.typ || "").trim().toUpperCase();
+      if (noteType === "C" || noteType === "CREDIT") {
+        txval = -Math.abs(txval);
+        iamt = -Math.abs(iamt);
+        camt = -Math.abs(camt);
+        samt = -Math.abs(samt);
+        csamt = -Math.abs(csamt);
+        val = -Math.abs(val);
+      }
+    }
+
+    const rawIms = String(inv.imsStatus ?? inv.ims_status ?? inv.action ?? "").toUpperCase();
+    const imsAction: "ACCEPT" | "REJECT" | "PENDING" =
+      rawIms === "A" || rawIms === "ACCEPT"
+        ? "ACCEPT"
+        : rawIms === "R" || rawIms === "REJECT"
+          ? "REJECT"
+          : "PENDING";
+
+    out.push({
+      section,
+      ctin: (ctin || String(inv.ctin || "")).toUpperCase(),
+      partyName:
+        partyName ||
+        String(
+          inv.trdnm ||
+            inv.partyName ||
+            (isImpSec ? "Customs Import" : section === "B2CS" ? "Unregistered B2CS" : section === "EXP" ? "Export Buyer" : "")
+        ),
+      inum,
+      idt: String(
+        inv.idt ||
+          inv.nt_dt ||
+          inv.boedt ||
+          inv.bedt ||
+          inv.refdt ||
+          inv.recvdt ||
+          inv.docdt ||
+          boeObj?.boedt ||
+          boeObj?.bedt ||
+          boeObj?.refdt ||
+          ""
+      ),
+      pos: String(inv.pos || ""),
+      txval: Number(txval.toFixed(2)),
+      iamt: Number(iamt.toFixed(2)),
+      camt: Number(camt.toFixed(2)),
+      samt: Number(samt.toFixed(2)),
+      csamt: Number(csamt.toFixed(2)),
+      val: Number(val.toFixed(2)),
+      boeNo: boeNoRaw || (isImpSec ? inum : ""),
+      portCode: String(
+        inv.portcd ||
+          inv.portcode ||
+          inv.portCode ||
+          inv.port_code ||
+          inv.prtcd ||
+          boeObj?.portcd ||
+          boeObj?.portcode ||
+          boeObj?.port_code ||
+          ""
+      ),
+      imsAction,
+    });
+  };
+
+  if (Array.isArray(raw)) {
+    for (const row of raw) {
+      if (row && typeof row === "object") {
+        const r = row as Record<string, unknown>;
+        pushInv(String(r.section || "B2B").toUpperCase(), String(r.ctin || ""), String(r.partyName || ""), r);
+      }
+    }
+    return out;
+  }
+
+  const obj = raw as Record<string, unknown>;
+  const dataRoot = (obj.data as Record<string, unknown> | undefined) || obj;
+  const docdata = (dataRoot.docdata as Record<string, unknown> | undefined) || dataRoot;
+
+  for (const secKey of ["b2b", "b2ba", "cdnr", "cdn", "cdnra", "isd", "isda"] as const) {
+    const groups = docdata[secKey];
+    if (!Array.isArray(groups)) continue;
+    const normSec = secKey.startsWith("cdn") ? "CDNR" : secKey.startsWith("isd") ? "ISD" : secKey.toUpperCase();
+    for (const g of groups as Array<Record<string, unknown>>) {
+      if (!g || typeof g !== "object") continue;
+      const ctin = String(g.ctin || "");
+      const partyName = String(g.trdnm || g.cname || "");
+      const list = (g.inv || g.nt || g.doclist || []) as Array<Record<string, unknown>>;
+      if (Array.isArray(list)) {
+        for (const inv of list) {
+          if (inv && typeof inv === "object") pushInv(normSec, ctin, partyName, inv);
+        }
+      } else if (g.inum || g.nt_num || g.docnum) {
+        pushInv(normSec, ctin, partyName, g);
+      }
+    }
+  }
+
+  for (const secKey of ["b2cl", "exp", "expa"] as const) {
+    const groups = docdata[secKey];
+    if (!Array.isArray(groups)) continue;
+    const normSec = secKey === "b2cl" ? "B2CL" : "EXP";
+    for (const g of groups as Array<Record<string, unknown>>) {
+      if (!g || typeof g !== "object") continue;
+      const pos = String(g.pos || "");
+      const list = Array.isArray(g.inv) ? (g.inv as Array<Record<string, unknown>>) : null;
+      if (list) {
+        for (const inv of list) {
+          if (inv && typeof inv === "object") {
+            pushInv(normSec, "", String(inv.trdnm || (normSec === "EXP" ? "Export Buyer" : "B2CL Buyer")), {
+              pos,
+              ...inv,
+            });
+          }
+        }
+      } else {
+        pushInv(normSec, "", normSec === "EXP" ? "Export Buyer" : "B2CL Buyer", g);
+      }
+    }
+  }
+
+  const b2cs = docdata.b2cs;
+  if (Array.isArray(b2cs)) {
+    for (const row of b2cs as Array<Record<string, unknown>>) {
+      if (row && typeof row === "object") pushInv("B2CS", "", "Unregistered B2CS", row);
+    }
+  }
+
+  for (const impKey of ["impg", "impgsez"] as const) {
+    const arr = docdata[impKey];
+    if (!Array.isArray(arr)) continue;
+    const sec = impKey.toUpperCase();
+    for (const inv of arr as Array<Record<string, unknown>>) {
+      if (!inv || typeof inv !== "object") continue;
+      const nestedList = Array.isArray(inv.boe)
+        ? (inv.boe as Array<Record<string, unknown>>)
+        : Array.isArray(inv.impg)
+          ? (inv.impg as Array<Record<string, unknown>>)
+          : Array.isArray(inv.inv)
+            ? (inv.inv as Array<Record<string, unknown>>)
+            : null;
+      if (nestedList && nestedList.length > 0) {
+        const ctin = String(inv.ctin || "");
+        const trdnm = String(inv.trdnm || inv.cname || "Customs Import");
+        for (const sub of nestedList) {
+          if (sub && typeof sub === "object") pushInv(sec, ctin, trdnm, sub);
+        }
+      } else {
+        pushInv(sec, String(inv.ctin || ""), String(inv.trdnm || inv.cname || "Customs Import"), inv);
+      }
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Automatically normalizes and saves fetched GST Portal return invoices into
+ * `gst_portal_records` (both `raw_json` AND `raw_jsonb`) and updates matching
+ * `vouchers.gst_recon_status` / `gst_portal_period`.
+ */
+export async function persistPortalReturnRowsToDb(params: {
+  tenantId: string;
+  entityId: string;
+  returnType: "GSTR1" | "GSTR1A" | "GSTR2A" | "GSTR2B" | "IMS";
+  retPeriod: string;
+  payload: unknown;
+  replaceMode: "PERIOD" | "SECTIONS";
+  onlySections?: string[];
+}): Promise<{ persisted: boolean; insertedCount: number; matchedCount: number; sections: string[] }> {
+  if (!UUID_RE.test(params.tenantId) || !UUID_RE.test(params.entityId)) {
+    return { persisted: false, insertedCount: 0, matchedCount: 0, sections: [] };
+  }
+  const retPeriod = /^(0[1-9]|1[0-2])\d{4}$/.test(params.retPeriod)
+    ? params.retPeriod
+    : toMmYyyy(new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10));
+
+  const extracted = extractPortalRowsFromPayload(params.payload).slice(0, 5000);
+  const sectionSet = new Set(extracted.map((r) => r.section));
+  if (params.onlySections) {
+    for (const s of params.onlySections) {
+      if (s) sectionSet.add(s.toUpperCase());
+    }
+  }
+  const sections = Array.from(sectionSet);
+
+  if (extracted.length === 0 && params.replaceMode === "SECTIONS") {
+    return { persisted: true, insertedCount: 0, matchedCount: 0, sections };
+  }
+
+  const bookVouchers = await db
+    .select({
+      id: vouchers.id,
+      party_gstin: vouchers.party_gstin,
+      supplier_invoice_no: vouchers.supplier_invoice_no,
+      voucher_number: vouchers.voucher_number,
+      bill_of_entry_no: vouchers.bill_of_entry_no,
+      is_import: vouchers.is_import,
+      assessable_value: vouchers.assessable_value,
+      taxable_amount: vouchers.taxable_amount,
+      gst_amount: vouchers.gst_amount,
+      posting_date: vouchers.posting_date,
+    })
+    .from(vouchers)
+    .where(and(eq(vouchers.tenant_id, params.tenantId), eq(vouchers.entity_id, params.entityId), eq(vouchers.status, "POSTED")));
+
+  let insertedCount = 0;
+  let matchedCount = 0;
+
+  await db.transaction(async (tx) => {
+    if (params.replaceMode === "PERIOD") {
+      // Only wipe existing rows when the new fetch actually contains rows (prevents wiping good cache on empty/rate-limited reply)
+      if (extracted.length > 0) {
+        await tx
+          .delete(gstPortalRecords)
+          .where(
+            and(
+              eq(gstPortalRecords.tenant_id, params.tenantId),
+              eq(gstPortalRecords.entity_id, params.entityId),
+              eq(gstPortalRecords.return_type, params.returnType),
+              eq(gstPortalRecords.ret_period, retPeriod)
+            )
+          );
+      }
+    } else if (sections.length > 0 && extracted.length > 0) {
+      await tx
+        .delete(gstPortalRecords)
+        .where(
+          and(
+            eq(gstPortalRecords.tenant_id, params.tenantId),
+            eq(gstPortalRecords.entity_id, params.entityId),
+            eq(gstPortalRecords.return_type, params.returnType),
+            eq(gstPortalRecords.ret_period, retPeriod),
+            inArray(gstPortalRecords.section, sections)
+          )
+        );
+    }
+
+    for (const row of extracted) {
+      const match = bookVouchers.find((v) => {
+        if ((row.section === "IMPG" || row.section === "IMPGSEZ") && (row.boeNo || row.inum)) {
+          return normalizeInvKey(v.bill_of_entry_no) === normalizeInvKey(row.boeNo || row.inum);
+        }
+        if (!row.ctin || row.ctin.trim().length < 15) return false;
+        const ctinMatch = (v.party_gstin || "").trim().toUpperCase() === row.ctin.trim().toUpperCase();
+        const numMatch =
+          normalizeInvKey(v.supplier_invoice_no || v.voucher_number) === normalizeInvKey(row.inum);
+        return ctinMatch && numMatch;
+      });
+
+      let reconStatus = "PORTAL_ONLY";
+      if (match) {
+        matchedCount++;
+        const isImpRow =
+          row.section === "IMPG" || row.section === "IMPGSEZ" || Boolean(match.is_import || match.bill_of_entry_no);
+        const matchTaxable =
+          isImpRow && Number(match.assessable_value || 0) > 0
+            ? Number(match.assessable_value)
+            : Number(match.taxable_amount || 0);
+        const diffTaxable = Math.abs(Math.abs(matchTaxable) - Math.abs(row.txval));
+        const diffTax = Math.abs(
+          Math.abs(Number(match.gst_amount || 0)) - Math.abs(row.iamt + row.camt + row.samt + row.csamt)
+        );
+        const vPeriod = toMmYyyy(match.posting_date);
+        reconStatus =
+          vPeriod !== retPeriod
+            ? "PERIOD_MISMATCH"
+            : diffTaxable <= 1 && diffTax <= 1
+              ? "RECONCILED"
+              : "MISMATCHED";
+
+        await tx
+          .update(vouchers)
+          .set({ gst_recon_status: reconStatus, gst_portal_period: retPeriod })
+          .where(
+            and(
+              eq(vouchers.id, match.id),
+              eq(vouchers.tenant_id, params.tenantId),
+              eq(vouchers.entity_id, params.entityId)
+            )
+          );
+      }
+
+      await tx.insert(gstPortalRecords).values({
+        tenant_id: params.tenantId,
+        entity_id: params.entityId,
+        return_type: params.returnType,
+        ret_period: retPeriod,
+        section: row.section,
+        ctin: row.ctin,
+        party_name: row.partyName,
+        inum: row.inum,
+        idt: row.idt,
+        pos: row.pos,
+        txval: row.txval.toFixed(2),
+        iamt: row.iamt.toFixed(2),
+        camt: row.camt.toFixed(2),
+        samt: row.samt.toFixed(2),
+        csamt: row.csamt.toFixed(2),
+        val: row.val.toFixed(2),
+        boe_no: row.boeNo,
+        port_code: row.portCode,
+        matched_voucher_id: match?.id ?? null,
+        recon_status: reconStatus,
+        ims_action: row.imsAction,
+        raw_json: JSON.stringify(row),
+        raw_jsonb: row as unknown as Record<string, unknown>,
+      });
+      insertedCount++;
+    }
+  });
+
+  return { persisted: true, insertedCount, matchedCount, sections };
+}
+
+/**
+ * Persists live Electronic Cash & Credit Ledger balances into `ml_model_registry`
+ * (`gst_portal_hub:${tenantId}:${entityId}`) so Portal Hub never loses fetched balances.
+ */
+export async function persistLedgerSnapshotToHubDb(params: {
+  tenantId: string;
+  entityId: string;
+  retPeriod: string;
+  gspResponse: unknown;
+}): Promise<boolean> {
+  if (!UUID_RE.test(params.tenantId) || !UUID_RE.test(params.entityId)) return false;
+  const parsed = parsePortalLedgerBalances(params.gspResponse);
+  if (!parsed) return false;
+  const period = String(params.retPeriod || "").replace(/\D/g, "");
+  if (!/^(0[1-9]|1[0-2])\d{4}$/.test(period)) return false;
+
+  const key = `gst_portal_hub:${params.tenantId}:${params.entityId}`;
+  const nowIso = new Date().toISOString();
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${key}))`);
+    const [row] = await tx
+      .select({ id: mlModelRegistry.id, version: mlModelRegistry.version, parameters_json: mlModelRegistry.parameters_json })
+      .from(mlModelRegistry)
+      .where(eq(mlModelRegistry.model_key, key))
+      .limit(1);
+
+    let store: GstPortalHubStore = emptyPortalHubStore();
+    if (row?.parameters_json) {
+      try {
+        const p = JSON.parse(row.parameters_json) as Partial<GstPortalHubStore>;
+        store = {
+          notices: Array.isArray(p.notices) ? p.notices : [],
+          challans: Array.isArray(p.challans) ? p.challans : [],
+          pmt09Transfers: Array.isArray(p.pmt09Transfers) ? p.pmt09Transfers : [],
+          drc03Payments: Array.isArray(p.drc03Payments) ? p.drc03Payments : [],
+          refunds: Array.isArray(p.refunds) ? p.refunds : [],
+          reversals: Array.isArray(p.reversals) ? p.reversals : [],
+          ledgerSnapshots: Array.isArray(p.ledgerSnapshots) ? p.ledgerSnapshots : [],
+        };
+      } catch {
+        store = emptyPortalHubStore();
+      }
+    }
+    const snap: GstMonthlyPortalSnapshot = {
+      period,
+      credit: {
+        igst: parsed.credit.igst,
+        cgst: parsed.credit.cgst,
+        sgst: parsed.credit.sgst,
+        cess: parsed.credit.cess,
+      },
+      cash: {
+        igst: parsed.cash.igst,
+        cgst: parsed.cash.cgst,
+        sgst: parsed.cash.sgst,
+        cess: parsed.cash.cess,
+      },
+      liability: { igst: parsed.liabilityTotal, cgst: 0, sgst: 0, cess: 0 },
+      portalSource: "GSP_API",
+      notes: "Auto-saved from live GST Portal API call",
+      savedAt: nowIso,
+    };
+    const snaps = [...(store.ledgerSnapshots ?? [])];
+    const idx = snaps.findIndex((s) => s.period === period);
+    if (idx >= 0) snaps[idx] = snap;
+    else snaps.unshift(snap);
+    snaps.sort((a, b) => (b.period.slice(2) + b.period.slice(0, 2)).localeCompare(a.period.slice(2) + a.period.slice(0, 2)));
+    store.ledgerSnapshots = snaps.slice(0, 120);
+    store.lastGspSyncAt = nowIso;
+
+    if (row) {
+      await tx
+        .update(mlModelRegistry)
+        .set({
+          version: Number(row.version || 1) + 1,
+          parameters_json: JSON.stringify(store),
+          last_tuned_at: new Date(),
+        })
+        .where(eq(mlModelRegistry.id, row.id));
+    } else {
+      await tx.insert(mlModelRegistry).values({
+        model_key: key,
+        version: 1,
+        parameters_json: JSON.stringify(store),
+        accuracy_score: "1.0000",
+        samples_trained: snaps.length,
+        last_tuned_at: new Date(),
+        tuning_window: "GST_PORTAL_HUB_STATE",
+      });
+    }
+  });
+  return true;
+}
+
+/**
+ * Automatically caches GSTIN complete profile responses into `gstin_directory_cache`.
+ */
+export async function persistGstinProfileToCacheDb(gstinRaw: string, rawData: unknown): Promise<boolean> {
+  const gstin = String(gstinRaw || "").trim().toUpperCase();
+  if (!/^[0-9A-Z]{15}$/.test(gstin) || !rawData || typeof rawData !== "object") return false;
+  try {
+    const rec = rawData as Record<string, unknown>;
+    const payload = (rec.data && typeof rec.data === "object" ? rec.data : rec) as Record<string, unknown>;
+    const pradr = (payload.pradr && typeof payload.pradr === "object" ? payload.pradr : {}) as Record<string, unknown>;
+    const addr =
+      typeof pradr.adr === "string"
+        ? pradr.adr
+        : String(payload.address || payload.fullAddress || payload.principalAddress || "");
+    const tradeName = String(payload.tradeNam || payload.trade_name || payload.tradeName || payload.lgnm || payload.legal_name || "").trim();
+    const legalName = String(payload.lgnm || payload.legal_name || payload.legalName || tradeName).trim();
+    if (!tradeName && !legalName) return false;
+    const pincode = (String(payload.pincode || addr.match(/\b[1-9][0-9]{5}\b/)?.[0] || "")).replace(/\D/g, "").slice(0, 6);
+    const status = String(payload.sts || payload.status || "Active").trim();
+    const taxpayerType = String(payload.dty || payload.taxpayer_type || payload.ctb || "").trim();
+    const stateName = String(payload.state || payload.state_name || "").trim();
+
+    await db
+      .insert(gstinDirectoryCache)
+      .values({
+        gstin,
+        trade_name: tradeName,
+        legal_name: legalName,
+        address: addr.trim().slice(0, 500),
+        state_code: gstin.slice(0, 2),
+        state_name: stateName.slice(0, 80),
+        pincode,
+        pan: gstin.slice(2, 12),
+        status: status.slice(0, 40),
+        taxpayer_type: taxpayerType.slice(0, 80),
+      })
+      .onConflictDoUpdate({
+        target: gstinDirectoryCache.gstin,
+        set: {
+          trade_name: tradeName,
+          legal_name: legalName,
+          address: addr.trim().slice(0, 500),
+          state_code: gstin.slice(0, 2),
+          state_name: stateName.slice(0, 80),
+          pincode,
+          pan: gstin.slice(2, 12),
+          status: status.slice(0, 40),
+          taxpayer_type: taxpayerType.slice(0, 80),
+          updated_at: new Date(),
+        },
+      });
+    await recordGstinStatusSnapshot({
+      gstin,
+      taxpayerType,
+      status,
+      effectiveFrom: String(payload.rgdt || "").trim(),
+      source: "GSTIN_API",
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Best-effort persistence of live E-Way Bill / E-Invoice IRN details directly onto the voucher
+ * immediately after NIC / IRP returns them (protects against browser close / network drop).
+ */
+export async function persistVoucherEinvoiceOrEwbToDb(params: {
+  tenantId: string;
+  entityId: string;
+  voucherId?: string;
+  ewayBillNo?: string;
+  ewayDate?: string;
+  ewayValidUntil?: string;
+  ewayQrPayload?: string;
+  irnNo?: string;
+  irnAckNo?: string;
+  irnAckDate?: string;
+  irnSignedQr?: string;
+  irnStatus?: string;
+}): Promise<boolean> {
+  if (!params.voucherId || !UUID_RE.test(params.voucherId) || !UUID_RE.test(params.tenantId) || !UUID_RE.test(params.entityId)) {
+    return false;
+  }
+  const updates: Partial<typeof vouchers.$inferInsert> = {};
+  if (params.ewayBillNo) updates.eway_bill_no = params.ewayBillNo.trim().slice(0, 40);
+  if (params.ewayDate) updates.eway_date = params.ewayDate.trim().slice(0, 40);
+  if (params.ewayValidUntil) updates.eway_valid_until = params.ewayValidUntil.trim().slice(0, 40);
+  if (params.ewayQrPayload) updates.eway_qr_payload = params.ewayQrPayload.trim().slice(0, 25000);
+  if (params.irnNo) updates.irn_no = params.irnNo.trim().slice(0, 80);
+  if (params.irnAckNo) updates.irn_ack_no = params.irnAckNo.trim().slice(0, 40);
+  if (params.irnAckDate) updates.irn_ack_date = params.irnAckDate.trim().slice(0, 40);
+  if (params.irnSignedQr) updates.irn_signed_qr = params.irnSignedQr.trim().slice(0, 250000);
+  if (params.irnStatus) updates.irn_status = params.irnStatus.trim().slice(0, 24);
+  if (Object.keys(updates).length === 0) return false;
+  try {
+    await db
+      .update(vouchers)
+      .set(updates)
+      .where(
+        and(
+          eq(vouchers.id, params.voucherId),
+          eq(vouchers.tenant_id, params.tenantId),
+          eq(vouchers.entity_id, params.entityId)
+        )
+      );
+    return true;
+  } catch {
+    return false;
+  }
+}

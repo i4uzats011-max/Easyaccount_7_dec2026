@@ -321,6 +321,14 @@ export function GstReconCockpit({
   const [customToDraft, setCustomToDraft] = useState<string>(() => toDate);
   const effectiveFrom = customFrom ?? fromDate;
   const effectiveTo = customTo ?? toDate;
+
+  useEffect(() => {
+    if (customFrom === null && customTo === null) {
+      setCustomFromDraft(fromDate);
+      setCustomToDraft(toDate);
+      setPeriodFilter("ALL");
+    }
+  }, [fromDate, toDate, customFrom, customTo]);
   const [availablePeriods, setAvailablePeriods] = useState<string[]>([]);
   const [periodSyncScope, setPeriodSyncScope] = useState<"ACTIVE" | "ALL">("ACTIVE");
   const [periodSortDir, setPeriodSortDir] = useState<"ASC" | "DESC">("ASC");
@@ -595,8 +603,13 @@ export function GstReconCockpit({
           }
           okCount += 1;
           let note = testMode ? "Sandbox OK" : "Fetched OK";
+          const dbSaved = res.dbSaved && typeof res.dbSaved === "object" ? (res.dbSaved as Record<string, unknown>) : null;
           const payload = res.gspResponse ?? res.results;
-          if (item.cacheType && payload && typeof payload === "object") {
+          if (!testMode && dbSaved?.persisted === true && dbSaved.table === "gst_portal_records") {
+            const ins = Number(dbSaved.insertedCount || 0);
+            if (ins > 0) cachedCount += ins;
+            note = ins > 0 ? `Saved in DB (${ins} row(s))` : "Synced (0 invoice rows)";
+          } else if (item.cacheType && payload && typeof payload === "object") {
             const cacheRes = await fetch("/api/gst/reconciliation", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -844,11 +857,24 @@ export function GstReconCockpit({
 
   const periodScopedRows = useMemo(() => {
     if (!report) return [];
-    if (periodFilter === "ALL") return report.rows;
-    return report.rows.filter(
-      (r) => r.postingPeriod === periodFilter || r.portalPeriod === periodFilter
-    );
-  }, [report, periodFilter]);
+    if (periodFilter !== "ALL") {
+      return report.rows.filter(
+        (r) => r.postingPeriod === periodFilter || r.portalPeriod === periodFilter
+      );
+    }
+    if (allPeriodsMode) return report.rows;
+    const f = /^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom) ? effectiveFrom : "";
+    const t = /^\d{4}-\d{2}-\d{2}$/.test(effectiveTo) ? effectiveTo : "";
+    if (!f || !t) return report.rows;
+    const allowedMonths = new Set(expandMmYyyyRange(isoToMmYyyy(f), isoToMmYyyy(t), 120));
+    return report.rows.filter((r) => {
+      const invIso = parseFlexibleDateToIso(r.invoiceDate || "", "start");
+      if (invIso) return invIso >= f && invIso <= t;
+      const bOk = /^(0[1-9]|1[0-2])\d{4}$/.test(r.postingPeriod) && allowedMonths.has(r.postingPeriod);
+      const pOk = /^(0[1-9]|1[0-2])\d{4}$/.test(r.portalPeriod) && allowedMonths.has(r.portalPeriod);
+      return bOk || pOk;
+    });
+  }, [report, periodFilter, allPeriodsMode, effectiveFrom, effectiveTo]);
 
   const scopedSummary = useMemo(() => {
     let matched = 0, notMatched = 0, onlyBooks = 0, onlyPortal = 0, periodDiff = 0, uncertain = 0, masterConflict = 0;
@@ -946,21 +972,26 @@ export function GstReconCockpit({
       map.set(p, created);
       return created;
     };
+    const allowedMonths =
+      !allPeriodsMode && /^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom) && /^\d{4}-\d{2}-\d{2}$/.test(effectiveTo)
+        ? new Set(expandMmYyyyRange(isoToMmYyyy(effectiveFrom), isoToMmYyyy(effectiveTo), 120))
+        : null;
     if (allPeriodsMode) {
       for (const p of availablePeriods) {
         if (/^(0[1-9]|1[0-2])\d{4}$/.test(p)) ensure(p);
       }
-    } else if (/^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom) && /^\d{4}-\d{2}-\d{2}$/.test(effectiveTo)) {
-      const rangeMonths = expandMmYyyyRange(isoToMmYyyy(effectiveFrom), isoToMmYyyy(effectiveTo), 24);
-      for (const p of rangeMonths) ensure(p);
+    } else if (allowedMonths) {
+      for (const p of allowedMonths) ensure(p);
     }
     if (report) {
-      for (const r of report.rows) {
+      for (const r of periodScopedRows) {
         const bPeriod = /^(0[1-9]|1[0-2])\d{4}$/.test(r.postingPeriod) ? r.postingPeriod : "";
         const pPeriod = /^(0[1-9]|1[0-2])\d{4}$/.test(r.portalPeriod) ? r.portalPeriod : "";
+        const bAllowed = !allowedMonths || (bPeriod && allowedMonths.has(bPeriod));
+        const pAllowed = !allowedMonths || (pPeriod && allowedMonths.has(pPeriod));
         const hasBooks = r.source === "BOOKS" || r.source === "BOTH";
         const hasPortal = r.source === "PORTAL" || r.source === "BOTH";
-        if (hasBooks && bPeriod) {
+        if (hasBooks && bPeriod && bAllowed) {
           const m = ensure(bPeriod);
           m.booksCount += 1;
           m.booksTaxable += r.booksTaxable;
@@ -969,7 +1000,7 @@ export function GstReconCockpit({
           m.booksSgst += r.booksSgst;
           m.booksTax += r.booksTax;
         }
-        if (hasPortal && pPeriod) {
+        if (hasPortal && pPeriod && pAllowed) {
           const m = ensure(pPeriod);
           m.portalCount += 1;
           m.portalTaxable += r.portalTaxable;
@@ -978,14 +1009,14 @@ export function GstReconCockpit({
           m.portalSgst += r.portalSgst;
           m.portalTax += r.portalTax;
         }
-        const bucketPeriod = bPeriod || pPeriod;
+        const bucketPeriod = (bPeriod && bAllowed ? bPeriod : "") || (pPeriod && pAllowed ? pPeriod : "");
         if (bucketPeriod) {
           const m = ensure(bucketPeriod);
           if (r.bucket === "RECONCILED") m.matched += 1;
           else if (r.bucket === "MISMATCHED" || r.bucket === "MASTER_CONFLICT") m.notMatched += 1;
           else if (r.bucket === "PERIOD_MISMATCH") {
             m.periodDiff += 1;
-            if (pPeriod && pPeriod !== bPeriod) ensure(pPeriod).periodDiff += 1;
+            if (pPeriod && pPeriod !== bPeriod && pAllowed) ensure(pPeriod).periodDiff += 1;
           } else if (r.bucket === "BOOKS_ONLY") m.onlyBooks += 1;
           else if (r.bucket === "PORTAL_ONLY") m.onlyPortal += 1;
           else if (r.bucket === "UNCERTAIN") m.uncertain += 1;
@@ -1012,10 +1043,10 @@ export function GstReconCockpit({
         const kb = Number(b.period.slice(2, 6)) * 12 + Number(b.period.slice(0, 2));
         return periodSortDir === "ASC" ? ka - kb : kb - ka;
       });
-  }, [report, allPeriodsMode, availablePeriods, effectiveFrom, effectiveTo, periodSortDir]);
+  }, [report, periodScopedRows, allPeriodsMode, availablePeriods, effectiveFrom, effectiveTo, periodSortDir]);
 
   const periodDropdownOptions = useMemo(() => {
-    const s = new Set<string>(availablePeriods);
+    const s = new Set<string>(allPeriodsMode ? availablePeriods : []);
     for (const m of periodMatrix) s.add(m.period);
     return Array.from(s)
       .filter((p) => /^(0[1-9]|1[0-2])\d{4}$/.test(p))
@@ -1024,7 +1055,7 @@ export function GstReconCockpit({
         const kb = Number(b.slice(2, 6)) * 12 + Number(b.slice(0, 2));
         return ka - kb;
       });
-  }, [availablePeriods, periodMatrix]);
+  }, [allPeriodsMode, availablePeriods, periodMatrix]);
 
   function exportPeriodReconCsv(targetPeriod: string) {
     if (!report) return;

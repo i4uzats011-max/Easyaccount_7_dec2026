@@ -69,13 +69,26 @@ export function fuzzyScoreText(query: string, primaryText: string, secondaryText
   const s = normText(secondaryText);
   if (!p && !s) return 0;
 
-  // Fast exact / prefix / substring tiers on primary ledger name
+  // Compact alphanumeric comparison (handles "jk overseas" === "J K Overseas", "j.k." === "JK", "pvt.ltd" === "pvt ltd")
+  const qCompact = q.replace(/\s+/g, "");
+  const pCompact = p.replace(/\s+/g, "");
+  const sCompact = s.replace(/\s+/g, "");
+
+  // Fast exact / prefix / substring tiers on primary ledger name (including space-insensitive!)
   if (p === q) return 1200;
+  if (qCompact.length >= 2 && pCompact === qCompact) return 1150;
   if (p.startsWith(q)) return 1000 - Math.min(100, p.length - q.length);
+  if (qCompact.length >= 2 && pCompact.startsWith(qCompact)) {
+    return 960 - Math.min(80, pCompact.length - qCompact.length);
+  }
   const subIdx = p.indexOf(q);
   if (subIdx >= 0) {
     const atWordBoundary = subIdx === 0 || p[subIdx - 1] === " ";
     return (atWordBoundary ? 900 : 800) - Math.min(80, subIdx);
+  }
+  const compactSubIdx = qCompact.length >= 2 ? pCompact.indexOf(qCompact) : -1;
+  if (compactSubIdx >= 0) {
+    return 860 - Math.min(80, compactSubIdx);
   }
 
   const pWords = p.split(" ").filter(Boolean);
@@ -84,9 +97,13 @@ export function fuzzyScoreText(query: string, primaryText: string, secondaryText
 
   // Acronym / initials match (e.g. "sbi" -> "State Bank India", "icici" / "ap" -> "Axis Paid")
   const pAcronym = pWords.map((w) => w[0]).join("");
-  const qCompact = q.replace(/\s+/g, "");
   if (qCompact.length >= 2 && pAcronym.startsWith(qCompact)) {
     return 720 - Math.min(60, pAcronym.length - qCompact.length);
+  }
+
+  // Secondary space-insensitive match (alias, GSTIN, GL code, group)
+  if (qCompact.length >= 2 && sCompact && sCompact.includes(qCompact)) {
+    return 680;
   }
 
   // Multi-token match (every token must match a word via prefix, substring, or edit distance)
@@ -97,6 +114,22 @@ export function fuzzyScoreText(query: string, primaryText: string, secondaryText
     let bestTokScore = 0;
     const maxDist = tok.length <= 2 ? 0 : tok.length <= 5 ? 1 : 2;
     const tokMinPrefix = tok.length >= 3 ? Math.min(tok.length, 6) : tok.length;
+
+    // Also allow joined initials / short token to match consecutive single-letter tokens (e.g. "jk" -> "j" + "k")
+    if (tok.length >= 2 && tok.length <= 4) {
+      for (let wi = 0; wi < pWords.length; wi++) {
+        let joined = "";
+        for (let k = wi; k < Math.min(pWords.length, wi + tok.length); k++) {
+          joined += pWords[k];
+          if (joined === tok) {
+            bestTokScore = Math.max(bestTokScore, 270);
+            break;
+          }
+          if (joined.length > tok.length) break;
+        }
+        if (bestTokScore >= 270) break;
+      }
+    }
 
     for (let wi = 0; wi < allWords.length; wi++) {
       const w = allWords[wi];
@@ -145,7 +178,6 @@ export function fuzzyScoreText(query: string, primaryText: string, secondaryText
 
   // Single compact ordered-subsequence fallback for mashed terms (e.g. "icbnk" -> "icici bank", "rndoff" -> "round off")
   if (qCompact.length >= 3 && p) {
-    const pCompact = p.replace(/\s+/g, "");
     const gaps = isSubsequence(qCompact, pCompact);
     if (gaps >= 0 && gaps <= Math.max(6, qCompact.length * 2)) {
       return Math.max(40, 220 - gaps * 12);

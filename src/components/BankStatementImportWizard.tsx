@@ -1543,11 +1543,18 @@ export function BankStatementImportWizard({
                     className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-900 focus:border-[#4c3cce] focus:outline-none focus:ring-2 focus:ring-[#4c3cce]/20"
                   >
                     {bankLedgers.length === 0 && <option value="">No Bank Ledger — click + Bank GL</option>}
-                    {bankLedgers.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.gl_code} — {b.name}
-                      </option>
-                    ))}
+                    {bankLedgers.map((b) => {
+                      const meta = [
+                        b.bank_name || "",
+                        b.bank_account_no ? `A/C ${b.bank_account_no}` : "",
+                        b.bank_ifsc || "",
+                      ].filter(Boolean).join(" • ");
+                      return (
+                        <option key={b.id} value={b.id}>
+                          {b.gl_code} — {b.name}{meta ? ` [${meta}]` : ""}
+                        </option>
+                      );
+                    })}
                   </select>
                   <button
                     type="button"

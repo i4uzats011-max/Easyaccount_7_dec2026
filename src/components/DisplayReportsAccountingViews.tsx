@@ -561,13 +561,20 @@ export function AccountingReportsRenderer({
           const rawAllLedgers = ((data.ledgerRows as Array<Record<string, unknown>>) ?? []).filter(
             (r) => !hiddenKeys.has(String(r.accountId || r.name))
           );
-          const q = tbLedgerSearch.trim().toLowerCase();
+          const q = tbLedgerSearch.trim();
           const allLedgers = q
-            ? rawAllLedgers.filter((r) =>
-                `${String(r.name || "")} ${String(r.groupName || "")} ${String(r.primaryGroup || r.accountGroup || "")}`
-                  .toLowerCase()
-                  .includes(q)
-              )
+            ? rawAllLedgers
+                .map((r) => ({
+                  r,
+                  score: fuzzyScoreText(
+                    q,
+                    String(r.name || ""),
+                    `${String(r.groupName || "")} ${String(r.primaryGroup || r.accountGroup || "")}`
+                  ),
+                }))
+                .filter((x) => x.score > 0)
+                .sort((a, b) => b.score - a.score || String(a.r.name || "").localeCompare(String(b.r.name || "")))
+                .map((x) => x.r)
             : rawAllLedgers;
           const sumOpDr = allLedgers.reduce((s, r) => s + Number(r.openingDr || 0), 0);
           const sumOpCr = allLedgers.reduce((s, r) => s + Number(r.openingCr || 0), 0);

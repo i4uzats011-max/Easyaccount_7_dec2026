@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowLeftRight, ArrowDownLeft, ArrowUpRight, CheckCircle2, Landmark, Loader2, Search, X } from "lucide-react";
 import type { Entity, GlAccount } from "@/db/schema";
+import { fuzzyScoreText } from "@/lib/fuzzy-ledger-search";
 import { pickBestTaxLedgerId } from "@/lib/tax-ledger-selector";
 import { parseApiFieldErrors } from "@/lib/format-error";
 
@@ -189,18 +190,22 @@ export function QuickBankEntryModal({
   }, [open, entryMode, toPool, bankAccountId, counterpartyAccountId]);
 
   const counterpartyCandidates = useMemo(() => {
-    const pool = toPool;
-    const q = cpSearch.trim().toLowerCase();
+    const pool = toPool.filter((a) => a.id !== bankAccountId);
+    const q = cpSearch.trim();
+    if (!q) return pool.slice(0, 200);
     return pool
-      .filter((a) => a.id !== bankAccountId)
-      .filter((a) =>
-        !q
-          ? true
-          : `${a.name} ${a.parent_group_name || ""} ${a.sub_group || ""} ${a.gl_code || ""}`
-              .toLowerCase()
-              .includes(q)
-      )
-      .slice(0, 60);
+      .map((a) => ({
+        a,
+        score: fuzzyScoreText(
+          q,
+          a.name,
+          `${a.bank_name || ""} ${a.bank_account_no || ""} ${a.bank_ifsc || ""} ${a.parent_group_name || ""} ${a.sub_group || ""} ${a.gl_code || ""}`
+        ),
+      }))
+      .filter((x) => x.score > 0)
+      .sort((x, y) => y.score - x.score || x.a.name.localeCompare(y.a.name))
+      .slice(0, 200)
+      .map((x) => x.a);
   }, [toPool, bankAccountId, cpSearch]);
 
   const selectedBank = fromPool.find((a) => a.id === bankAccountId) || bankAccounts.find((a) => a.id === bankAccountId) || null;
@@ -875,11 +880,18 @@ export function QuickBankEntryModal({
               className="w-full rounded-lg border border-indigo-300 bg-indigo-50/40 px-2.5 py-2 font-semibold text-slate-900"
             >
               {fromPool.length === 0 && <option value="">— No matching account in this company —</option>}
-              {fromPool.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name} — {b.parent_group_name || b.sub_group || "Bank/Cash"}
-                </option>
-              ))}
+              {fromPool.map((b) => {
+                const meta = [
+                  b.bank_name || "",
+                  b.bank_account_no ? `A/C ${b.bank_account_no}` : "",
+                  b.bank_ifsc || "",
+                ].filter(Boolean).join(" • ");
+                return (
+                  <option key={b.id} value={b.id}>
+                    {b.name}{meta ? ` [${meta}]` : ""} — {b.parent_group_name || b.sub_group || "Bank/Cash"}
+                  </option>
+                );
+              })}
             </select>
           </div>
 
@@ -899,21 +911,69 @@ export function QuickBankEntryModal({
               <input
                 value={cpSearch}
                 onChange={(e) => setCpSearch(e.target.value)}
-                placeholder={entryMode === "CONTRA" ? "Search destination bank/cash in same company..." : "Type party, vendor, customer, or expense name..."}
+                placeholder={entryMode === "CONTRA" ? "Search destination bank/cash in same company..." : "Type party, vendor, customer, or expense (typo-tolerant)..."}
                 className="w-full rounded-lg border border-slate-300 pl-8 pr-3 py-1.5 text-xs"
               />
             </div>
+            {cpSearch.trim().length >= 2 && counterpartyCandidates.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                <span className="text-[9.5px] font-bold uppercase text-indigo-700">Suggestions:</span>
+                {counterpartyCandidates.slice(0, 6).map((c) => (
+                  <button
+                    key={`sug-${c.id}`}
+                    type="button"
+                    onClick={() => {
+                      setCounterpartyAccountId(c.id);
+                      setCpSearch("");
+                    }}
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
+                      counterpartyAccountId === c.id
+                        ? "border-indigo-600 bg-indigo-600 text-white"
+                        : "border-indigo-200 bg-indigo-50 text-indigo-900 hover:bg-indigo-100"
+                    }`}
+                  >
+                    {c.name}
+                    {c.bank_account_no ? ` (A/C ${c.bank_account_no.slice(-4)})` : ""}
+                    {c.bank_ifsc ? ` • ${c.bank_ifsc}` : ""}
+                  </button>
+                ))}
+              </div>
+            )}
+            {entryMode !== "CONTRA" && selectedBank && selectedCp && isBankOnlyAccount(selectedBank) && isBankOnlyAccount(selectedCp) && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-amber-950 font-semibold">
+                <span>
+                  ⚠ Dono accounts Bank hain ({selectedBank.name} ↔ {selectedCp.name}). Bank-to-Bank transfer ke liye <strong>Contra</strong> use karein taaki BRS aur Bank Book dono clean rahein.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEntryMode("CONTRA");
+                    setContraType("BANK_TO_BANK");
+                  }}
+                  className="rounded-md bg-[#4c3cce] px-2 py-0.5 text-[10px] font-bold text-white hover:bg-indigo-700"
+                >
+                  ⇄ Switch to Contra
+                </button>
+              </div>
+            )}
             <select
               value={counterpartyAccountId}
               onChange={(e) => setCounterpartyAccountId(e.target.value)}
               className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-semibold text-slate-900"
             >
               <option value="">— Select {entryMode === "CONTRA" ? "destination account" : "ledger"} ({counterpartyCandidates.length}) —</option>
-              {counterpartyCandidates.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} — {c.parent_group_name || c.sub_group || c.account_group}
-                </option>
-              ))}
+              {counterpartyCandidates.map((c) => {
+                const meta = [
+                  c.bank_name || "",
+                  c.bank_account_no ? `A/C ${c.bank_account_no}` : "",
+                  c.bank_ifsc || "",
+                ].filter(Boolean).join(" • ");
+                return (
+                  <option key={c.id} value={c.id}>
+                    {c.name}{meta ? ` [${meta}]` : ""} — {c.parent_group_name || c.sub_group || c.account_group}
+                  </option>
+                );
+              })}
             </select>
           </div>
 

@@ -259,8 +259,21 @@ export async function GET(request: Request) {
             .limit(limit);
         }
       }
-    } else if (searchTokens.length > 1) {
-      const orClause = or(...searchTokens.map((t) => buildTokenCond(t)).filter(Boolean));
+    } else {
+      // Compact space-insensitive + pg_trgm typo-tolerant fallback so misspelled or no-space item names always show suggestions
+      const qLower = search.toLowerCase();
+      const qCompact = qLower.replace(/[^a-z0-9]+/g, "");
+      const qCompactLike = qCompact.length >= 2 ? `%${qCompact}%` : `%${qLower}%`;
+      const fuzzyCond = sql`(
+        (${qCompact.length >= 2} AND regexp_replace(lower(${inventoryItems.name}), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})
+        OR (${qCompact.length >= 2} AND regexp_replace(lower(COALESCE(${inventoryItems.hsn_code}, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})
+        OR lower(${inventoryItems.name}) % ${qLower}
+        OR word_similarity(${qLower}, lower(${inventoryItems.name})) >= 0.35
+      )`;
+      const orClause =
+        searchTokens.length > 1
+          ? or(...searchTokens.map((t) => buildTokenCond(t)).filter(Boolean), fuzzyCond)
+          : fuzzyCond;
       if (orClause) {
         conditions = [...baseConditions, orClause];
         whereClause = and(...conditions);
@@ -272,7 +285,15 @@ export async function GET(request: Request) {
           .select()
           .from(inventoryItems)
           .where(whereClause)
-          .orderBy(asc(inventoryItems.name))
+          .orderBy(
+            sql`CASE
+              WHEN regexp_replace(lower(${inventoryItems.name}), '[^a-z0-9]+', '', 'g') = ${qCompact} THEN 0
+              WHEN regexp_replace(lower(${inventoryItems.name}), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike} THEN 1
+              ELSE 2
+            END`,
+            sql`GREATEST(similarity(lower(${inventoryItems.name}), ${qLower}), word_similarity(${qLower}, lower(${inventoryItems.name}))) DESC`,
+            asc(inventoryItems.name)
+          )
           .limit(limit)
           .offset((page - 1) * limit);
       }

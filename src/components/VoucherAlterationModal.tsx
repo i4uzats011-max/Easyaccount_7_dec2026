@@ -237,6 +237,10 @@ export function VoucherAlterationModal({
 
   // Editable Header Fields
   const [partyName, setPartyName] = useState("");
+  const [partySuggestions, setPartySuggestions] = useState<Array<{ id: string; name: string; gstin?: string; sub?: string; kind: "PARTY" | "LEDGER" }>>([]);
+  const [partySuggestOpen, setPartySuggestOpen] = useState(false);
+  const [itemSuggestRow, setItemSuggestRow] = useState<number | null>(null);
+  const [itemSuggestions, setItemSuggestions] = useState<Array<{ id: string; name: string; hsn_code?: string; gst_rate?: string; unit?: string; qty?: number }>>([]);
   const [partyGstin, setPartyGstin] = useState("");
   const [placeOfSupply, setPlaceOfSupply] = useState("");
   const [gstReturnSection, setGstReturnSection] = useState("");
@@ -248,6 +252,46 @@ export function VoucherAlterationModal({
   const [supplierInvoiceDate, setSupplierInvoiceDate] = useState("");
   const [narration, setNarration] = useState("");
   const [status, setStatus] = useState("POSTED");
+
+  // Live typo-tolerant Party Name suggestions inside Voucher Alter/Create Modal
+  useEffect(() => {
+    if (!open || !partySuggestOpen || !tenantId) return;
+    const q = partyName.trim();
+    if (q.length < 2) {
+      setPartySuggestions([]);
+      return;
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      const qs = new URLSearchParams({ tenantId, q });
+      if (data?.voucher?.entity_id) qs.set("entityId", data.voucher.entity_id);
+      fetch(`/api/accounting/fuzzy-search?${qs.toString()}`, { signal: ctrl.signal, cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => {
+          if (ctrl.signal.aborted || !j?.ok) return;
+          const seen = new Set<string>();
+          const merged: Array<{ id: string; name: string; gstin?: string; sub?: string; kind: "PARTY" | "LEDGER" }> = [];
+          for (const p of (j.parties ?? []) as Array<{ id: string; name: string; gstin?: string; party_type?: string }>) {
+            const k = p.name.trim().toLowerCase();
+            if (!k || seen.has(k)) continue;
+            seen.add(k);
+            merged.push({ id: p.id, name: p.name, gstin: p.gstin, sub: p.party_type, kind: "PARTY" });
+          }
+          for (const l of (j.ledgers ?? []) as Array<{ id: string; name: string; sub_group?: string; account_group?: string }>) {
+            const k = l.name.trim().toLowerCase();
+            if (!k || seen.has(k)) continue;
+            seen.add(k);
+            merged.push({ id: l.id, name: l.name, sub: l.sub_group || l.account_group, kind: "LEDGER" });
+          }
+          setPartySuggestions(merged.slice(0, 10));
+        })
+        .catch(() => {});
+    }, 180);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [open, partySuggestOpen, partyName, tenantId, data?.voucher?.entity_id]);
   const [auditStatus, setAuditStatus] = useState("NOT_VERIFIED");
   const [auditNote, setAuditNote] = useState("");
   const [ewayBillNo, setEwayBillNo] = useState("");
@@ -276,6 +320,31 @@ export function VoucherAlterationModal({
 
   // Editable Lines
   const [invLines, setInvLines] = useState<EditableInvLine[]>([]);
+
+  // Live typo-tolerant Item Name suggestions inside Voucher Alter Modal
+  const activeItemQuery = itemSuggestRow !== null ? (invLines[itemSuggestRow]?.item_name || "").trim() : "";
+  useEffect(() => {
+    if (!open || itemSuggestRow === null || !tenantId || activeItemQuery.length < 2) {
+      setItemSuggestions([]);
+      return;
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      const qs = new URLSearchParams({ tenantId, q: activeItemQuery });
+      if (data?.voucher?.entity_id) qs.set("entityId", data.voucher.entity_id);
+      fetch(`/api/accounting/fuzzy-search?${qs.toString()}`, { signal: ctrl.signal, cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => {
+          if (ctrl.signal.aborted || !j?.ok) return;
+          setItemSuggestions(((j.items ?? []) as Array<{ id: string; name: string; hsn_code?: string; gst_rate?: string; unit?: string; qty?: number }>).slice(0, 10));
+        })
+        .catch(() => {});
+    }, 180);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [open, itemSuggestRow, activeItemQuery, tenantId, data?.voucher?.entity_id]);
   const [jLines, setJLines] = useState<EditableJournalLine[]>([]);
   const [invDirty, setInvDirty] = useState(false);
   const [jlDirty, setJlDirty] = useState(false);
@@ -1299,9 +1368,38 @@ export function VoucherAlterationModal({
                 isReadOnly ? "border-slate-200 bg-slate-50/80 opacity-90" : "border-indigo-200 bg-indigo-50/40"
               }`}
             >
-              <label className="sm:col-span-2 space-y-0.5">
-                <span className="text-[10px] font-semibold text-slate-700">Party Name</span>
-                <input value={partyName} onChange={(e) => { setPartyName(e.target.value); clearFieldError("partyName"); }} className={errInputCls("partyName", "w-full rounded border border-slate-300 bg-white px-2 py-1 font-semibold")} />
+              <label className="sm:col-span-2 space-y-0.5 relative">
+                <span className="text-[10px] font-semibold text-slate-700">Party Name <span className="text-[9px] font-normal text-indigo-600">(typo-tolerant suggestions)</span></span>
+                <input
+                  value={partyName}
+                  onFocus={() => setPartySuggestOpen(true)}
+                  onBlur={() => setTimeout(() => setPartySuggestOpen(false), 180)}
+                  onChange={(e) => { setPartyName(e.target.value); setPartySuggestOpen(true); clearFieldError("partyName"); }}
+                  className={errInputCls("partyName", "w-full rounded border border-slate-300 bg-white px-2 py-1 font-semibold")}
+                />
+                {!isReadOnly && partySuggestOpen && partySuggestions.length > 0 && (
+                  <div className="absolute left-0 right-0 top-full z-50 mt-0.5 rounded-lg border border-indigo-200 bg-white shadow-xl max-h-52 overflow-y-auto divide-y divide-slate-100">
+                    {partySuggestions.map((s) => (
+                      <button
+                        key={`${s.kind}-${s.id}`}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setPartyName(s.name);
+                          if (s.gstin && /^[0-9A-Z]{15}$/i.test(s.gstin)) setPartyGstin(s.gstin.toUpperCase());
+                          clearFieldError("partyName");
+                          setPartySuggestOpen(false);
+                        }}
+                        className="w-full px-2.5 py-1.5 text-left hover:bg-indigo-50 flex items-center justify-between gap-2 text-[11px]"
+                      >
+                        <span className="font-semibold text-slate-900 truncate">{s.name}</span>
+                        <span className="shrink-0 text-[9.5px] font-mono text-slate-500">
+                          {s.gstin ? s.gstin : s.sub || s.kind}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </label>
               <label className="space-y-0.5">
                 <span className="text-[10px] font-semibold text-slate-700">Party GSTIN</span>
@@ -1543,15 +1641,55 @@ export function VoucherAlterationModal({
                                   </div>
                                 </>
                               ) : (
-                                <input
-                                  value={il.item_name}
-                                  onChange={(e) => {
-                                    const val = e.target.value;
-                                    setInvLines((p) => p.map((r, i) => (i === idx ? { ...r, item_name: val } : r)));
-                                    setInvDirty(true);
-                                  }}
-                                  className="w-full rounded border border-slate-300 px-1.5 py-0.5 font-sans text-[11px]"
-                                />
+                                <div className="relative">
+                                  <input
+                                    value={il.item_name}
+                                    onFocus={() => setItemSuggestRow(idx)}
+                                    onBlur={() => setTimeout(() => setItemSuggestRow((cur) => (cur === idx ? null : cur)), 180)}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setItemSuggestRow(idx);
+                                      setInvLines((p) => p.map((r, i) => (i === idx ? { ...r, item_name: val } : r)));
+                                      setInvDirty(true);
+                                    }}
+                                    placeholder="Type item name (typo suggestions)"
+                                    className="w-full rounded border border-slate-300 px-1.5 py-0.5 font-sans text-[11px]"
+                                  />
+                                  {itemSuggestRow === idx && itemSuggestions.length > 0 && (
+                                    <div className="absolute left-0 top-full z-50 mt-0.5 w-72 max-w-[90vw] rounded-lg border border-indigo-200 bg-white shadow-xl max-h-48 overflow-y-auto divide-y divide-slate-100">
+                                      {itemSuggestions.map((it) => (
+                                        <button
+                                          key={it.id}
+                                          type="button"
+                                          onMouseDown={(e) => {
+                                            e.preventDefault();
+                                            setInvLines((p) =>
+                                              p.map((r, i) =>
+                                                i === idx
+                                                  ? {
+                                                      ...r,
+                                                      item_name: it.name,
+                                                      ...(it.hsn_code ? { hsn_code: it.hsn_code } : {}),
+                                                      ...(it.gst_rate !== undefined && it.gst_rate !== "" ? { gst_rate: Number(it.gst_rate) || r.gst_rate } : {}),
+                                                      ...(it.unit ? { unit_code: it.unit } : {}),
+                                                    }
+                                                  : r
+                                              )
+                                            );
+                                            setInvDirty(true);
+                                            setItemSuggestRow(null);
+                                          }}
+                                          className="w-full px-2.5 py-1.5 text-left hover:bg-indigo-50 flex items-center justify-between gap-2 text-[10.5px]"
+                                        >
+                                          <span className="font-semibold text-slate-900 truncate">{it.name}</span>
+                                          <span className="shrink-0 font-mono text-[9.5px] text-slate-500">
+                                            {it.hsn_code ? `HSN ${it.hsn_code}` : ""}{it.gst_rate ? ` • ${it.gst_rate}%` : ""}
+                                          </span>
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
                               )}
                             </td>
                             <td className="py-1 px-1.5 text-rose-700">

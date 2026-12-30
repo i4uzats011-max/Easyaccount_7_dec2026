@@ -1,6 +1,7 @@
 import "server-only";
 import { extractCleanHsCode, resolveMlHsCode } from "./hsn-catalog";
 import { recordGstApiCall } from "./gst-api-usage";
+import { saveGstPortalApiSnapshot } from "./gst-portal-persist";
 import {
   normalizeNicUqc,
   resolveNicStateCode,
@@ -204,6 +205,17 @@ export async function callGstinApi(
           apiKeySource,
           errorMessage: errMsg,
         });
+        if (!isTestMode && res.status > 0 && res.status < 500) {
+          void saveGstPortalApiSnapshot({
+            apiPath: path,
+            httpMethod: method,
+            httpStatus: res.status,
+            ok: res.ok,
+            isTestMode,
+            requestBody: body,
+            responseData: data,
+          });
+        }
         return lastRes;
       }
       await new Promise((r) => setTimeout(r, 400));

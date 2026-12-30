@@ -25,145 +25,7 @@ import {
   saveEntityGstRegistrationDate,
 } from "@/lib/gst-reg-date-server";
 import { isExplicitInputCreditGstLedger, isOutputGstLedger } from "@/lib/tax-ledger-selector";
-
-interface PortalInvoiceRow {
-  section: string;
-  ctin: string;
-  partyName: string;
-  inum: string;
-  idt: string;
-  pos: string;
-  txval: number;
-  iamt: number;
-  camt: number;
-  samt: number;
-  csamt: number;
-  val: number;
-  boeNo: string;
-  portCode: string;
-  imsAction: "ACCEPT" | "REJECT" | "PENDING";
-}
-
-function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
-  const out: PortalInvoiceRow[] = [];
-  if (!raw || typeof raw !== "object") return out;
-
-  const pushInv = (section: string, ctin: string, partyName: string, inv: Record<string, unknown>) => {
-    const boeObj = inv.boe && typeof inv.boe === "object" ? (inv.boe as Record<string, unknown>) : undefined;
-    const isImpSec = section === "IMPG" || section === "IMPGSEZ";
-    const boeNoRaw = String(
-      inv.boenum || inv.benum || inv.boe_no || inv.docnum || boeObj?.boenum || boeObj?.benum || boeObj?.docnum || ""
-    ).trim();
-    const inum = String(
-      inv.inum || inv.nt_num || inv.ntnum || boeNoRaw || inv.invoiceNumber || ""
-    ).trim();
-    if (!inum) return;
-    const items = Array.isArray(inv.itms) ? (inv.itms as Array<Record<string, unknown>>) : [];
-    let txval = Number(inv.txval ?? inv.taxable_value ?? boeObj?.txval ?? 0);
-    let iamt = Number(inv.iamt ?? inv.igst ?? boeObj?.iamt ?? boeObj?.igst ?? 0);
-    let camt = Number(inv.camt ?? inv.cgst ?? 0);
-    let samt = Number(inv.samt ?? inv.sgst ?? 0);
-    let csamt = Number(inv.csamt ?? inv.cess ?? boeObj?.csamt ?? boeObj?.cess ?? 0);
-
-    if (items.length > 0 && txval === 0) {
-      for (const it of items) {
-        const det = (it.itm_det as Record<string, unknown> | undefined) || it;
-        txval += Number(det.txval ?? 0);
-        iamt += Number(det.iamt ?? det.igst ?? 0);
-        camt += Number(det.camt ?? det.cgst ?? 0);
-        samt += Number(det.samt ?? det.sgst ?? 0);
-        csamt += Number(det.csamt ?? det.cess ?? 0);
-      }
-    }
-
-    const computedInvTotal = Number((txval + iamt + camt + samt + csamt).toFixed(2));
-    const rawVal = Number(inv.val ?? boeObj?.val ?? 0);
-    // For Import Purchase (IMPG / IMPGSEZ) or when portal omits/zeroes val: Invoice Total = Taxable + GST
-    let val = isImpSec || !Number.isFinite(rawVal) || rawVal === 0 ? computedInvTotal : rawVal;
-    // GSTR-1/2A/2B Credit Notes (ntty/typ = "C") carry positive JSON values but reduce outward tax / inward ITC.
-    // Storing them negative keeps GSTR-2B Table 8A, section sums, varianceTax, and IMS auto-book guards exact.
-    if (section === "CDNR" || section === "CDNUR") {
-      const noteType = String(inv.ntty || inv.typ || "").trim().toUpperCase();
-      if (noteType === "C" || noteType === "CREDIT") {
-        txval = -Math.abs(txval);
-        iamt = -Math.abs(iamt);
-        camt = -Math.abs(camt);
-        samt = -Math.abs(samt);
-        csamt = -Math.abs(csamt);
-        val = -Math.abs(val);
-      }
-    }
-    out.push({
-      section,
-      ctin: (ctin || String(inv.ctin || "")).toUpperCase(),
-      partyName: partyName || String(inv.trdnm || inv.partyName || (isImpSec ? "Customs Import" : "")),
-      inum,
-      idt: String(inv.idt || inv.nt_dt || inv.boedt || inv.bedt || inv.refdt || inv.recvdt || inv.docdt || boeObj?.boedt || boeObj?.bedt || boeObj?.refdt || ""),
-      pos: String(inv.pos || ""),
-      txval: Number(txval.toFixed(2)),
-      iamt: Number(iamt.toFixed(2)),
-      camt: Number(camt.toFixed(2)),
-      samt: Number(samt.toFixed(2)),
-      csamt: Number(csamt.toFixed(2)),
-      val: Number(val.toFixed(2)),
-      boeNo: boeNoRaw || (isImpSec ? inum : ""),
-      portCode: String(inv.portcd || inv.portcode || inv.portCode || inv.port_code || inv.prtcd || boeObj?.portcd || boeObj?.portcode || boeObj?.port_code || ""),
-      imsAction: "PENDING",
-    });
-  };
-
-  if (Array.isArray(raw)) {
-    for (const row of raw) {
-      if (row && typeof row === "object") {
-        const r = row as Record<string, unknown>;
-        pushInv(String(r.section || "B2B"), String(r.ctin || ""), String(r.partyName || ""), r);
-      }
-    }
-    return out;
-  }
-
-  const obj = raw as Record<string, unknown>;
-  const dataRoot = (obj.data as Record<string, unknown> | undefined) || obj;
-  const docdata = (dataRoot.docdata as Record<string, unknown> | undefined) || dataRoot;
-
-  for (const secKey of ["b2b", "b2ba", "cdnr", "cdn", "cdnra"] as const) {
-    const groups = docdata[secKey];
-    if (!Array.isArray(groups)) continue;
-    const normSec = secKey.startsWith("cdn") ? "CDNR" : "B2B";
-    for (const g of groups as Array<Record<string, unknown>>) {
-      const ctin = String(g.ctin || "");
-      const partyName = String(g.trdnm || g.cname || "");
-      const list = (g.inv || g.nt || []) as Array<Record<string, unknown>>;
-      if (Array.isArray(list)) {
-        for (const inv of list) pushInv(normSec, ctin, partyName, inv);
-      }
-    }
-  }
-
-  for (const impKey of ["impg", "impgsez"] as const) {
-    const arr = docdata[impKey];
-    if (!Array.isArray(arr)) continue;
-    const sec = impKey.toUpperCase();
-    for (const inv of arr as Array<Record<string, unknown>>) {
-      const nestedList = Array.isArray(inv.boe)
-        ? (inv.boe as Array<Record<string, unknown>>)
-        : Array.isArray(inv.impg)
-          ? (inv.impg as Array<Record<string, unknown>>)
-          : Array.isArray(inv.inv)
-            ? (inv.inv as Array<Record<string, unknown>>)
-            : null;
-      if (nestedList && nestedList.length > 0) {
-        const ctin = String(inv.ctin || "");
-        const trdnm = String(inv.trdnm || inv.cname || "Customs Import");
-        for (const sub of nestedList) pushInv(sec, ctin, trdnm, sub);
-      } else {
-        pushInv(sec, String(inv.ctin || ""), String(inv.trdnm || inv.cname || "Customs Import"), inv);
-      }
-    }
-  }
-
-  return out;
-}
+import { extractPortalRowsFromPayload } from "@/lib/gst-portal-persist";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -390,12 +252,28 @@ export async function GET(request: Request) {
         })
       : { regDateIso: "", source: "NONE" as const };
 
+  // Strict selected-period guard for mid-month custom date ranges:
+  // drop any portal invoice whose parsed invoice date (idt) falls outside [from, to].
+  const strictPortalRows =
+    !allPeriods && from && to
+      ? portalRows.filter((p) => {
+          const rawIdt = String(p.idt || "").trim();
+          const iso = /^\d{4}-\d{2}-\d{2}$/.test(rawIdt)
+            ? rawIdt
+            : /^\d{2}[-/]\d{2}[-/]\d{4}$/.test(rawIdt)
+              ? `${rawIdt.slice(6, 10)}-${rawIdt.slice(3, 5)}-${rawIdt.slice(0, 2)}`
+              : "";
+          if (!iso) return true; // Keep if portal omitted idt (already filtered by ret_period MMYYYY)
+          return iso >= from && iso <= to;
+        })
+      : portalRows;
+
   const report = buildGstReconReport({
     returnType,
     periodLabel: allPeriods ? "All Periods" : periodLabel || (from && to ? `${from} to ${to}` : "All Periods"),
     ownGstin,
     vouchers: vRows,
-    portalRecords: portalRows,
+    portalRecords: strictPortalRows,
     partyProfiles: parties,
     debitNoteDirections: dnDirMap,
     glTaxSplits,
@@ -403,7 +281,7 @@ export async function GET(request: Request) {
 
   const gstr9And9c = buildGstr9And9cArchitecture({
     vouchers: vRows,
-    portalRecords: portalRows,
+    portalRecords: strictPortalRows,
     debitNoteDirections: dnDirMap,
   });
 
@@ -411,7 +289,7 @@ export async function GET(request: Request) {
     ok: true,
     report,
     gstr9And9c,
-    portalRecordsCount: portalRows.length,
+    portalRecordsCount: strictPortalRows.length,
     availablePeriods,
     appliedScope: allPeriods ? "ALL_PERIODS" : hasValidPeriod ? periodLabel : "DATE_RANGE",
     gstRegistrationDate,
@@ -548,6 +426,7 @@ export async function POST(request: Request) {
           recon_status: reconStatus,
           ims_action: row.imsAction,
           raw_json: JSON.stringify(row),
+          raw_jsonb: row as unknown as Record<string, unknown>,
         });
         inserted++;
       }

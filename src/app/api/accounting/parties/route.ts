@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, asc, eq, ilike, isNull, or } from "drizzle-orm";
+import { and, asc, eq, ilike, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { chartOfAccounts, db, entities, journalLines, partyProfiles, vouchers } from "@/db";
 import { ensureFeatureLedgers, ensureTenantAccess } from "@/lib/accounting";
@@ -88,35 +88,77 @@ export async function GET(request: Request) {
   const entityIdParam = (url.searchParams.get("entityId") || "").trim();
   const effectiveEntityId =
     branchEntityId || (entityIdParam && entityIdParam !== "ALL" && UUID_RE.test(entityIdParam) ? entityIdParam : "");
-  const conds = [eq(partyProfiles.tenant_id, tenantId)];
-  if (effectiveEntityId) {
-    conds.push(or(eq(partyProfiles.entity_id, effectiveEntityId), isNull(partyProfiles.entity_id))!);
-  }
   if (search) {
-    const tokens = search
-      .split(/\s+/)
-      .map((t) => t.trim())
-      .filter(Boolean)
-      .slice(0, 6);
-    for (const tok of tokens) {
-      const pattern = `%${tok}%`;
-      const tokCond = or(
-        ilike(partyProfiles.name, pattern),
-        ilike(partyProfiles.gstin, pattern),
-        ilike(partyProfiles.pan, pattern),
-        ilike(partyProfiles.phone, pattern),
-        ilike(partyProfiles.state, pattern),
-        ilike(partyProfiles.party_code, pattern)
-      );
-      if (tokCond) conds.push(tokCond);
-    }
     const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || "80") || 80));
+    const qLower = search.toLowerCase();
+    const qLike = `%${qLower}%`;
+    const qCompact = qLower.replace(/[^a-z0-9]+/g, "");
+    const qCompactLike = qCompact.length >= 2 ? `%${qCompact}%` : qLike;
+
+    // 1. Fast token + compact space-insensitive + pg_trgm typo-tolerant search inside scoped entity first
+    const fuzzyWhere = (restrictEntity: string) => {
+      const entityClause = restrictEntity
+        ? sql`AND (entity_id = ${restrictEntity}::uuid OR entity_id IS NULL)`
+        : sql``;
+      return sql`
+        tenant_id = ${tenantId}::uuid
+        ${entityClause}
+        AND (
+          lower(name) LIKE ${qLike}
+          OR lower(COALESCE(gstin, '')) LIKE ${qLike}
+          OR lower(COALESCE(pan, '')) LIKE ${qLike}
+          OR lower(COALESCE(phone, '')) LIKE ${qLike}
+          OR lower(COALESCE(state, '')) LIKE ${qLike}
+          OR lower(COALESCE(party_code, '')) LIKE ${qLike}
+          OR (${qCompact.length >= 2} AND regexp_replace(lower(name), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})
+          OR (${qCompact.length >= 2} AND regexp_replace(lower(COALESCE(party_code, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})
+          OR lower(name) % ${qLower}
+          OR word_similarity(${qLower}, lower(name)) >= 0.35
+        )
+      `;
+    };
+
     const rows = await db
       .select()
       .from(partyProfiles)
-      .where(and(...conds))
-      .orderBy(asc(partyProfiles.name))
+      .where(fuzzyWhere(effectiveEntityId))
+      .orderBy(
+        sql`CASE
+          WHEN regexp_replace(lower(${partyProfiles.name}), '[^a-z0-9]+', '', 'g') = ${qCompact} THEN 0
+          WHEN regexp_replace(lower(${partyProfiles.name}), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike} THEN 1
+          WHEN lower(${partyProfiles.name}) LIKE ${qLike} THEN 2
+          ELSE 3
+        END`,
+        sql`GREATEST(similarity(lower(${partyProfiles.name}), ${qLower}), word_similarity(${qLower}, lower(${partyProfiles.name}))) DESC`,
+        asc(partyProfiles.name)
+      )
       .limit(limit);
+
+    // 2. If user is NOT branch-locked and current entity returned < 10 matches, include sibling-company parties (same tenant only)
+    if (!branchEntityId && effectiveEntityId && rows.length < 10) {
+      const seenIds = new Set(rows.map((r) => r.id));
+      const sibRows = await db
+        .select()
+        .from(partyProfiles)
+        .where(fuzzyWhere(""))
+        .orderBy(
+          sql`CASE WHEN ${partyProfiles.entity_id} = ${effectiveEntityId}::uuid THEN 0 ELSE 1 END`,
+          sql`CASE
+            WHEN regexp_replace(lower(${partyProfiles.name}), '[^a-z0-9]+', '', 'g') = ${qCompact} THEN 0
+            WHEN regexp_replace(lower(${partyProfiles.name}), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike} THEN 1
+            WHEN lower(${partyProfiles.name}) LIKE ${qLike} THEN 2
+            ELSE 3
+          END`,
+          asc(partyProfiles.name)
+        )
+        .limit(limit);
+      for (const sr of sibRows) {
+        if (!seenIds.has(sr.id) && rows.length < limit) {
+          seenIds.add(sr.id);
+          rows.push(sr);
+        }
+      }
+    }
     return NextResponse.json({ parties: rows });
   }
   const allMode = url.searchParams.get("all") === "true";

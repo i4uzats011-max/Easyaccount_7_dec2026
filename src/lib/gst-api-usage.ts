@@ -12,6 +12,9 @@ export interface GstApiCallContext {
   targetRef?: string;
   isTestMode?: boolean;
   sourceRoute?: string;
+  gstin?: string;
+  retPeriod?: string;
+  returnType?: string;
 }
 
 const gstApiContextStorage = new AsyncLocalStorage<GstApiCallContext>();

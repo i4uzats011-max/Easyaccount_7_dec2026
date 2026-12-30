@@ -13176,6 +13176,26 @@ export function SalesInvoiceStudio({
                     })}
                   </div>
                 )}
+                {partyDropdownOpen && filteredParties.length === 0 && partyQuery.trim().length >= 2 && (
+                  <div className="absolute left-0 right-0 top-full mt-1 z-40 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 shadow-xl flex items-center justify-between gap-2 text-[11px] text-amber-950">
+                    <span>No matching party for &ldquo;{partyQuery.trim()}&rdquo; — check spelling or create new.</span>
+                    <button
+                      type="button"
+                      onMouseDown={(ev) => {
+                        ev.preventDefault();
+                        setEditingPartyId(null);
+                        setNewPartyName(partyQuery.trim());
+                        setNewPartyCode(partyQuery.trim());
+                        setNewPartyCodeCustom(false);
+                        setPartyDropdownOpen(false);
+                        setShowNewPartyModal(true);
+                      }}
+                      className="shrink-0 font-bold text-[#4c3cce] hover:underline"
+                    >
+                      + Create Party
+                    </button>
+                  </div>
+                )}
               </div>
 
               {entryPartyLocations.length > 0 && (

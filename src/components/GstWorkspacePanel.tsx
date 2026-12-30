@@ -233,11 +233,11 @@ export function GstWorkspacePanel({
         : nowDate.getUTCMonth() >= 9 && nowDate.getUTCMonth() <= 11
           ? "Q3"
           : "Q4";
-  const [periodMode, setPeriodMode] = useState<PeriodMode>("ALL_GST");
+  const [periodMode, setPeriodMode] = useState<PeriodMode>("FY");
   const [selectedFyStart, setSelectedFyStart] = useState<number>(currentFyStartYr);
   const [selectedMonth, setSelectedMonth] = useState(currentYm);
   const [selectedQuarter, setSelectedQuarter] = useState<"Q1" | "Q2" | "Q3" | "Q4">(currentQ);
-  const [fromDate, setFromDate] = useState("2017-04-01");
+  const [fromDate, setFromDate] = useState(`${currentFyStartYr}-04-01`);
   const [toDate, setToDate] = useState(`${currentFyStartYr + 1}-03-31`);
   const [livePeriodVouchers, setLivePeriodVouchers] = useState<Voucher[] | null>(null);
   const [loadingPeriodVouchers, setLoadingPeriodVouchers] = useState(false);

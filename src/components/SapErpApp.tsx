@@ -323,6 +323,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [displayReportId, setDisplayReportId] = useState<string>("reports_home");
   const [reportFromDate, setReportFromDate] = useState<string>("2026-04-01");
   const [reportToDate, setReportToDate] = useState<string>("2027-03-31");
+  const [workspaceRefreshSeq, setWorkspaceRefreshSeq] = useState<number>(0);
   const [complianceProfile, setComplianceProfile] = useState<ComplianceSuiteProfile>(DEFAULT_COMPLIANCE_PROFILE);
   const [openTasksCount, setOpenTasksCount] = useState(0);
   const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
@@ -1155,6 +1156,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       const next = (await res.json().catch(() => null)) as WorkspacePayload | null;
       if (!next) return;
       setData(next);
+      setWorkspaceRefreshSeq((s) => s + 1);
 
       if (liveRes && liveRes.ok) {
         const liveJson = await liveRes.json().catch(() => null);
@@ -6032,17 +6034,23 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       />
                       {payPartyDropdownOpen &&
                         (() => {
-                          const q = partyName.trim().toLowerCase();
-                          const hits = (data.workspace?.partyProfiles ?? [])
-                            .filter(
-                              (p) =>
-                                !q ||
-                                p.name.toLowerCase().includes(q) ||
-                                (p.gstin || "").toLowerCase().includes(q) ||
-                                (p.pan || "").toLowerCase().includes(q) ||
-                                (p.state || "").toLowerCase().includes(q)
-                            )
-                            .slice(0, 8);
+                          const q = partyName.trim();
+                          const pool = data.workspace?.partyProfiles ?? [];
+                          const hits = q
+                            ? pool
+                                .map((p) => ({
+                                  p,
+                                  score: fuzzyScoreText(
+                                    q,
+                                    p.name,
+                                    `${p.gstin || ""} ${p.pan || ""} ${p.state || ""} ${p.party_code || ""}`
+                                  ),
+                                }))
+                                .filter((x) => x.score > 0)
+                                .sort((a, b) => b.score - a.score || a.p.name.localeCompare(b.p.name))
+                                .slice(0, 10)
+                                .map((x) => x.p)
+                            : pool.slice(0, 10);
                           if (hits.length === 0) return null;
                           return (
                             <div className="absolute z-40 mt-1 w-full rounded-xl border border-slate-200 bg-white shadow-xl max-h-52 overflow-y-auto">
@@ -6435,6 +6443,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   tenantId={data.activeTenant.id}
                   entities={entities}
                   selectedEntityId={selectedEntityId}
+                  refreshSeq={workspaceRefreshSeq}
                   periodFrom={reportFromDate}
                   periodTo={reportToDate}
                   onChangePeriod={(f, t) => {
@@ -7978,7 +7987,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 preferredRole: "ANY",
               })
             : "");
-        const qSearch = ledgerFilterSearch.trim().toLowerCase();
+        const qSearch = ledgerFilterSearch.trim();
         const isRowGstReconciled = (r: { gstReconStatus?: string | null; gstFilingStatus?: string | null }) =>
           ["MATCHED", "RECONCILED", "AUTO_MATCHED", "ACCEPTED"].includes(
             String(r.gstReconStatus || "").toUpperCase()
@@ -7988,8 +7997,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           if (ledgerFilterFrom && String(row.postingDate || "") < ledgerFilterFrom) return false;
           if (ledgerFilterTo && String(row.postingDate || "") > ledgerFilterTo) return false;
           if (qSearch) {
-            const hay = `${row.voucherNo || ""} ${row.voucherType || ""} ${row.partyName || ""} ${row.note || ""} ${row.description || ""}`.toLowerCase();
-            if (!hay.includes(qSearch)) return false;
+            const hay = `${row.voucherNo || ""} ${row.voucherType || ""} ${row.partyName || ""} ${row.note || ""} ${row.description || ""}`;
+            if (fuzzyScoreText(qSearch, row.partyName || "", hay) <= 0) return false;
           }
           return true;
         });
@@ -8870,7 +8879,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           defaultEntityId={selectedEntityId}
           accounts={data.workspace?.chartOfAccounts ?? []}
           preset={bankEntryPreset}
-          onSaved={(msg) => setStatusBanner(msg)}
+          onSaved={(msg) => {
+            setStatusBanner(msg);
+            setWorkspaceRefreshSeq((s) => s + 1);
+          }}
           onReload={reloadWorkspace}
         />
       )}

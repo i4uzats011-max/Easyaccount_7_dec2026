@@ -82,6 +82,7 @@ interface FinancialsAndRegistersPanelProps {
   periodFrom?: string;
   periodTo?: string;
   onChangePeriod?: (from: string, to: string) => void;
+  refreshSeq?: number;
   orderProcessingEnabled?: boolean;
   onViewLedgerAccount?: (accountName: string, accountId?: string) => void;
   onOpenVoucherId?: (voucherId: string) => void;
@@ -135,6 +136,7 @@ export function FinancialsAndRegistersPanel({
   periodFrom,
   periodTo,
   onChangePeriod,
+  refreshSeq = 0,
   orderProcessingEnabled = false,
   onOpenVoucherId,
   onEditVoucher,
@@ -423,7 +425,7 @@ export function FinancialsAndRegistersPanel({
     return () => {
       cancelled = true;
     };
-  }, [tenantId, mode, regTab, regPage, regSubFilter, regMonth, activePeriodFrom, activePeriodTo, regRefreshSeq, selectedEntityId, regSearch]);
+  }, [tenantId, mode, regTab, regPage, regSubFilter, regMonth, activePeriodFrom, activePeriodTo, regRefreshSeq, refreshSeq, selectedEntityId, regSearch]);
 
   async function openVoucherDrilldown(voucherId: string) {
     if (!tenantId) return;
@@ -2044,6 +2046,111 @@ export function FinancialsAndRegistersPanel({
                 ))}
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {regTab === "sales" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (typeof window !== "undefined") {
+                        window.dispatchEvent(
+                          new CustomEvent("erp:open-new-entry", {
+                            detail: {
+                              voucherType: "SALES",
+                              entityId: selectedEntityId && selectedEntityId !== "ALL" ? selectedEntityId : undefined,
+                            },
+                          })
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs whitespace-nowrap"
+                    title="Create a new Sales Invoice directly from Sales Register"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> New Sales Invoice
+                  </button>
+                )}
+                {regTab === "purchase" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (typeof window !== "undefined") {
+                        window.dispatchEvent(
+                          new CustomEvent("erp:open-new-entry", {
+                            detail: {
+                              voucherType: "PURCHASE",
+                              entityId: selectedEntityId && selectedEntityId !== "ALL" ? selectedEntityId : undefined,
+                            },
+                          })
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-3 py-1.5 text-xs font-bold text-white shadow-xs whitespace-nowrap"
+                    title="Create a new Purchase Bill directly from Purchase Register"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> New Purchase Bill
+                  </button>
+                )}
+                {regTab === "payment" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (typeof window !== "undefined") {
+                        window.dispatchEvent(
+                          new CustomEvent("erp:open-new-entry", {
+                            detail: {
+                              voucherType: "PAYMENT",
+                              entityId: selectedEntityId && selectedEntityId !== "ALL" ? selectedEntityId : undefined,
+                            },
+                          })
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-rose-600 hover:bg-rose-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs whitespace-nowrap"
+                    title="Record a new Bank/Cash Payment directly from Payment Register"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> New Payment
+                  </button>
+                )}
+                {regTab === "receipt" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (typeof window !== "undefined") {
+                        window.dispatchEvent(
+                          new CustomEvent("erp:open-new-entry", {
+                            detail: {
+                              voucherType: "RECEIPT",
+                              entityId: selectedEntityId && selectedEntityId !== "ALL" ? selectedEntityId : undefined,
+                            },
+                          })
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-xs whitespace-nowrap"
+                    title="Record a new Bank/Cash Receipt directly from Receipt Register"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> New Receipt
+                  </button>
+                )}
+                {regTab === "journal" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (typeof window !== "undefined") {
+                        window.dispatchEvent(
+                          new CustomEvent("erp:open-new-entry", {
+                            detail: {
+                              voucherType: "JOURNAL",
+                              entityId: selectedEntityId && selectedEntityId !== "ALL" ? selectedEntityId : undefined,
+                            },
+                          })
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-3 py-1.5 text-xs font-bold text-white shadow-xs whitespace-nowrap"
+                    title="Create a new Journal Voucher directly from Journal Register"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> New Journal
+                  </button>
+                )}
                 {regTab === "contra" && (
                   <button
                     type="button"

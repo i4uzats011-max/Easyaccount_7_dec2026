@@ -15,6 +15,12 @@ import {
 import { buildNicEwayBillPayload, callGstinApi } from "@/lib/gst";
 import { runWithGstApiContext } from "@/lib/gst-api-usage";
 import {
+  persistGstinProfileToCacheDb,
+  persistLedgerSnapshotToHubDb,
+  persistPortalReturnRowsToDb,
+  persistVoucherEinvoiceOrEwbToDb,
+} from "@/lib/gst-portal-persist";
+import {
   buildNicEinvoiceV11Payload,
   extractEinvoiceFromResponse,
   extractEwbFromResponse,
@@ -2462,6 +2468,7 @@ export async function POST(request: Request) {
   };
 
   try {
+    const ctxRetPeriod = String(body.retPeriod ?? body.returnPeriod ?? "").trim();
     const response = await runWithGstApiContext(
       {
         tenantId: loadedTenantId || null,
@@ -2470,6 +2477,8 @@ export async function POST(request: Request) {
         userEmail: user.email || "",
         action: String(body.action || ""),
         targetRef: effectiveGstin || "",
+        gstin: effectiveGstin || "",
+        retPeriod: ctxRetPeriod,
         isTestMode: testMode,
         sourceRoute: "api/gst/gsp",
       },
@@ -2496,6 +2505,125 @@ export async function POST(request: Request) {
         });
       } catch {
         // Non-blocking error telemetry
+      }
+      return response;
+    }
+
+    // Automatic VPS PostgreSQL persistence for EVERY successful LIVE GST Portal API call
+    if (!testMode && loadedAuthorizedEntity && loadedTenantId && loadedEntityId) {
+      try {
+        const resJson = (await response.clone().json().catch(() => null)) as Record<string, unknown> | null;
+        if (resJson) {
+          const act = String(body.action || "");
+          const rp = String(resJson.retPeriod ?? ctxRetPeriod ?? currentGstRetPeriod());
+          let dbSaved: Record<string, unknown> | null = null;
+
+          if (act === "gstr1_fetch_all" || (act === "gstr1_fetch" && body.table)) {
+            const p = await persistPortalReturnRowsToDb({
+              tenantId: loadedTenantId,
+              entityId: loadedEntityId,
+              returnType: "GSTR1",
+              retPeriod: rp,
+              payload: resJson.gspResponse,
+              replaceMode: act === "gstr1_fetch_all" ? "PERIOD" : "SECTIONS",
+              onlySections: body.table ? [String(body.table).toUpperCase()] : undefined,
+            });
+            dbSaved = { ...p, table: "gst_portal_records", returnType: "GSTR1", retPeriod: rp };
+          } else if (act === "gstr1a_fetch") {
+            const p = await persistPortalReturnRowsToDb({
+              tenantId: loadedTenantId,
+              entityId: loadedEntityId,
+              returnType: "GSTR1A",
+              retPeriod: rp,
+              payload: resJson.gspResponse,
+              replaceMode: "SECTIONS",
+              onlySections: [String(body.table || "B2B").toUpperCase()],
+            });
+            dbSaved = { ...p, table: "gst_portal_records", returnType: "GSTR1A", retPeriod: rp };
+          } else if (act === "gstr2a_fetch_all" || act === "gstr2a_fetch") {
+            const p = await persistPortalReturnRowsToDb({
+              tenantId: loadedTenantId,
+              entityId: loadedEntityId,
+              returnType: "GSTR2A",
+              retPeriod: rp,
+              payload: resJson.gspResponse,
+              replaceMode: act === "gstr2a_fetch_all" ? "PERIOD" : "SECTIONS",
+              onlySections: body.table ? [String(body.table).toUpperCase()] : undefined,
+            });
+            dbSaved = { ...p, table: "gst_portal_records", returnType: "GSTR2A", retPeriod: rp };
+          } else if (act === "gstr2b_fetch" || act === "gstr2b_generate") {
+            const p = await persistPortalReturnRowsToDb({
+              tenantId: loadedTenantId,
+              entityId: loadedEntityId,
+              returnType: "GSTR2B",
+              retPeriod: rp,
+              payload: resJson.gspResponse,
+              replaceMode: "PERIOD",
+            });
+            dbSaved = { ...p, table: "gst_portal_records", returnType: "GSTR2B", retPeriod: rp };
+          } else if (act === "ims_fetch") {
+            const p = await persistPortalReturnRowsToDb({
+              tenantId: loadedTenantId,
+              entityId: loadedEntityId,
+              returnType: "IMS",
+              retPeriod: rp,
+              payload: resJson.gspResponse,
+              replaceMode: "SECTIONS",
+              onlySections: [String(body.section || "B2B").toUpperCase()],
+            });
+            dbSaved = { ...p, table: "gst_portal_records", returnType: "IMS", retPeriod: rp };
+          } else if (act === "gstr3b_ledgers" || act === "gst_ledgers_fetch") {
+            const okHub = await persistLedgerSnapshotToHubDb({
+              tenantId: loadedTenantId,
+              entityId: loadedEntityId,
+              retPeriod: rp,
+              gspResponse: resJson.gspResponse,
+            });
+            dbSaved = { persisted: okHub, table: "ml_model_registry:gst_portal_hub", retPeriod: rp };
+          } else if (act === "gstin_complete_profile") {
+            const okProf = await persistGstinProfileToCacheDb(String(resJson.gstin || effectiveGstin), resJson.gspResponse);
+            dbSaved = { persisted: okProf, table: "gstin_directory_cache" };
+          } else if (
+            act === "ewaybill_generate" ||
+            act === "ewaybill_details" ||
+            act === "ewaybill_lookup" ||
+            act === "ewaybill_from_irn" ||
+            act === "ewaybill_extend"
+          ) {
+            const okVch = await persistVoucherEinvoiceOrEwbToDb({
+              tenantId: loadedTenantId,
+              entityId: loadedEntityId,
+              voucherId: typeof body.voucherId === "string" ? body.voucherId : undefined,
+              ewayBillNo: typeof resJson.ewayBillNo === "string" ? resJson.ewayBillNo : undefined,
+              ewayDate: typeof resJson.ewayDate === "string" ? resJson.ewayDate : undefined,
+              ewayValidUntil: typeof resJson.ewayValidUntil === "string" ? resJson.ewayValidUntil : undefined,
+              ewayQrPayload: typeof resJson.ewayQrPayload === "string" ? resJson.ewayQrPayload : undefined,
+            });
+            dbSaved = { persisted: true, voucherUpdated: okVch, table: "gst_portal_api_snapshots" };
+          } else if (act === "einvoice_generate" || act === "einvoice_details" || act === "einvoice_by_document") {
+            const extractedEinv = extractEinvoiceFromResponse(resJson.gspResponse);
+            const okVch = await persistVoucherEinvoiceOrEwbToDb({
+              tenantId: loadedTenantId,
+              entityId: loadedEntityId,
+              voucherId: typeof body.voucherId === "string" ? body.voucherId : undefined,
+              irnNo: typeof resJson.irnNo === "string" ? resJson.irnNo : extractedEinv.irn || undefined,
+              irnAckNo: typeof resJson.ackNo === "string" ? resJson.ackNo : extractedEinv.ackNo || undefined,
+              irnAckDate: typeof resJson.ackDt === "string" ? resJson.ackDt : extractedEinv.ackDt || undefined,
+              irnSignedQr: typeof resJson.signedQr === "string" ? resJson.signedQr : extractedEinv.signedQr || undefined,
+              irnStatus: "ACT",
+              ewayBillNo: typeof resJson.ewbNo === "string" ? resJson.ewbNo : extractedEinv.ewbNo || undefined,
+              ewayDate: extractedEinv.ewbDt || undefined,
+              ewayValidUntil: extractedEinv.ewbValidTill || undefined,
+            });
+            dbSaved = { persisted: true, voucherUpdated: okVch, table: "gst_portal_api_snapshots" };
+          } else {
+            dbSaved = { persisted: true, table: "gst_portal_api_snapshots" };
+          }
+
+          return NextResponse.json({ ...resJson, dbSaved }, { status: response.status });
+        }
+      } catch (persistErr) {
+        console.warn("[api/gst/gsp] auto-persist warning:", persistErr instanceof Error ? persistErr.message : persistErr);
       }
     }
     return response;
