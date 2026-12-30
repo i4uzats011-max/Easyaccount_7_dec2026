@@ -388,8 +388,37 @@ export function buildGstReconReport(input: {
     if (returnType === "GSTR3B") return ["SALES", "CREDIT_NOTE", "PURCHASE", "EXPENSE"].includes(v.voucher_type);
     return v.voucher_type === "PURCHASE" || (v.voucher_type === "EXPENSE" && num(v.gst_amount) > 0);
   });
-  const activeVouchers = scopedVouchers.filter((v) => v.status === "POSTED");
-  const excludedCount = scopedVouchers.length - activeVouchers.length;
+  // Index Portal records for the active return type FIRST so GSTR-1A scopes strictly to GSTR-1A entries!
+  const scopedPortal = portalRecords.filter(
+    (p) => p.return_type === returnType || (returnType === "GSTR2B" && p.return_type === "IMS")
+  );
+  const gstr1aPortalInvKeys = new Set<string>();
+  if (returnType === "GSTR1A") {
+    for (const p of scopedPortal) {
+      const ni = normalizeInvKey(p.inum);
+      if (ni) gstr1aPortalInvKeys.add(ni);
+      const ctin = (p.ctin || "").trim().toUpperCase();
+      if (ctin && ni) gstr1aPortalInvKeys.add(`${ctin}:${ni}`);
+    }
+  }
+
+  const rawActiveVouchers = scopedVouchers.filter((v) => v.status === "POSTED");
+  const activeVouchers =
+    returnType === "GSTR1A"
+      ? rawActiveVouchers.filter((v) => {
+          const sec = String(v.gst_return_section || "").toUpperCase();
+          const sub = String(v.voucher_sub_type || "").toUpperCase();
+          if (sec.includes("1A") || sec.includes("AMEND") || sub.includes("1A") || sub.includes("AMEND")) return true;
+          if ((v.original_invoice_no || "").trim() !== "") return true;
+          const vKey = normalizeInvKey(v.voucher_number || v.supplier_invoice_no || "");
+          const gKey = (v.party_gstin || "").trim().toUpperCase();
+          return Boolean(
+            (vKey && gstr1aPortalInvKeys.has(vKey)) ||
+            (gKey && vKey && gstr1aPortalInvKeys.has(`${gKey}:${vKey}`))
+          );
+        })
+      : rawActiveVouchers;
+  const excludedCount = scopedVouchers.length - rawActiveVouchers.length;
 
   // Build section accumulator (full schema groups including separate B2B_RCM & CDNR_RCM across R1/1A/2A/2B/3B)
   const sectionOrder =
@@ -432,10 +461,6 @@ export function buildGstReconReport(input: {
   };
   for (const s of sectionOrder) ensureSection(s);
 
-  // Index Portal records for the active return type
-  const scopedPortal = portalRecords.filter(
-    (p) => p.return_type === returnType || (returnType === "GSTR2B" && p.return_type === "IMS")
-  );
   const portalByComposite = new Map<string, GstPortalRecord[]>();
   const portalByGstin = new Map<string, GstPortalRecord[]>();
   const portalByInvNorm = new Map<string, GstPortalRecord[]>();

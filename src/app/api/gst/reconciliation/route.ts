@@ -93,6 +93,93 @@ export async function GET(request: Request) {
 
   await ensureErpSchemaReady();
 
+  // HSN Table 12 Drill-Down: returns exact contributing Sales / CN / Outward DN inventory lines for a clicked HSN (+ optional rate).
+  if (url.searchParams.get("mode") === "hsn_drilldown") {
+    const hsn = String(url.searchParams.get("hsn") || "").replace(/\s+/g, "").toUpperCase();
+    if (!hsn) return NextResponse.json({ error: "hsn parameter required" }, { status: 400 });
+    const rawRate = url.searchParams.get("rate");
+    const rateFilter = rawRate !== null && rawRate !== "" && Number.isFinite(Number(rawRate)) ? Number(rawRate) : null;
+    const dFrom = /^\d{4}-\d{2}-\d{2}$/.test(rawFrom) ? rawFrom : "";
+    const dTo = /^\d{4}-\d{2}-\d{2}$/.test(rawTo) ? rawTo : "";
+
+    const entRows = await db
+      .select({ gstin: entities.gstin })
+      .from(entities)
+      .where(scopedEntityId ? and(eq(entities.tenant_id, tenantId), eq(entities.id, scopedEntityId)) : eq(entities.tenant_id, tenantId))
+      .limit(1);
+    const ownSt = String(entRows[0]?.gstin || "").trim().toUpperCase().slice(0, 2);
+
+    const hsnRes = await db.execute(sql`
+      SELECT
+        v.id AS voucher_id,
+        v.voucher_number,
+        v.voucher_type,
+        v.posting_date,
+        v.party_name,
+        COALESCE(v.party_gstin, '') AS party_gstin,
+        COALESCE(NULLIF(TRIM(ii.name), ''), NULLIF(TRIM(vil.item_name), ''), 'Item') AS item_name,
+        COALESCE(NULLIF(TRIM(vil.hsn_code), ''), COALESCE(NULLIF(TRIM(ii.hsn_code), ''), 'NA')) AS hsn,
+        COALESCE(NULLIF(TRIM(vil.unit_code), ''), COALESCE(NULLIF(TRIM(ii.unit), ''), 'NOS')) AS uqc,
+        COALESCE(vil.gst_rate, ii.gst_rate, 0)::float8 AS gst_rate,
+        (CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.qty, 0) ELSE COALESCE(vil.qty, 0) END)::float8 AS qty,
+        (CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.taxable_amount, 0) ELSE COALESCE(vil.taxable_amount, 0) END)::float8 AS txval,
+        (CASE
+          WHEN COALESCE(v.igst_amount, 0) > 0
+            OR (LENGTH(TRIM(COALESCE(v.party_gstin, ''))) >= 2 AND ${ownSt} <> '' AND SUBSTRING(UPPER(TRIM(v.party_gstin)), 1, 2) <> ${ownSt})
+            OR COALESCE(UPPER(TRIM(v.gst_return_section)), '') LIKE 'EXP%'
+          THEN (CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.taxable_amount, 0) ELSE COALESCE(vil.taxable_amount, 0) END) * COALESCE(vil.gst_rate, ii.gst_rate, 0) / 100
+          ELSE 0
+        END)::float8 AS iamt,
+        (CASE
+          WHEN NOT (
+            COALESCE(v.igst_amount, 0) > 0
+            OR (LENGTH(TRIM(COALESCE(v.party_gstin, ''))) >= 2 AND ${ownSt} <> '' AND SUBSTRING(UPPER(TRIM(v.party_gstin)), 1, 2) <> ${ownSt})
+            OR COALESCE(UPPER(TRIM(v.gst_return_section)), '') LIKE 'EXP%'
+          )
+          THEN (CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.taxable_amount, 0) ELSE COALESCE(vil.taxable_amount, 0) END) * COALESCE(vil.gst_rate, ii.gst_rate, 0) / 200
+          ELSE 0
+        END)::float8 AS camt
+      FROM vouchers v
+      JOIN voucher_inventory_lines vil ON vil.voucher_id = v.id
+      LEFT JOIN inventory_items ii ON ii.id = vil.item_id
+      WHERE v.tenant_id = ${tenantId}::uuid
+        ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+        AND v.status = 'POSTED'
+        AND v.voucher_type IN ('SALES', 'CREDIT_NOTE', 'DEBIT_NOTE')
+        AND UPPER(REPLACE(COALESCE(NULLIF(TRIM(vil.hsn_code), ''), COALESCE(NULLIF(TRIM(ii.hsn_code), ''), 'NA')), ' ', '')) = ${hsn}
+        ${rateFilter !== null ? sql`AND ABS(COALESCE(vil.gst_rate, ii.gst_rate, 0)::float8 - ${rateFilter}) < 0.01` : sql``}
+        ${!allPeriods && dFrom ? sql`AND v.posting_date >= ${dFrom}` : sql``}
+        ${!allPeriods && dTo ? sql`AND v.posting_date <= ${dTo}` : sql``}
+      ORDER BY v.posting_date DESC, v.voucher_number DESC
+      LIMIT 300
+    `);
+
+    const rawRows = Array.isArray(hsnRes)
+      ? (hsnRes as Array<Record<string, unknown>>)
+      : (hsnRes as { rows?: Array<Record<string, unknown>> })?.rows ?? [];
+    const lines = rawRows.map((r) => {
+      const camt = Number(Number(r.camt || 0).toFixed(2));
+      return {
+        voucherId: String(r.voucher_id),
+        voucherNumber: String(r.voucher_number || ""),
+        voucherType: String(r.voucher_type || ""),
+        postingDate: String(r.posting_date || ""),
+        partyName: String(r.party_name || ""),
+        partyGstin: String(r.party_gstin || ""),
+        itemName: String(r.item_name || ""),
+        hsn: String(r.hsn || ""),
+        uqc: String(r.uqc || "NOS").toUpperCase(),
+        gstRate: Number(Number(r.gst_rate || 0).toFixed(2)),
+        qty: Number(Number(r.qty || 0).toFixed(2)),
+        txval: Number(Number(r.txval || 0).toFixed(2)),
+        iamt: Number(Number(r.iamt || 0).toFixed(2)),
+        camt,
+        samt: camt,
+      };
+    });
+    return NextResponse.json({ ok: true, hsn, rate: rateFilter, count: lines.length, lines });
+  }
+
   const hasValidFrom = /^\d{4}-\d{2}-\d{2}$/.test(rawFrom);
   const hasValidTo = /^\d{4}-\d{2}-\d{2}$/.test(rawTo);
   const hasValidPeriod = /^(0[1-9]|1[0-2])\d{4}$/.test(periodLabel);

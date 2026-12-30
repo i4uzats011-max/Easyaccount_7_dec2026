@@ -37,6 +37,7 @@ import { indianPincodeToState, isValidIndianPincode, normalizePincode } from "@/
 import { hasRequiredEwayCreds, sanitizeNicDocNo, sanitizeNicVehicleNo, toDmyDateIst } from "@/lib/nic-eway-einvoice";
 import type { GstComplianceData } from "./SapEnterprisePanels";
 import { GstReconCockpit } from "./GstReconCockpit";
+import { GstGstr1FilingWorkbench } from "./GstGstr1FilingWorkbench";
 import { GstElectronicLedgersImportCard, type Gstr3bLite } from "./GstElectronicLedgersImportCard";
 import { GstExtraReturnsReconPanel } from "./GstExtraReturnsReconPanel";
 import type { ExtraGstReturnKey } from "@/lib/gst-extra-returns-recon";
@@ -58,7 +59,7 @@ export type GstSection =
   | "verify_rules";
 
 type FilingCycleMode = "MONTHLY" | "QUARTERLY" | "COMPOSITION" | "ANNUAL";
-type ReturnSubTab = "iff" | "gstr1" | "gstr2" | "ims" | "gstr3b" | "gstr9" | "gstr9c" | "return_file" | "other_returns";
+type ReturnSubTab = "iff" | "gstr1" | "gstr1a" | "gstr2" | "ims" | "gstr3b" | "gstr9" | "gstr9c" | "return_file" | "other_returns";
 type ReconBranch = "RETURN_RECON" | "LEDGER_RECON";
 type ReconSubTab =
   | "overview"
@@ -478,16 +479,25 @@ export function GstWorkspacePanel({
     return () => clearTimeout(t);
   }, [currentEntity?.id, currentEntity?.eway_username, currentEntity?.pincode, currentEntity?.feature_flags, currentEntity?.is_gst_registered]);
 
-  // Period-Filtered Books Vouchers (uses live SQL fetch so ALL vouchers back to 2017-04-01 load!)
-  const entityVouchers = useMemo(() => {
+  // Period-Filtered Books Vouchers (ALL statuses included for Pre-Filing Missing Bills Audit!)
+  const allEntityPeriodVouchers = useMemo(() => {
     const source = livePeriodVouchers ?? vouchers;
     const byEntity = currentEntity ? source.filter((v) => v.entity_id === currentEntity.id) : source;
     return byEntity.filter((v) => {
-      if (v.status && v.status !== "POSTED") return false;
-      const d = (v.supplier_invoice_date || v.posting_date || "").slice(0, 10);
+      const isOutward =
+        v.voucher_type === "SALES" ||
+        v.voucher_type === "CREDIT_NOTE" ||
+        (v.voucher_type === "DEBIT_NOTE" && (v as { note_direction?: string }).note_direction === "OUTWARD");
+      // For outward returns (GSTR-1/1A), posting_date is our tax invoice date (ignore stale Tally supplier_invoice_date!)
+      const d = (isOutward ? v.posting_date || v.supplier_invoice_date : v.supplier_invoice_date || v.posting_date || "").slice(0, 10);
       return (!resolvedRange.from || d >= resolvedRange.from) && (!resolvedRange.to || d <= resolvedRange.to);
     });
   }, [livePeriodVouchers, vouchers, currentEntity, resolvedRange.from, resolvedRange.to]);
+
+  const entityVouchers = useMemo(
+    () => allEntityPeriodVouchers.filter((v) => !v.status || v.status === "POSTED"),
+    [allEntityPeriodVouchers]
+  );
 
   const salesVouchers = useMemo(() => entityVouchers.filter((v) => v.voucher_type === "SALES"), [entityVouchers]);
   const amendmentVouchers = useMemo(
@@ -850,7 +860,7 @@ export function GstWorkspacePanel({
         sec === "EXP" ||
         (v.country_of_residence && !["", "india", "in"].includes(v.country_of_residence.trim().toLowerCase())) ||
         (v.gst_registration_type || "").toLowerCase().includes("export");
-      const idt = toPortalDate(v.supplier_invoice_date || v.posting_date);
+      const idt = toPortalDate(v.posting_date || v.supplier_invoice_date);
       const val = r2(Number(v.total_amount || 0));
       if (isExp) {
         const txval = r2(Number(v.taxable_amount || 0));
@@ -914,7 +924,7 @@ export function GstWorkspacePanel({
       const list = cdnrMap.get(g) ?? [];
       list.push({
         nt_num: n.voucher_number,
-        nt_dt: toPortalDate(n.supplier_invoice_date || n.posting_date),
+        nt_dt: toPortalDate(n.posting_date || n.supplier_invoice_date),
         ntty: n.voucher_type === "CREDIT_NOTE" ? "C" : "D",
         val: r2(Number(n.total_amount || 0)),
         pos,
@@ -1742,6 +1752,7 @@ export function GstWorkspacePanel({
           filingCycle === "MONTHLY"
             ? [
                 { id: "gstr1", lbl: "GSTR-1 (Sales)" },
+                { id: "gstr1a", lbl: "GSTR-1A (Amendments)" },
                 { id: "gstr2", lbl: "GSTR-2A / 2B (Inward)" },
                 { id: "ims", lbl: "IMS Actions" },
                 { id: "gstr3b", lbl: "GSTR-3B (Tax & Sim)" },
@@ -1754,6 +1765,7 @@ export function GstWorkspacePanel({
               ? [
                   { id: "iff", lbl: "IFF (M1/M2 B2B)" },
                   { id: "gstr1", lbl: "GSTR-1 (Quarterly)" },
+                  { id: "gstr1a", lbl: "GSTR-1A (Amendments)" },
                   { id: "gstr2", lbl: "GSTR-2B (QRMP ITC)" },
                   { id: "ims", lbl: "IMS Actions" },
                   { id: "gstr3b", lbl: "PMT-06 / 3B (Sim)" },
@@ -1820,33 +1832,24 @@ export function GstWorkspacePanel({
             ))}
           </div>
 
-          {(activeReturnTab === "gstr1" || activeReturnTab === "iff") && (
-            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">
-                    {activeReturnTab === "iff" ? "GSTR-1 IFF Optional M1/M2 B2B Preparation (QRMP)" : "GSTR-1 Return Preparation"} ({retPeriod})
-                  </h3>
-                  <p className="text-slate-500">
-                    {activeReturnTab === "iff"
-                      ? `QRMP Month 1/2 IFF Cap: ₹50L B2B invoices • ${compStats.b2bCount} B2B ready • Due 13th of next month`
-                      : `${salesVouchers.length} Invoices (${compStats.b2bCount} B2B • ${compStats.exportCount} Table 6A Exports • ${compStats.b2cCount} B2C) • GST ₹${fmt(compStats.outGst)}`}
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 font-semibold">
-                    <input type="checkbox" checked={iffMode || activeReturnTab === "iff"} onChange={(e) => setIffMode(e.target.checked)} /> IFF B2B Mode
-                  </label>
-                  <button type="button" onClick={() => downloadJsonFile(`${activeReturnTab === "iff" ? "IFF" : "GSTR1"}_${currentEntity?.gstin || "CO"}_${retPeriod}.json`, cleanBooksGstr1Json)} className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white">
-                    <Download className="h-3.5 w-3.5" /> Download JSON
-                  </button>
-                  <button type="button" disabled={busy} onClick={() => callGsp("gstr1_save", { payload: cleanBooksGstr1Json })} className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-800">
-                    Save to Portal API
-                  </button>
-                </div>
-              </div>
-              {renderReconTable(r1Recon, "No sales invoices in this period.")}
-            </div>
+          {(activeReturnTab === "gstr1" || activeReturnTab === "iff" || activeReturnTab === "gstr1a") && (
+            <GstGstr1FilingWorkbench
+              mode={activeReturnTab === "gstr1a" ? "GSTR1A" : activeReturnTab === "iff" ? "IFF" : "GSTR1"}
+              gstin={currentEntity?.gstin || ""}
+              retPeriod={retPeriod}
+              periodLabel={`${resolvedRange.from} → ${resolvedRange.to}`}
+              allPeriodVouchers={allEntityPeriodVouchers}
+              salesVouchers={salesVouchers}
+              amendmentVouchers={amendmentVouchers}
+              hsnSummary={compStats.hsnSummary}
+              iffMode={iffMode}
+              onToggleIffMode={setIffMode}
+              jsonPayload={cleanBooksGstr1Json as Record<string, unknown>}
+              busy={busy}
+              onDownloadJson={downloadJsonFile}
+              onCallGsp={callGsp}
+              onOpenInStudio={onOpenInStudio ? (voucherId) => onOpenInStudio(voucherId, null) : undefined}
+            />
           )}
 
           {activeReturnTab === "gstr2" && (
@@ -1983,13 +1986,23 @@ export function GstWorkspacePanel({
           )}
 
           {activeReturnTab === "return_file" && (
-            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
                 <div className="font-bold text-slate-900 text-sm">GSTR-1 Save &amp; File (gstinapi.in)</div>
                 <div className="text-slate-600">{salesVouchers.length} Invoices • ₹{fmt(compStats.outTaxable)}</div>
                 <div className="flex flex-wrap gap-2">
+                  <button type="button" onClick={() => setReturnTab("gstr1")} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700">Audit Missing Bills</button>
                   <button type="button" disabled={busy} onClick={() => callGsp("gstr1_save", { payload: cleanBooksGstr1Json })} className="rounded-lg border border-indigo-200 bg-white px-3 py-1.5 font-semibold text-[#4c3cce]">1. Save GSTR-1</button>
                   <button type="button" disabled={busy} onClick={() => { if (window.confirm(`File GSTR-1 for ${retPeriod} via EVC OTP?`)) void callGsp("gstr1_file", { payload: cleanBooksGstr1Json }); }} className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white">2. File via EVC OTP</button>
+                </div>
+              </div>
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-3">
+                <div className="font-bold text-slate-900 text-sm">GSTR-1A Amendments Save &amp; File</div>
+                <div className="text-slate-600">{amendmentVouchers.length} CN/DN/1A Amendments</div>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" onClick={() => setReturnTab("gstr1a")} className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 font-semibold text-[#4c3cce]">Open 1A Workbench</button>
+                  <button type="button" disabled={busy} onClick={() => callGsp("gstr1a_save", { payload: cleanBooksGstr1Json })} className="rounded-lg border border-emerald-300 bg-white px-3 py-1.5 font-semibold text-emerald-800">1. Save 1A</button>
+                  <button type="button" disabled={busy} onClick={() => { if (window.confirm(`File GSTR-1A for ${retPeriod}?`)) void callGsp("gstr1a_file", { summary: cleanBooksGstr1Json }); }} className="rounded-lg bg-indigo-700 px-3 py-1.5 font-semibold text-white">2. File 1A</button>
                 </div>
               </div>
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">

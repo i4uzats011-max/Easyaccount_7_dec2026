@@ -28,6 +28,7 @@ import {
   GstGstr1SummaryReconCard,
   type Gstr1ExtraTablesPayload,
 } from "./GstGstr1SummaryReconCard";
+import { GstGstr9And9cTables } from "./GstGstr9And9cTables";
 import { reconcileDocSummaries, reconcileHsnSummaries } from "@/lib/gst-summary-recon";
 import {
   predictReconFieldsToHighlight,
@@ -2283,119 +2284,153 @@ export function GstReconCockpit({
         </div>
       )}
 
-      {/* Return-wise GSTR-3B Filed Portal Snapshot Strip (Shown ONLY when viewing GSTR-3B Return Recon; 5-Ledger Recon lives in its own main-tree menu item!) */}
-      {returnType === "GSTR3B" && gstr3bSummaries.length > 0 && (
-        <div className="bg-white border border-indigo-200 rounded-xl p-3.5 shadow-sm space-y-2 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="font-bold text-slate-900">
-              Filed GSTR-3B Official Portal Summary ({gstr3bSummaries.length} month{gstr3bSummaries.length === 1 ? "" : "s"} SHA-256 cached)
-            </div>
-            <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
-              3.1 Outward → 4A(1) IMPG → 4B Rev → 4C Net ITC → 6.1 Paid
-            </span>
-          </div>
-          <div className="overflow-x-auto max-h-56 rounded-lg border border-slate-200">
-            <table className="w-full text-[11px] text-left">
-              <thead className="bg-slate-50 text-[9.5px] uppercase text-slate-600 border-b border-slate-200 sticky top-0">
-                <tr>
-                  <th className="px-2.5 py-1.5">Period</th>
-                  <th className="px-2.5 py-1.5 text-right">3.1(a) Out Txbl</th>
-                  <th className="px-2.5 py-1.5 text-right">3.1 Output Tax</th>
-                  <th className="px-2.5 py-1.5 text-right">3.1(d) RCM</th>
-                  <th className="px-2.5 py-1.5 text-right">4A(1) IMPG ITC</th>
-                  <th className="px-2.5 py-1.5 text-right">4B Reversed</th>
-                  <th className="px-2.5 py-1.5 text-right">4C Net ITC</th>
-                  <th className="px-2.5 py-1.5 text-right">6.1 Paid (ITC / Cash)</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {gstr3bSummaries.map((s) => (
-                  <tr key={s.retPeriod} className="hover:bg-indigo-50/40">
-                    <td className="px-2.5 py-1.5 font-mono font-bold whitespace-nowrap">{mmYyyyToLabel(s.retPeriod) || s.retPeriod}</td>
-                    <td className="px-2.5 py-1.5 text-right font-mono">₹{fmtInr(s.outwardTaxable)}</td>
-                    <td className="px-2.5 py-1.5 text-right font-mono font-semibold text-slate-900">₹{fmtInr(s.outwardTaxTotal)}</td>
-                    <td className="px-2.5 py-1.5 text-right font-mono">₹{fmtInr(s.rcmTaxTotal)}</td>
-                    <td className="px-2.5 py-1.5 text-right font-mono text-sky-800">₹{fmtInr(s.itcAvlImpgIgst)}</td>
-                    <td className="px-2.5 py-1.5 text-right font-mono text-purple-800">₹{fmtInr(s.itcRevTotal ?? 0)}</td>
-                    <td className="px-2.5 py-1.5 text-right font-mono font-semibold text-emerald-800">₹{fmtInr(s.itcNetTotal)}</td>
-                    <td className="px-2.5 py-1.5 text-right font-mono text-indigo-900">₹{fmtInr(s.taxPaidItcTotal)} / ₹{fmtInr(s.taxPaidCashTotal)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* GSTR-9 & GSTR-9C Annual Architecture */}
-      {returnType === "GSTR9_9C" && gstr9And9c && (
-        <div className="bg-white border border-indigo-200 rounded-xl p-5 shadow-sm space-y-4 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* GSTR-3B Official Portal Summary vs ERP Books Reconciliation (GSTR-3B has NO invoice rows on GSTN!) */}
+      {returnType === "GSTR3B" && gstr3bSummaries.length > 0 && (() => {
+        const p3b = gstr3bSummaries.reduce(
+          (acc, s) => {
+            acc.outTxbl += s.outwardTaxable;
+            acc.outTax += s.outwardTaxTotal;
+            acc.rcm += s.rcmTaxTotal;
+            acc.impg += s.itcAvlImpgIgst;
+            acc.rev += s.itcRevTotal ?? 0;
+            acc.netItc += s.itcNetTotal;
+            acc.paidItc += s.taxPaidItcTotal;
+            acc.paidCash += s.taxPaidCashTotal;
+            return acc;
+          },
+          { outTxbl: 0, outTax: 0, rcm: 0, impg: 0, rev: 0, netItc: 0, paidItc: 0, paidCash: 0 }
+        );
+        const bOutSec = sectionMatrix.filter((s) => ["B2B", "B2CS", "EXP", "B2CL"].includes(s.code));
+        const bOutTxbl = bOutSec.reduce((a, s) => a + s.booksTaxable, 0);
+        const bOutTax = bOutSec.reduce((a, s) => a + s.booksTax, 0);
+        const bRcmTax = sectionMatrix.filter((s) => ["B2B_RCM", "RCM"].includes(s.code)).reduce((a, s) => a + s.booksTax, 0);
+        const bImpgTax = sectionMatrix.filter((s) => s.code === "IMPG").reduce((a, s) => a + s.booksTax, 0);
+        const bRevTax = sectionMatrix.filter((s) => s.code === "PARTB_REVERSAL").reduce((a, s) => a + s.booksTax, 0);
+        const bItcNet = sectionMatrix.filter((s) => ["IMPG", "IMPGSEZ", "ISD"].includes(s.code)).reduce((a, s) => a + s.booksTax, 0);
+        const rows3b = [
+          { code: "3.1(a)/(b)", label: "Outward Taxable Supplies (Taxable Value)", books: bOutTxbl, portal: p3b.outTxbl },
+          { code: "3.1 Tax", label: "Total Output Tax Payable", books: bOutTax, portal: p3b.outTax },
+          { code: "3.1(d)", label: "Inward Supplies Liable to Reverse Charge (RCM)", books: bRcmTax, portal: p3b.rcm },
+          { code: "4A(1)", label: "ITC Available — Import of Goods (IMPG BOE IGST)", books: bImpgTax, portal: p3b.impg },
+          { code: "4B", label: "ITC Reversed / Ineligible ITC", books: bRevTax, portal: p3b.rev },
+          { code: "4C", label: "Net ITC Available (Portal 4C vs Books IMPG/ISD)", books: bItcNet, portal: p3b.netItc },
+          { code: "6.1 Paid", label: "Tax Paid via ITC / Cash (Portal Only)", books: null as number | null, portal: p3b.paidItc + p3b.paidCash },
+        ];
+        return (
+        <div className="bg-white border border-indigo-200 rounded-xl shadow-sm overflow-hidden text-xs">
+          <div className="bg-[#1c1f2e] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">
-                GSTR-9 Annual Return &amp; GSTR-9C Audited Reconciliation Architecture
-              </h3>
-              <p className="text-slate-500">
-                Turnover-gated statutory mapping: <strong className="text-[#4c3cce]">{gstr9And9c.gstr9Applicability}</strong> |{" "}
-                <strong className="text-slate-800">{gstr9And9c.gstr9cApplicability}</strong>
-              </p>
+              <div className="font-bold text-sm">
+                GSTR-3B Official Portal Summary vs ERP Books Reconciliation ({gstr3bSummaries.length} month{gstr3bSummaries.length === 1 ? "" : "s"} cached)
+              </div>
+              <div className="text-[10.5px] text-indigo-200">
+                GSTR-3B is a monthly summary return (no invoice rows on GSTN) — Portal vs Books matching is reconciled here directly!
+              </div>
             </div>
-            <span
-              className={`rounded-full px-3 py-1 font-bold border ${
-                gstr9And9c.gstr9c.status === "RECONCILED"
-                  ? "bg-emerald-50 text-emerald-800 border-emerald-200"
-                  : gstr9And9c.gstr9c.status === "AWAITING_2B"
-                    ? "bg-slate-100 text-slate-700 border-slate-300"
-                    : "bg-amber-50 text-amber-800 border-amber-200"
-              }`}
-            >
-              GSTR-9C: {gstr9And9c.gstr9c.status === "AWAITING_2B" ? "AWAITING GSTR-2B" : gstr9And9c.gstr9c.status}
+            <span className="rounded-full bg-emerald-500/20 border border-emerald-400/40 px-2.5 py-0.5 text-[10px] font-bold text-emerald-200">
+              ✓ {gstr3bSummaries.length} Filed Snapshot(s) Loaded
             </span>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-              <div className="text-[10px] font-bold text-slate-500 uppercase">GSTR-9 Part II Net Turnover</div>
-              <div className="text-base font-extrabold font-mono text-slate-900 mt-1">
-                ₹{fmtInr(gstr9And9c.annualTurnoverInr)}
-              </div>
-              <div className="text-[11px] text-slate-500 mt-0.5">
-                Output Tax: ₹{fmtInr(gstr9And9c.gstr9.part2TotalOutputTax)}
-              </div>
+          <div className="p-3 space-y-3">
+            <div className="overflow-x-auto rounded-lg border border-slate-200">
+              <table className="w-full text-[11px] text-left">
+                <thead className="bg-slate-100 text-[9.5px] uppercase text-slate-600 border-b border-slate-200">
+                  <tr>
+                    <th className="px-2.5 py-1.5">Table</th>
+                    <th className="px-2.5 py-1.5">GSTR-3B Particular</th>
+                    <th className="px-2.5 py-1.5 text-right">ERP Books ₹</th>
+                    <th className="px-2.5 py-1.5 text-right text-sky-700">Filed 3B Portal ₹</th>
+                    <th className="px-2.5 py-1.5 text-right">Diff (Books − 3B)</th>
+                    <th className="px-2.5 py-1.5">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {rows3b.map((r) => {
+                    const diff = r.books !== null ? r.books - r.portal : null;
+                    const ok = diff !== null && Math.abs(diff) <= 10;
+                    return (
+                      <tr key={r.code} className={ok ? "bg-emerald-50/45" : "hover:bg-slate-50"}>
+                        <td className="px-2.5 py-1.5 font-mono font-bold text-[#4c3cce] whitespace-nowrap">{r.code}</td>
+                        <td className="px-2.5 py-1.5 font-semibold text-slate-900">{r.label}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono">{r.books !== null ? `₹${fmtInr(r.books)}` : "—"}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono font-semibold text-sky-900">₹{fmtInr(r.portal)}</td>
+                        <td className={`px-2.5 py-1.5 text-right font-mono font-bold ${diff === null ? "text-slate-400" : ok ? "text-emerald-700" : "text-rose-700"}`}>
+                          {diff !== null ? `₹${fmtInr(diff)}` : "—"}
+                        </td>
+                        <td className="px-2.5 py-1.5 whitespace-nowrap">
+                          {diff === null ? (
+                            <span className="rounded-full bg-sky-50 border border-sky-200 px-2 py-0.5 text-[9.5px] font-bold text-sky-800">Portal Filed</span>
+                          ) : ok ? (
+                            <span className="rounded-full bg-emerald-100 border border-emerald-300 px-2 py-0.5 text-[9.5px] font-bold text-emerald-900">✓ Reconciled</span>
+                          ) : (
+                            <span className="rounded-full bg-rose-100 border border-rose-300 px-2 py-0.5 text-[9.5px] font-bold text-rose-900">Diff</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5">
-              <div className="text-[10px] font-bold text-emerald-700 uppercase">Table 6 vs 8A (2B) ITC</div>
-              <div className="text-base font-extrabold font-mono text-emerald-900 mt-1">
-                ₹{fmtInr(gstr9And9c.gstr9.part3ItcBooksClaimed)}
-              </div>
-              <div className="text-[11px] text-emerald-700 mt-0.5">
-                {gstr9And9c.gstr9.hasPortal2b
-                  ? `8A Portal: ₹${fmtInr(gstr9And9c.gstr9.part3ItcPortal2bTable8A)} (Diff: ₹${fmtInr(gstr9And9c.gstr9.part3ItcDifference8D)})`
-                  : "8A Portal: — (Sync/Import GSTR-2B)"}
-              </div>
-            </div>
-            <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3.5">
-              <div className="text-[10px] font-bold text-sky-700 uppercase">Table 6E Import BOE ITC</div>
-              <div className="text-base font-extrabold font-mono text-sky-900 mt-1">
-                ₹{fmtInr(gstr9And9c.gstr9.part3ImportIgstBoe)}
-              </div>
-              <div className="text-[11px] text-rose-700 mt-0.5">
-                Part-B Ineligible: ₹{fmtInr(gstr9And9c.gstr9.part3IneligibleItcPartB)}
-              </div>
-            </div>
-            <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5">
-              <div className="text-[10px] font-bold text-[#4c3cce] uppercase">GSTR-9C Table 5R / 12F</div>
-              <div className="text-base font-extrabold font-mono text-[#4c3cce] mt-1">
-                Var ₹{fmtInr(gstr9And9c.gstr9c.turnoverVarianceTable5R)}
-              </div>
-              <div className="text-[11px] text-indigo-800 mt-0.5">
-                {gstr9And9c.gstr9.hasPortal2b
-                  ? `ITC Diff (12F): ₹${fmtInr(gstr9And9c.gstr9c.itcVarianceTable12F)}`
-                  : "ITC Diff (12F): — (Load GSTR-2B)"}
-              </div>
+            <div className="overflow-x-auto max-h-52 rounded-lg border border-slate-200">
+              <table className="w-full text-[10.5px] text-left">
+                <thead className="bg-slate-50 text-[9px] uppercase text-slate-600 border-b border-slate-200 sticky top-0">
+                  <tr>
+                    <th className="px-2.5 py-1.5">Month</th>
+                    <th className="px-2 py-1.5 text-right">3.1(a) Out Txbl</th>
+                    <th className="px-2 py-1.5 text-right">3.1 Output Tax</th>
+                    <th className="px-2 py-1.5 text-right">3.1(d) RCM</th>
+                    <th className="px-2 py-1.5 text-right">4A(1) IMPG</th>
+                    <th className="px-2 py-1.5 text-right">4B Rev</th>
+                    <th className="px-2 py-1.5 text-right">4C Net ITC</th>
+                    <th className="px-2 py-1.5 text-right">6.1 Paid (ITC / Cash)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {gstr3bSummaries.map((s) => (
+                    <tr key={s.retPeriod} className="hover:bg-indigo-50/40">
+                      <td className="px-2.5 py-1 font-mono font-bold whitespace-nowrap">{mmYyyyToLabel(s.retPeriod) || s.retPeriod}</td>
+                      <td className="px-2 py-1 text-right font-mono">₹{fmtInr(s.outwardTaxable)}</td>
+                      <td className="px-2 py-1 text-right font-mono font-semibold text-slate-900">₹{fmtInr(s.outwardTaxTotal)}</td>
+                      <td className="px-2 py-1 text-right font-mono">₹{fmtInr(s.rcmTaxTotal)}</td>
+                      <td className="px-2 py-1 text-right font-mono text-sky-800">₹{fmtInr(s.itcAvlImpgIgst)}</td>
+                      <td className="px-2 py-1 text-right font-mono text-purple-800">₹{fmtInr(s.itcRevTotal ?? 0)}</td>
+                      <td className="px-2 py-1 text-right font-mono font-semibold text-emerald-800">₹{fmtInr(s.itcNetTotal)}</td>
+                      <td className="px-2 py-1 text-right font-mono text-indigo-900">₹{fmtInr(s.taxPaidItcTotal)} / ₹{fmtInr(s.taxPaidCashTotal)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
+        );
+      })()}
+
+      {/* GSTR-9 Official GSTN Portal View & GSTR-9C Offline Utility Excel Workbook Tabs */}
+      {returnType === "GSTR9_9C" && gstr9And9c && (
+        <GstGstr9And9cTables
+          data={gstr9And9c}
+          gstin={gstin}
+          entityName={entityName}
+          periodLabel={allPeriodsMode ? "All Periods" : `${isoToDmy(effectiveFrom)} → ${isoToDmy(effectiveTo)}`}
+          booksHsn={gstr1ExtraTables?.booksHsn ?? []}
+          gstr3bAgg={gstr3bSummaries.reduce(
+            (acc, s) => {
+              acc.months += 1;
+              acc.outwardTaxable += s.outwardTaxable;
+              acc.outwardTaxTotal += s.outwardTaxTotal;
+              acc.rcmTaxTotal += s.rcmTaxTotal;
+              acc.itcImpg += s.itcAvlImpgIgst;
+              acc.itcRev += s.itcRevTotal ?? 0;
+              acc.itcNet += s.itcNetTotal;
+              acc.paidItc += s.taxPaidItcTotal;
+              acc.paidCash += s.taxPaidCashTotal;
+              return acc;
+            },
+            { months: 0, outwardTaxable: 0, outwardTaxTotal: 0, rcmTaxTotal: 0, itcImpg: 0, itcRev: 0, itcNet: 0, paidItc: 0, paidCash: 0 }
+          )}
+        />
       )}
 
       {/* Clean 4-Stage TallyPrime Flow: Periods → Summary → Party-wise → Voucher-wise */}
@@ -2442,6 +2477,20 @@ export function GstReconCockpit({
               )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+              {returnType === "GSTR1A" && (
+                <button
+                  type="button"
+                  disabled={bulkSyncing}
+                  onClick={() => {
+                    const targetP = periodFilter !== "ALL" ? [periodFilter] : plannedPeriods;
+                    void runGspSyncForPeriods(targetP, "GSTR1A");
+                  }}
+                  className="inline-flex items-center gap-1 rounded bg-emerald-500 hover:bg-emerald-400 px-2.5 py-1 font-bold text-slate-950 disabled:opacity-50"
+                  title="Fetch live GSTR-1A amendment entries directly from GSTN Portal API"
+                >
+                  <CloudDownload className="h-3 w-3" /> Fetch GSTR-1A (API)
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -3224,7 +3273,13 @@ export function GstReconCockpit({
                   <GstGstr1SummaryReconCard
                     returnType={returnType}
                     data={gstr1ExtraTables}
+                    tenantId={tenantId}
+                    entityId={entityId}
+                    fromDate={effectiveFrom}
+                    toDate={effectiveTo}
+                    allPeriods={allPeriodsMode}
                     initialTab={summaryDrillTab}
+                    onOpenAlterVoucher={(voucherId) => openVoucherAlterInStudio(voucherId)}
                     syncBusy={bulkSyncing}
                     onSyncPortalTables={() => {
                       setExchangeCycle("GSTR1_EXTRAS");
