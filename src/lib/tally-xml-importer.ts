@@ -259,6 +259,13 @@ interface ParsedVoucher {
   irnNo: string;
   irnAckNo: string;
   irnAckDate: string;
+  irnSignedQr: string;
+  originalInvoiceNo: string;
+  originalInvoiceDate: string;
+  cnDnReason: string;
+  shippingBillNo: string;
+  shippingBillDate: string;
+  ecomGstin: string;
   ewayBillNo: string;
   ewayDate: string;
   ewayValidUntil: string;
@@ -1815,6 +1822,13 @@ export async function parseTallyXmlModel(
         irn_no: pv.irnNo,
         irn_ack_no: pv.irnAckNo,
         irn_ack_date: pv.irnAckDate,
+        irn_signed_qr: pv.irnSignedQr,
+        original_invoice_no: pv.originalInvoiceNo,
+        original_invoice_date: pv.originalInvoiceDate,
+        cn_dn_reason: pv.cnDnReason,
+        shipping_bill_no: pv.shippingBillNo,
+        shipping_bill_date: pv.shippingBillDate,
+        ecom_gstin: pv.ecomGstin,
         eway_bill_no: pv.ewayBillNo,
         eway_date: pv.ewayDate,
         eway_valid_until: pv.ewayValidUntil,
@@ -2532,21 +2546,50 @@ export async function parseTallyXmlModel(
       if (!opts.dryRun && !discoverOnlyMode) {
         const parsedEntryMode =
           extractTag(vTop, "VCHENTRYMODE") || (parsedInvLines.length > 0 ? "Item Invoice" : "Accounting Invoice");
-        // Parse nested EWAYBILLDETAILS.LIST + TRANSPORTDETAILS.LIST (stripped from vTop!)
-        const ewbBlock = (block.match(/<EWAYBILLDETAILS\.LIST(?:\s[^>]*)?>[\s\S]*?<\/EWAYBILLDETAILS\.LIST>/i) || [""])[0];
-        const trBlock = (ewbBlock.match(/<TRANSPORTDETAILS\.LIST(?:\s[^>]*)?>[\s\S]*?<\/TRANSPORTDETAILS\.LIST>/i) || [""])[0];
-        const ewbCancelled = /^yes$/i.test(extractTag(ewbBlock, "ISCANCELLED"));
-        const rawEwbNo = (extractTag(ewbBlock, "BILLNUMBER") || extractTag(vTop, "EWAYBILLNO")).replace(/\s+/g, "");
-        const parsedVehNo = (extractTag(trBlock, "VEHICLENUMBER") || extractTag(trBlock, "VEHICLENO") || extractTag(vTop, "VEHICLENO"))
-          .replace(/\s+/g, "")
-          .toUpperCase();
-        const rawValidDigits = extractTag(ewbBlock, "VALIDUPTO").replace(/\D/g, "");
-        const parsedValidUntil =
-          rawValidDigits.length >= 12
-            ? `${rawValidDigits.slice(0, 4)}-${rawValidDigits.slice(4, 6)}-${rawValidDigits.slice(6, 8)} ${rawValidDigits.slice(8, 10)}:${rawValidDigits.slice(10, 12)}`
-            : tallyDateToIso(rawValidDigits);
-        const rawDist = parseInt((extractTag(trBlock, "DISTANCE") || extractTag(ewbBlock, "DISTANCE")).replace(/\D/g, ""), 10);
-        const parsedDistKm = Number.isFinite(rawDist) && rawDist > 0 && rawDist <= 10000 ? rawDist : null;
+        // Parse ALL nested EWAYBILLDETAILS.LIST + TRANSPORTDETAILS.LIST (skips cancelled/blank entries!)
+        const ewbBlocks = [...block.matchAll(/<EWAYBILLDETAILS\.LIST(?:\s[^>]*)?>([\s\S]*?)<\/EWAYBILLDETAILS\.LIST>/gi)].map((m) => m[1]);
+        let rawEwbNo = "";
+        let ewbDateIso = "";
+        let parsedValidUntil = "";
+        let parsedVehNo = "";
+        let parsedTransName = "";
+        let parsedTransId = "";
+        let parsedFromPin = "";
+        let parsedToPin = "";
+        let parsedDistKm: number | null = null;
+        let parsedPartB = false;
+        for (const eb of ewbBlocks) {
+          if (/^yes$/i.test(extractTag(eb, "ISCANCELLED"))) continue;
+          const tr = (eb.match(/<TRANSPORTDETAILS\.LIST(?:\s[^>]*)?>([\s\S]*?)<\/TRANSPORTDETAILS\.LIST>/i) || ["", ""])[1];
+          const bn = extractTag(eb, "BILLNUMBER").replace(/\s+/g, "");
+          const bd = tallyDateToIso(extractTag(eb, "BILLDATE"));
+          const rawValidDigits = extractTag(eb, "VALIDUPTO").replace(/\D/g, "");
+          const vu =
+            rawValidDigits.length >= 12
+              ? `${rawValidDigits.slice(0, 4)}-${rawValidDigits.slice(4, 6)}-${rawValidDigits.slice(6, 8)} ${rawValidDigits.slice(8, 10)}:${rawValidDigits.slice(10, 12)}`
+              : tallyDateToIso(rawValidDigits);
+          const vn = (extractTag(tr, "VEHICLENUMBER") || extractTag(tr, "VEHICLENO")).replace(/\s+/g, "").toUpperCase();
+          const tn = extractTag(tr, "TRANSPORTERNAME").trim();
+          const ti = extractTag(tr, "TRANSPORTERID").trim().toUpperCase();
+          const fp = extractTag(eb, "CONSIGNORPINCODE").replace(/\D/g, "").slice(0, 6);
+          const tp = extractTag(eb, "CONSIGNEEPINCODE").replace(/\D/g, "").slice(0, 6);
+          const rd = parseInt((extractTag(tr, "DISTANCE") || extractTag(eb, "DISTANCE")).replace(/\D/g, ""), 10);
+          const pb = /^yes$/i.test(extractTag(tr, "ISPARTBUPDATED")) || Boolean(vn);
+          if (bn && !rawEwbNo) rawEwbNo = bn;
+          if (bd && !ewbDateIso) ewbDateIso = bd;
+          if (vu && !parsedValidUntil) parsedValidUntil = vu;
+          if (vn && !parsedVehNo) parsedVehNo = vn;
+          if (tn && !parsedTransName) parsedTransName = tn;
+          if (ti && !parsedTransId) parsedTransId = ti;
+          if (fp && !parsedFromPin) parsedFromPin = fp;
+          if (tp && !parsedToPin) parsedToPin = tp;
+          if (Number.isFinite(rd) && rd > 0 && rd <= 10000 && !parsedDistKm) parsedDistKm = rd;
+          if (pb) parsedPartB = true;
+        }
+        if (!rawEwbNo) rawEwbNo = extractTag(vTop, "EWAYBILLNO").replace(/\s+/g, "");
+        if (!parsedVehNo) parsedVehNo = extractTag(vTop, "VEHICLENO").replace(/\s+/g, "").toUpperCase();
+        if (!parsedTransName) parsedTransName = extractTag(vTop, "TRANSPORTERNAME").trim();
+        if (!parsedTransId) parsedTransId = extractTag(vTop, "TRANSPORTERID").trim().toUpperCase();
         voucherBatch.push({
           voucherNumber: extractTag(vTop, "VOUCHERNUMBER") || `TALLY-${vouchersTotalCount}`,
           voucherTypeRaw: vTypeRaw,
@@ -2577,17 +2620,24 @@ export async function parseTallyXmlModel(
           exchangeRate: derivedHdrRate,
           forexAmount: derivedHdrForex,
           irnNo: extractTag(vTop, "IRN"),
-          irnAckNo: extractTag(vTop, "IRNACKNO"),
-          irnAckDate: tallyDateToIso(extractTag(vTop, "IRNACKDATE")),
-          ewayBillNo: ewbCancelled ? "" : rawEwbNo,
-          ewayDate: tallyDateToIso(extractTag(ewbBlock, "BILLDATE")),
+          irnAckNo: extractTag(vTop, "IRNACKNO") || extractTag(vTop, "ACKNO"),
+          irnAckDate: tallyDateToIso(extractTag(vTop, "IRNACKDATE") || extractTag(vTop, "ACKDATE")),
+          irnSignedQr: extractTag(vTop, "IRNQRCODE") || extractTag(vTop, "SIGNEDQRCODE"),
+          originalInvoiceNo: extractTag(vTop, "ORIGINALINVOICENO") || extractTag(vTop, "ORIGVCHNO"),
+          originalInvoiceDate: tallyDateToIso(extractTag(vTop, "ORIGINALINVOICEDATE") || extractTag(vTop, "ORIGVCHDATE")),
+          cnDnReason: extractTag(vTop, "GSTREASONFORISSUE") || extractTag(vTop, "REASONFORISSUINGNOTE"),
+          shippingBillNo: extractTag(vTop, "SHIPPINGBILLNO"),
+          shippingBillDate: tallyDateToIso(extractTag(vTop, "SHIPPINGBILLDATE")),
+          ecomGstin: extractTag(vTop, "ECOMMERCEOPERATORGSTIN").trim().toUpperCase(),
+          ewayBillNo: rawEwbNo,
+          ewayDate: ewbDateIso,
           ewayValidUntil: parsedValidUntil,
-          ewayPartBUpdated: /^yes$/i.test(extractTag(trBlock, "ISPARTBUPDATED")) || Boolean(parsedVehNo),
+          ewayPartBUpdated: parsedPartB,
           vehicleNo: parsedVehNo,
-          transporterName: (extractTag(trBlock, "TRANSPORTERNAME") || extractTag(vTop, "TRANSPORTERNAME")).trim(),
-          transporterId: (extractTag(trBlock, "TRANSPORTERID") || extractTag(vTop, "TRANSPORTERID")).trim().toUpperCase(),
-          fromPincode: extractTag(ewbBlock, "CONSIGNORPINCODE").replace(/\D/g, "").slice(0, 6),
-          toPincode: extractTag(ewbBlock, "CONSIGNEEPINCODE").replace(/\D/g, "").slice(0, 6),
+          transporterName: parsedTransName,
+          transporterId: parsedTransId,
+          fromPincode: parsedFromPin,
+          toPincode: parsedToPin,
           distanceKm: parsedDistKm,
           billOfLadingNo: extractTag(vTop, "BILLOFLADINGNO"),
           billOfLadingDate: tallyDateToIso(extractTag(vTop, "BILLOFLADINGDATE")),

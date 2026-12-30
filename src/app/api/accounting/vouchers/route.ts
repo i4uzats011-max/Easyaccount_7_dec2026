@@ -276,6 +276,15 @@ const createVoucherSchema = z.object({
   forexAmount: z.number().optional().default(0),
   isRcm: z.boolean().optional().default(false),
   isEligibleForItc: z.boolean().optional().default(true),
+  isItcReversed: z.boolean().optional().default(false),
+  itcReversalRule: z.string().max(40).optional().default(""),
+  originalInvoiceNo: z.string().max(64).optional().default(""),
+  originalInvoiceDate: z.string().max(20).optional().default(""),
+  cnDnReason: z.string().max(120).optional().default(""),
+  shippingBillNo: z.string().max(40).optional().default(""),
+  shippingBillDate: z.string().max(20).optional().default(""),
+  exportType: z.string().max(24).optional().default(""),
+  ecomGstin: z.string().max(20).optional().default(""),
   gstReturnSection: z.string().max(24).optional().default(""),
   // Logistics / E-Way Bill & E-Invoice
   generateEwayBill: z.boolean().optional().default(false),
@@ -1684,6 +1693,15 @@ export async function POST(request: Request) {
         forex_amount: d.forexAmount.toFixed(4),
         is_rcm: d.isRcm,
         is_eligible_for_itc: d.isEligibleForItc,
+        is_itc_reversed: Boolean(d.isItcReversed),
+        itc_reversal_rule: d.itcReversalRule.trim(),
+        original_invoice_no: d.originalInvoiceNo.trim(),
+        original_invoice_date: d.originalInvoiceDate.trim(),
+        cn_dn_reason: d.cnDnReason.trim(),
+        shipping_bill_no: d.shippingBillNo.trim(),
+        shipping_bill_date: d.shippingBillDate.trim(),
+        export_type: d.exportType.trim().toUpperCase(),
+        ecom_gstin: d.ecomGstin.trim().toUpperCase(),
         gst_return_section: derivedGstSection,
         eway_bill_no: ewayNo || d.ewayBillNo.trim(),
         eway_date: d.ewayDate.trim(),
@@ -2578,6 +2596,15 @@ export async function PATCH(request: Request) {
     irnAckDate?: string;
     irnStatus?: string;
     irnSignedQr?: string;
+    isItcReversed?: boolean;
+    itcReversalRule?: string;
+    originalInvoiceNo?: string;
+    originalInvoiceDate?: string;
+    cnDnReason?: string;
+    shippingBillNo?: string;
+    shippingBillDate?: string;
+    exportType?: string;
+    ecomGstin?: string;
     postingDate?: string;
     effectiveDate?: string;
     supplierInvoiceNo?: string;
@@ -2791,6 +2818,15 @@ export async function PATCH(request: Request) {
   if (typeof body.irnAckDate === "string") updates.irn_ack_date = body.irnAckDate.trim();
   if (typeof body.irnStatus === "string") updates.irn_status = body.irnStatus.trim();
   if (typeof body.irnSignedQr === "string") updates.irn_signed_qr = body.irnSignedQr.trim().slice(0, 250000);
+  if (typeof body.isItcReversed === "boolean") updates.is_itc_reversed = body.isItcReversed;
+  if (typeof body.itcReversalRule === "string") updates.itc_reversal_rule = body.itcReversalRule.trim().slice(0, 40);
+  if (typeof body.originalInvoiceNo === "string") updates.original_invoice_no = body.originalInvoiceNo.trim().slice(0, 64);
+  if (typeof body.originalInvoiceDate === "string") updates.original_invoice_date = body.originalInvoiceDate.trim().slice(0, 20);
+  if (typeof body.cnDnReason === "string") updates.cn_dn_reason = body.cnDnReason.trim().slice(0, 120);
+  if (typeof body.shippingBillNo === "string") updates.shipping_bill_no = body.shippingBillNo.trim().slice(0, 40);
+  if (typeof body.shippingBillDate === "string") updates.shipping_bill_date = body.shippingBillDate.trim().slice(0, 20);
+  if (typeof body.exportType === "string") updates.export_type = body.exportType.trim().toUpperCase().slice(0, 24);
+  if (typeof body.ecomGstin === "string") updates.ecom_gstin = body.ecomGstin.trim().toUpperCase().slice(0, 20);
   if (typeof body.postingDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.postingDate)) {
     updates.posting_date = body.postingDate;
   }

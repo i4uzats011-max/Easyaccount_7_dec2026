@@ -621,6 +621,82 @@ export async function ensureErpSchemaReady() {
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS eway_date text NOT NULL DEFAULT '';
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS eway_qr_payload text NOT NULL DEFAULT '';
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS irn_signed_qr text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS is_itc_reversed boolean NOT NULL DEFAULT false;
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS itc_reversal_rule text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS original_invoice_no text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS original_invoice_date text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS cn_dn_reason text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS shipping_bill_no text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS shipping_bill_date text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS export_type text NOT NULL DEFAULT '';
+      ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS ecom_gstin text NOT NULL DEFAULT '';
+      CREATE TABLE IF NOT EXISTS key_managerial_persons (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid REFERENCES entities(id) ON DELETE CASCADE,
+        full_name text NOT NULL,
+        designation text NOT NULL DEFAULT 'Director',
+        din_dpin text NOT NULL DEFAULT '',
+        pan text NOT NULL DEFAULT '',
+        email text NOT NULL DEFAULT '',
+        mobile text NOT NULL DEFAULT '',
+        date_of_appointment text NOT NULL DEFAULT '',
+        date_of_cessation text NOT NULL DEFAULT '',
+        dsc_expiry_date text NOT NULL DEFAULT '',
+        dir3_kyc_status text NOT NULL DEFAULT 'PENDING',
+        dir3_kyc_fy text NOT NULL DEFAULT '',
+        mca_profile_status text NOT NULL DEFAULT 'ACTIVE',
+        shareholding_pct numeric(6,2) NOT NULL DEFAULT 0,
+        is_authorized_signatory boolean NOT NULL DEFAULT false,
+        is_related_party boolean NOT NULL DEFAULT true,
+        address text NOT NULL DEFAULT '',
+        notes text NOT NULL DEFAULT '',
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_kmp_tenant_entity ON key_managerial_persons (tenant_id, entity_id);
+      CREATE INDEX IF NOT EXISTS idx_kmp_tenant_din ON key_managerial_persons (tenant_id, din_dpin) WHERE din_dpin <> '';
+      CREATE TABLE IF NOT EXISTS entity_shareholders (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+        holder_name text NOT NULL,
+        holder_type text NOT NULL DEFAULT 'INDIVIDUAL',
+        folio_no text NOT NULL DEFAULT '',
+        pan text NOT NULL DEFAULT '',
+        cin_llpin text NOT NULL DEFAULT '',
+        email text NOT NULL DEFAULT '',
+        mobile text NOT NULL DEFAULT '',
+        share_class text NOT NULL DEFAULT 'EQUITY',
+        shares_held numeric(18,4) NOT NULL DEFAULT 0,
+        face_value numeric(12,2) NOT NULL DEFAULT 10,
+        paid_up_value numeric(18,2) NOT NULL DEFAULT 0,
+        shareholding_pct numeric(6,2) NOT NULL DEFAULT 0,
+        is_promoter boolean NOT NULL DEFAULT false,
+        effective_from text NOT NULL DEFAULT '',
+        notes text NOT NULL DEFAULT '',
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_shareholders_tenant_entity ON entity_shareholders (tenant_id, entity_id);
+      CREATE TABLE IF NOT EXISTS shareholding_pattern_history (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+        shareholder_id uuid,
+        holder_name text NOT NULL,
+        event_type text NOT NULL DEFAULT 'INITIAL',
+        effective_date text NOT NULL DEFAULT '',
+        prev_shares numeric(18,4) NOT NULL DEFAULT 0,
+        new_shares numeric(18,4) NOT NULL DEFAULT 0,
+        prev_pct numeric(6,2) NOT NULL DEFAULT 0,
+        new_pct numeric(6,2) NOT NULL DEFAULT 0,
+        transfer_ref_no text NOT NULL DEFAULT '',
+        remarks text NOT NULL DEFAULT '',
+        actor_email text NOT NULL DEFAULT '',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_sh_hist_tenant_entity ON shareholding_pattern_history (tenant_id, entity_id, created_at DESC);
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS public_share_id text NOT NULL DEFAULT '';
       CREATE UNIQUE INDEX IF NOT EXISTS idx_vouchers_public_share_id ON vouchers (public_share_id) WHERE public_share_id <> '';
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS audit_status text NOT NULL DEFAULT 'NOT_VERIFIED';

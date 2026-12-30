@@ -107,6 +107,7 @@ const BudgetsAndCostClassesPanel = dynamic(() => import("./BudgetsAndCostClasses
 const DeveloperPortalPanel = dynamic(() => import("./DeveloperPortalPanel").then((m) => m.DeveloperPortalPanel), { ssr: false, loading: TabLoadingCard });
 const DisplayMoreReportsPanel = dynamic(() => import("./DisplayMoreReportsPanel").then((m) => m.DisplayMoreReportsPanel), { ssr: false, loading: TabLoadingCard });
 const EntityGstRegistrationsPanel = dynamic(() => import("./EntityGstRegistrationsPanel").then((m) => m.EntityGstRegistrationsPanel), { ssr: false, loading: TabLoadingCard });
+const KmpMasterPanel = dynamic(() => import("./KmpMasterPanel").then((m) => m.KmpMasterPanel), { ssr: false, loading: TabLoadingCard });
 const ExecutiveAnalyticsPanel = dynamic(() => import("./ExecutiveAnalyticsPanel").then((m) => m.ExecutiveAnalyticsPanel), { ssr: false, loading: TabLoadingCard });
 const FinancialsAndRegistersPanel = dynamic(() => import("./FinancialsAndRegistersPanel").then((m) => m.FinancialsAndRegistersPanel), { ssr: false, loading: TabLoadingCard });
 import type { RegisterSubTab } from "./FinancialsAndRegistersPanel";
@@ -6470,6 +6471,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   entities={entities}
                   defaultEntityId={selectedEntityId}
                   onReloadWorkspace={() => void reloadWorkspace(data.activeTenant?.id, selectedEntityId)}
+                />
+
+                <KmpMasterPanel
+                  tenantId={data.activeTenant.id}
+                  entities={entities}
+                  selectedEntityId={selectedEntityId}
+                  onStatus={(m) => setStatusBanner(m)}
+                  onError={(m) => setErrorBanner(m)}
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs mt-3">

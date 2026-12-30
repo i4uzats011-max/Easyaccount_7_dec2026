@@ -136,6 +136,92 @@ export const erpAuditEditLog = pgTable("erp_audit_edit_log", {
 });
 
 /**
+ * Key Managerial Personnel (KMP) & Directors Master for MCA / Companies Act 2013 Compliance
+ * (DIN/DPIN, DIR-3 KYC, DSC Expiry, Related Party u/s 2(76) / Ind AS 24, Authorized Signatory).
+ */
+export const keyManagerialPersons = pgTable("key_managerial_persons", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id").references(() => entities.id, { onDelete: "cascade" }),
+  full_name: text("full_name").notNull(),
+  designation: text("designation").notNull().default("Director"),
+  din_dpin: text("din_dpin").notNull().default(""),
+  pan: text("pan").notNull().default(""),
+  email: text("email").notNull().default(""),
+  mobile: text("mobile").notNull().default(""),
+  date_of_appointment: text("date_of_appointment").notNull().default(""),
+  date_of_cessation: text("date_of_cessation").notNull().default(""),
+  dsc_expiry_date: text("dsc_expiry_date").notNull().default(""),
+  dir3_kyc_status: text("dir3_kyc_status").notNull().default("PENDING"), // PENDING | FILED | DEACTIVATED | NOT_APPLICABLE
+  dir3_kyc_fy: text("dir3_kyc_fy").notNull().default(""),
+  mca_profile_status: text("mca_profile_status").notNull().default("ACTIVE"), // ACTIVE | DISQUALIFIED | RESIGNED | RETIRED
+  shareholding_pct: numeric("shareholding_pct", { precision: 6, scale: 2 }).notNull().default("0"),
+  is_authorized_signatory: boolean("is_authorized_signatory").notNull().default(false),
+  is_related_party: boolean("is_related_party").notNull().default(true),
+  address: text("address").notNull().default(""),
+  notes: text("notes").notNull().default(""),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updated_at: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Shareholders List per Entity (MCA MGT-7 / PAS-3 / Schedule III Shareholding Disclosure)
+ */
+export const entityShareholders = pgTable("entity_shareholders", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id")
+    .notNull()
+    .references(() => entities.id, { onDelete: "cascade" }),
+  holder_name: text("holder_name").notNull(),
+  holder_type: text("holder_type").notNull().default("INDIVIDUAL"), // INDIVIDUAL | PROMOTER | BODY_CORPORATE | LLP | HUF | NRI | INSTITUTION
+  folio_no: text("folio_no").notNull().default(""),
+  pan: text("pan").notNull().default(""),
+  cin_llpin: text("cin_llpin").notNull().default(""),
+  email: text("email").notNull().default(""),
+  mobile: text("mobile").notNull().default(""),
+  share_class: text("share_class").notNull().default("EQUITY"), // EQUITY | PREFERENCE
+  shares_held: numeric("shares_held", { precision: 18, scale: 4 }).notNull().default("0"),
+  face_value: numeric("face_value", { precision: 12, scale: 2 }).notNull().default("10"),
+  paid_up_value: numeric("paid_up_value", { precision: 18, scale: 2 }).notNull().default("0"),
+  shareholding_pct: numeric("shareholding_pct", { precision: 6, scale: 2 }).notNull().default("0"),
+  is_promoter: boolean("is_promoter").notNull().default(false),
+  effective_from: text("effective_from").notNull().default(""),
+  notes: text("notes").notNull().default(""),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updated_at: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Shareholding Pattern Change History (Append-Only Audit of Allotments, Transfers, Buybacks & Bonus)
+ */
+export const shareholdingPatternHistory = pgTable("shareholding_pattern_history", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id")
+    .notNull()
+    .references(() => entities.id, { onDelete: "cascade" }),
+  shareholder_id: uuid("shareholder_id"),
+  holder_name: text("holder_name").notNull(),
+  event_type: text("event_type").notNull().default("INITIAL"), // INITIAL | ALLOTMENT | TRANSFER_IN | TRANSFER_OUT | BUYBACK | BONUS | SPLIT | ADJUSTMENT | REMOVED
+  effective_date: text("effective_date").notNull().default(""),
+  prev_shares: numeric("prev_shares", { precision: 18, scale: 4 }).notNull().default("0"),
+  new_shares: numeric("new_shares", { precision: 18, scale: 4 }).notNull().default("0"),
+  prev_pct: numeric("prev_pct", { precision: 6, scale: 2 }).notNull().default("0"),
+  new_pct: numeric("new_pct", { precision: 6, scale: 2 }).notNull().default("0"),
+  transfer_ref_no: text("transfer_ref_no").notNull().default(""),
+  remarks: text("remarks").notNull().default(""),
+  actor_email: text("actor_email").notNull().default(""),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
  * Hierarchical Account Groups (Supports multi-level Tally/SAP hierarchies e.g. Sundry Creditors -> China / CHA / Setoff,
  * Fixed Assets -> Plant & Machinery @ 15%, Duties & Taxes -> Portal Balance -> Credit Ledger)
  */
@@ -367,6 +453,15 @@ export const vouchers = pgTable("vouchers", {
   // GST Return & Reconciliation State
   is_rcm: boolean("is_rcm").notNull().default(false),
   is_eligible_for_itc: boolean("is_eligible_for_itc").notNull().default(true),
+  is_itc_reversed: boolean("is_itc_reversed").notNull().default(false),
+  itc_reversal_rule: text("itc_reversal_rule").notNull().default(""), // Rule 37 | Rule 38 | Rule 42 | Rule 43 | Sec 17(5)
+  original_invoice_no: text("original_invoice_no").notNull().default(""), // GSTR-1 Table 9A/9B CDNR/CDNUR/B2BA & 2B recon
+  original_invoice_date: text("original_invoice_date").notNull().default(""),
+  cn_dn_reason: text("cn_dn_reason").notNull().default(""),
+  shipping_bill_no: text("shipping_bill_no").notNull().default(""), // GSTR-1 Table 6A Exports
+  shipping_bill_date: text("shipping_bill_date").notNull().default(""),
+  export_type: text("export_type").notNull().default(""), // WPAY | WOPAY | SEZWP | SEZWOP | DEEMED_EXP
+  ecom_gstin: text("ecom_gstin").notNull().default(""), // GSTR-1 Table 14/15 e-commerce u/s 9(5)/TCS
   gst_return_section: text("gst_return_section").notNull().default(""), // B2B | B2CL | B2CS | CDNR | IMPG | IMPS | RCM | ISD | EXCLUDED
   gst_recon_status: text("gst_recon_status").notNull().default("PENDING"), // RECONCILED | MISMATCHED | BOOKS_ONLY | PORTAL_ONLY | PERIOD_MISMATCH | UNCERTAIN | MASTER_CONFLICT | NOT_APPLICABLE | PENDING
   gst_uncertain_reason: text("gst_uncertain_reason").notNull().default(""),
