@@ -216,6 +216,9 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   const [pendingAction, setPendingAction] = useState<"EWAY" | "IRN">("EWAY");
 
   const { open: modalOpen, onClose: modalClose } = props;
+  const transIdTrim = props.transporterId.trim().toUpperCase();
+  const transIdValid = !transIdTrim || isValidNicTransporterId(transIdTrim);
+
   useEffect(() => {
     if (!modalOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -228,6 +231,38 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
     window.addEventListener("keydown", onKey, { capture: true });
     return () => window.removeEventListener("keydown", onKey, { capture: true });
   }, [modalOpen, modalClose]);
+
+  // Persistent DB Profile Cache: typing a previously verified 15-char Transporter ID / GSTIN auto-fills name across all tenants at ₹0 API cost
+  // MUST live above early `if (!modalOpen) return null;` to avoid React error #310!
+  useEffect(() => {
+    if (!modalOpen || transIdTrim.length !== 15 || !transIdValid) {
+      setTransCacheNote("");
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/gst/lookup?gstin=${encodeURIComponent(transIdTrim)}&mode=local`)
+      .then((r) => r.json().catch(() => null))
+      .then((json) => {
+        if (cancelled || !json) return;
+        const src = String(json.source || "").toUpperCase();
+        const nm = String(json.tradeName || json.legalName || "").trim();
+        if (src.includes("CACHE") && nm) {
+          if (!props.transporterName.trim()) {
+            props.onChangeTransporterName(nm);
+          }
+          setTransCacheNote(`Cached Profile: ${nm}`);
+        } else {
+          setTransCacheNote("");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setTransCacheNote("");
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modalOpen, transIdTrim, transIdValid]);
 
   if (!modalOpen) return null;
 
@@ -293,39 +328,6 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   const cleanVeh = sanitizeNicVehicleNo(props.vehicleNo);
   const cleanDriverMob = (props.driverMobile || "").replace(/\D/g, "").slice(0, 10);
   const driverMobValid = !cleanDriverMob || /^[6-9]\d{9}$/.test(cleanDriverMob);
-  const transIdTrim = props.transporterId.trim().toUpperCase();
-  const transIdValid = !transIdTrim || isValidNicTransporterId(transIdTrim);
-
-  // Persistent DB Profile Cache: typing a previously verified 15-char Transporter ID / GSTIN auto-fills name across all tenants at ₹0 API cost
-  useEffect(() => {
-    if (!props.open || transIdTrim.length !== 15 || !transIdValid) {
-      setTransCacheNote("");
-      return;
-    }
-    let cancelled = false;
-    fetch(`/api/gst/lookup?gstin=${encodeURIComponent(transIdTrim)}&mode=local`)
-      .then((r) => r.json().catch(() => null))
-      .then((json) => {
-        if (cancelled || !json) return;
-        const src = String(json.source || "").toUpperCase();
-        const nm = String(json.tradeName || json.legalName || "").trim();
-        if (src.includes("CACHE") && nm) {
-          if (!props.transporterName.trim()) {
-            props.onChangeTransporterName(nm);
-          }
-          setTransCacheNote(`Cached Profile: ${nm}`);
-        } else {
-          setTransCacheNote("");
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setTransCacheNote("");
-      });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.open, transIdTrim, transIdValid]);
   const isPartAOnlySelected = partAOnlyMode || props.transMode === "";
   const effectivePartAOnly = Boolean(
     isPartAOnlySelected ||

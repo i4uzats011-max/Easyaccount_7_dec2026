@@ -3484,6 +3484,21 @@ export function SalesInvoiceStudio({
         if (Array.isArray(j.attachments)) {
           setAlterLinkedAttachments(j.attachments);
         }
+        if (alteringVoucher?.voucher_type === "PURCHASE" && j.customsMeta && typeof j.customsMeta === "object") {
+          const cm = j.customsMeta as Record<string, unknown>;
+          if (typeof cm.portAddress === "string" && cm.portAddress) setBoePortAddress(cm.portAddress);
+          if (typeof cm.portOfLoading === "string" && cm.portOfLoading) setBoePortOfLoading(cm.portOfLoading);
+          if (typeof cm.challanNo === "string" && cm.challanNo) setBoeChallanNo(cm.challanNo);
+          if (typeof cm.boeType === "string" && ["H", "W", "X"].includes(cm.boeType)) setBoeType(cm.boeType as "H" | "W" | "X");
+          if (typeof cm.igmNo === "string" && cm.igmNo) setBoeIgmNo(cm.igmNo);
+          if (typeof cm.oocNo === "string" && cm.oocNo) setBoeOocNo(cm.oocNo);
+          if (typeof cm.oocDate === "string" && cm.oocDate) setBoeOocDate(cm.oocDate);
+          if (typeof cm.chaName === "string" && cm.chaName) setBoeChaName(cm.chaName);
+          if (typeof cm.adCode === "string" && cm.adCode) setBoeAdCode(cm.adCode);
+          if (typeof cm.containerNo === "string" && cm.containerNo) setContainerSealNo(cm.containerNo);
+          if (typeof cm.countryOfOrigin === "string" && cm.countryOfOrigin) setBoeCountryOfOrigin(cm.countryOfOrigin);
+          if (Number(cm.cbicRate || 0) > 0) setBoeCbicRate(String(cm.cbicRate));
+        }
         if (alteringVoucher?.voucher_type !== "SALES" || !j.salesOrderMeta || typeof j.salesOrderMeta !== "object") return;
         const m = j.salesOrderMeta as Record<string, string>;
         if (m.buyerCountry) setBuyerCountry(m.buyerCountry);
@@ -6543,13 +6558,13 @@ export function SalesInvoiceStudio({
           tdsAmount: isNote ? 0 : tdsBase,
           tdsSection,
           isEligibleForItc: isCommercialNote ? false : true,
-          isImport: Boolean(voucherType === "PURCHASE" && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))),
-          billOfEntryNo: voucherType === "PURCHASE" && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim())) ? boeNumber.trim() : "",
-          billOfEntryDate: voucherType === "PURCHASE" && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim())) ? (boeDate.trim() || postingDate) : "",
+          isImport: Boolean(voucherType === "PURCHASE" && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()) || Boolean(boePortCode.trim()) || Boolean(boeBlNo.trim()) || Boolean(containerSealNo.trim()))),
+          billOfEntryNo: voucherType === "PURCHASE" && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()) || Boolean(boePortCode.trim()) || Boolean(boeBlNo.trim()) || Boolean(containerSealNo.trim())) ? boeNumber.trim() : "",
+          billOfEntryDate: voucherType === "PURCHASE" && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()) || Boolean(boePortCode.trim()) || Boolean(boeBlNo.trim()) || Boolean(containerSealNo.trim())) ? (boeDate.trim() || postingDate) : "",
           portCode:
             isSales && (isImportExportContext || activeSeries.id === "export_sez")
               ? (exportPortCode || boePortCode).trim().toUpperCase()
-              : isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim())
+              : isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()) || Boolean(boePortCode.trim())
                 ? boePortCode.trim().toUpperCase()
                 : "",
           billOfLadingNo: isSales && (isImportExportContext || activeSeries.id === "export_sez") ? shippingBillNo.trim() : boeBlNo.trim(),
@@ -6591,7 +6606,7 @@ export function SalesInvoiceStudio({
               }
             : undefined,
           customsMeta:
-            !isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))
+            !isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()) || Boolean(boePortCode.trim()) || Boolean(boeBlNo.trim()) || Boolean(containerSealNo.trim()))
               ? {
                   portAddress: boePortAddress.trim() || ICD_PORT_DIRECTORY[boePortCode.trim().toUpperCase()]?.addr1 || "",
                   portOfLoading: boePortOfLoading.trim(),
@@ -6602,6 +6617,7 @@ export function SalesInvoiceStudio({
                   oocDate: boeOocDate.trim(),
                   chaName: boeChaName.trim(),
                   adCode: boeAdCode.trim().toUpperCase(),
+                  containerNo: containerSealNo.trim().toUpperCase(),
                   countryOfOrigin: boeCountryOfOrigin.trim() || "China",
                   bcdInr: computed.bcdAmt || 0,
                   swsInr: computed.swsAmt || 0,
@@ -7315,11 +7331,12 @@ export function SalesInvoiceStudio({
       setSupplierBillNoCustomized(true);
       syncSupplierDateFromIso(d.invoiceDate || d.boeOrShippingBillDate || d.postingDate);
       setBoeNumber(d.boeOrShippingBillNo || "");
-      setBoeDate(d.boeOrShippingBillDate || "");
+      setBoeDate(d.boeOrShippingBillDate || d.postingDate || "");
       setBoePortCode(d.portCode || "");
       const impPMeta = ICD_PORT_DIRECTORY[(d.portCode || "").trim().toUpperCase()];
       setBoePortAddress(d.portHeaderAddress || impPMeta?.addr1 || "");
       setBoeBlNo(d.blNo || "");
+      if (d.containerNo) setContainerSealNo(d.containerNo.toUpperCase());
       if (d.countryOfOrigin) setBoeCountryOfOrigin(d.countryOfOrigin);
       if (d.portOfDischarge && !boePortOfLoading) setBoePortOfLoading(d.portOfDischarge);
       setBoeFreightInsInr(String((d.freightInr || 0) + (d.insuranceInr || 0)));
@@ -14787,7 +14804,7 @@ export function SalesInvoiceStudio({
                       <MapPin className="h-3 w-3" />
                       {Number(ewbDistanceKm) > 0 ? `E-Way ${ewbDistanceKm} km` : "Pin Distance"}
                     </button>
-                    {features.multiCurrencyEnabled && (
+                    {(features.multiCurrencyEnabled || isImportExportContext || activeCurrency.isSecondary) && (
                       <>
                         <button
                           type="button"
@@ -14796,6 +14813,7 @@ export function SalesInvoiceStudio({
                         >
                           + Currency Master
                         </button>
+                        {features.multiCurrencyEnabled && (
                         <button
                           type="button"
                           onClick={async () => {
@@ -14823,10 +14841,33 @@ export function SalesInvoiceStudio({
                         >
                           Turn Off
                         </button>
+                        )}
                       </>
                     )}
                   </div>
                 </div>
+
+                {isImportExportContext && !activeCurrency.isSecondary && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-indigo-200/70 text-[10px]">
+                    <span className="font-bold text-slate-600">
+                      Quick Dual Currency ({isSales ? "Export" : "Import BOE"}):
+                    </span>
+                    {secondaryCurrencies.map((c) => (
+                      <button
+                        key={c.code}
+                        type="button"
+                        onClick={() => {
+                          applyCurrencySelection(c.code, postingDate);
+                          setEnableImportExport(true);
+                          setSupplyMode("INTER");
+                        }}
+                        className="rounded border border-indigo-300 bg-white px-2 py-0.5 font-mono font-bold text-[#4c3cce] hover:bg-indigo-100"
+                      >
+                        {c.symbol} {c.code}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 {activeCurrency.isSecondary && (
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center pt-1 border-t border-indigo-200/70">
@@ -15022,7 +15063,7 @@ export function SalesInvoiceStudio({
                       <input value={boeChallanNo} onChange={(e) => setBoeChallanNo(e.target.value)} placeholder="2065084134" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
                     <div>
                       <label className="block text-[10px] text-slate-600 font-semibold">MAWB / HAWB / BL No.</label>
                       <input value={boeBlNo} onChange={(e) => setBoeBlNo(e.target.value.toUpperCase())} placeholder="92163763420" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
@@ -15030,6 +15071,10 @@ export function SalesInvoiceStudio({
                     <div>
                       <label className="block text-[10px] text-slate-600 font-semibold">BL / AWB Date</label>
                       <input type="date" value={boeBlDate} onChange={(e) => setBoeBlDate(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono" />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-600 font-semibold">Container / Seal No.</label>
+                      <input value={containerSealNo} onChange={(e) => setContainerSealNo(e.target.value.toUpperCase())} placeholder="MSCU1234567" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono uppercase" />
                     </div>
                     <div>
                       <label className="block text-[10px] text-slate-600 font-semibold">IGM / OOC No.</label>
