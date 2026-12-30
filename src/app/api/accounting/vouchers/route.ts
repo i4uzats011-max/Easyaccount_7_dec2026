@@ -1720,6 +1720,8 @@ export async function POST(request: Request) {
         irn_signed_qr: vouchers.irn_signed_qr,
         voucher_sub_type: vouchers.voucher_sub_type,
         gst_return_section: vouchers.gst_return_section,
+        gst_amount: vouchers.gst_amount,
+        status: vouchers.status,
         txid: sql<string>`pg_current_xact_id()::text`,
       });
 
@@ -2514,6 +2516,32 @@ export async function POST(request: Request) {
     }
   }
 
+  // Permanent MCA Rule 11(g) Edit Log entry for every voucher creation
+  await appendTamperEvidentAuditLog({
+    tenantId: d.tenantId,
+    entityId: d.entityId,
+    actorUserId: user.id,
+    actorEmail: user.email || undefined,
+    action: "VOUCHER_CREATED",
+    resourceType: "VOUCHER",
+    resourceId: result.voucher.id,
+    voucherNumber: result.voucher.voucher_number,
+    partyName: d.partyName,
+    totalAmount: voucherTotalAmount,
+    summary: `Created ${d.voucherType} ${result.voucher.voucher_number} (${d.postingDate}) ₹${voucherTotalAmount.toFixed(2)} — ${d.partyName || "—"} [${result.voucher.status}]`,
+    before: null,
+    after: {
+      voucherNumber: result.voucher.voucher_number,
+      voucherType: d.voucherType,
+      postingDate: d.postingDate,
+      partyName: d.partyName,
+      supplierInvoiceNo: d.supplierInvoiceNo || "",
+      totalAmount: voucherTotalAmount.toFixed(2),
+      gstAmount: Number(result.voucher.gst_amount || 0).toFixed(2),
+      status: result.voucher.status,
+    },
+  });
+
   return NextResponse.json(
     {
       ok: true,
@@ -2631,6 +2659,8 @@ export async function PATCH(request: Request) {
       currency_code: vouchers.currency_code,
       exchange_rate: vouchers.exchange_rate,
       voucher_number: vouchers.voucher_number,
+      total_amount: vouchers.total_amount,
+      gst_amount: vouchers.gst_amount,
       bill_of_entry_no: vouchers.bill_of_entry_no,
       bill_of_entry_date: vouchers.bill_of_entry_date,
       supplier_invoice_no: vouchers.supplier_invoice_no,
@@ -3867,19 +3897,41 @@ export async function PATCH(request: Request) {
 
   await appendTamperEvidentAuditLog({
     tenantId: body.tenantId,
+    entityId: existingV.entity_id,
     actorUserId: user.id,
     actorEmail: user.email || undefined,
-    action: touchesFinancials ? "VOUCHER_ALTERED" : "VOUCHER_LOGISTICS_UPDATED",
+    action:
+      body.status === "CANCELLED" && existingV.status !== "CANCELLED"
+        ? "VOUCHER_CANCELLED"
+        : touchesFinancials
+          ? "VOUCHER_ALTERED"
+          : "VOUCHER_LOGISTICS_UPDATED",
     resourceType: "VOUCHER",
     resourceId: updated.id,
+    voucherNumber: updated.voucher_number,
+    partyName: updated.party_name || "",
+    totalAmount: updated.total_amount,
     summary: `${updated.voucher_type} ${updated.voucher_number} (${updated.posting_date}) ₹${updated.total_amount} [${updated.status}]${body.ewayBillNo ? ` • EWB:${body.ewayBillNo}` : ""}`,
+    before: {
+      voucherNumber: existingV.voucher_number,
+      postingDate: existingV.posting_date,
+      partyName: existingV.party_name || "",
+      supplierInvoiceNo: existingV.supplier_invoice_no || "",
+      totalAmount: existingV.total_amount,
+      gstAmount: existingV.gst_amount,
+      status: existingV.status,
+      narration: existingV.narration || "",
+    },
     after: {
       voucherNumber: updated.voucher_number,
       postingDate: updated.posting_date,
       partyName: updated.party_name,
+      supplierInvoiceNo: updated.supplier_invoice_no || "",
       totalAmount: updated.total_amount,
+      gstAmount: updated.gst_amount,
       status: updated.status,
       ewayBillNo: updated.eway_bill_no || "",
+      narration: updated.narration || "",
     },
   });
 
@@ -3952,12 +4004,71 @@ export async function DELETE(request: Request) {
     }
   }
 
+  const deletedSnapshot: Record<string, unknown> = {};
   const deletedAtomic = await db.transaction(async (tx) => {
     const locked = await tx.execute(
       sql`SELECT id, status FROM vouchers WHERE id = ${voucherId}::uuid AND tenant_id = ${tenantId}::uuid FOR UPDATE`
     );
     const lockedRow = locked.rows?.[0] as { id: string; status: string } | undefined;
     if (!lockedRow) return false;
+
+    // PERMANENT DELETION HISTORY: capture complete header + ALL lines BEFORE deleting!
+    const [fullVoucher] = await tx
+      .select()
+      .from(vouchers)
+      .where(and(eq(vouchers.id, voucherId), eq(vouchers.tenant_id, tenantId)))
+      .limit(1);
+    const [fullJl, fullInv, fullBills, fullBank] = await Promise.all([
+      tx.select().from(journalLines).where(and(eq(journalLines.voucher_id, voucherId), eq(journalLines.tenant_id, tenantId))),
+      tx.select().from(voucherInventoryLines).where(and(eq(voucherInventoryLines.voucher_id, voucherId), eq(voucherInventoryLines.tenant_id, tenantId))),
+      tx.select().from(billAllocations).where(and(eq(billAllocations.voucher_id, voucherId), eq(billAllocations.tenant_id, tenantId))),
+      tx.select().from(bankAllocations).where(and(eq(bankAllocations.voucher_id, voucherId), eq(bankAllocations.tenant_id, tenantId))),
+    ]);
+    if (fullVoucher) {
+      deletedSnapshot.voucherNumber = fullVoucher.voucher_number;
+      deletedSnapshot.voucherType = fullVoucher.voucher_type;
+      deletedSnapshot.postingDate = fullVoucher.posting_date;
+      deletedSnapshot.partyName = fullVoucher.party_name || "";
+      deletedSnapshot.partyGstin = fullVoucher.party_gstin || "";
+      deletedSnapshot.supplierInvoiceNo = fullVoucher.supplier_invoice_no || "";
+      deletedSnapshot.supplierInvoiceDate = fullVoucher.supplier_invoice_date || "";
+      deletedSnapshot.totalAmount = fullVoucher.total_amount;
+      deletedSnapshot.taxableAmount = fullVoucher.taxable_amount;
+      deletedSnapshot.gstAmount = fullVoucher.gst_amount;
+      deletedSnapshot.ewayBillNo = fullVoucher.eway_bill_no || "";
+      deletedSnapshot.irnNo = fullVoucher.irn_no || "";
+      deletedSnapshot.billOfEntryNo = fullVoucher.bill_of_entry_no || "";
+      deletedSnapshot.narration = fullVoucher.narration || "";
+      deletedSnapshot.status = fullVoucher.status;
+      deletedSnapshot.deletedByEmail = user.email || "";
+      deletedSnapshot.journalLines = fullJl.map((l) => ({
+        accountId: l.account_id,
+        debit: l.debit,
+        credit: l.credit,
+        description: l.description,
+        hsnCode: l.hsn_code,
+        gstRate: l.gst_rate,
+      }));
+      deletedSnapshot.inventoryLines = fullInv.map((l) => ({
+        itemName: l.item_name,
+        hsnCode: l.hsn_code,
+        qty: l.qty,
+        unit: l.unit_code,
+        rate: l.rate,
+        taxableAmount: l.taxable_amount,
+      }));
+      deletedSnapshot.billAllocations = fullBills.map((b) => ({
+        billName: b.bill_name,
+        billType: b.bill_type,
+        amount: b.amount,
+        drCr: b.dr_cr,
+      }));
+      deletedSnapshot.bankAllocations = fullBank.map((b) => ({
+        transactionType: b.transaction_type,
+        instrumentNo: b.instrument_no,
+        amount: b.amount,
+      }));
+    }
 
     // Reverse stock quantity impact for POSTED inventory movements before deleting
     if (lockedRow.status === "POSTED") {
@@ -4122,17 +4233,24 @@ export async function DELETE(request: Request) {
 
   await appendTamperEvidentAuditLog({
     tenantId,
+    entityId: existingV.entity_id,
     actorUserId: user.id,
     actorEmail: user.email || undefined,
     action: "VOUCHER_DELETED",
     resourceType: "VOUCHER",
     resourceId: existingV.id,
-    summary: `Deleted ${existingV.voucher_number} (dated ${existingV.posting_date}, prior status ${existingV.status})`,
-    before: {
-      voucherNumber: existingV.voucher_number,
-      postingDate: existingV.posting_date,
-      status: existingV.status,
-    },
+    voucherNumber: String(deletedSnapshot.voucherNumber || existingV.voucher_number),
+    partyName: String(deletedSnapshot.partyName || ""),
+    totalAmount: String(deletedSnapshot.totalAmount || "0"),
+    summary: `DELETED ${String(deletedSnapshot.voucherType || "VOUCHER")} ${existingV.voucher_number} (${existingV.posting_date}) ₹${String(deletedSnapshot.totalAmount || "0")} — Party: ${String(deletedSnapshot.partyName || "—")} [prior status ${existingV.status}, ${(Array.isArray(deletedSnapshot.journalLines) ? deletedSnapshot.journalLines.length : 0)} GL lines, ${(Array.isArray(deletedSnapshot.inventoryLines) ? deletedSnapshot.inventoryLines.length : 0)} items archived permanently]`,
+    before:
+      Object.keys(deletedSnapshot).length > 0
+        ? deletedSnapshot
+        : {
+            voucherNumber: existingV.voucher_number,
+            postingDate: existingV.posting_date,
+            status: existingV.status,
+          },
     after: null,
   });
 

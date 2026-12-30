@@ -31,6 +31,7 @@ import { decryptSecret, maskSecret } from "@/lib/crypto";
 import type { EntityFeatureFlags } from "@/lib/features";
 import { verifyGstinChecksum } from "@/lib/gstin-utils";
 import { evaluateStatutoryTaxAnd180DayExceptions } from "@/lib/tax-audit-exceptions";
+import { buildPresetPermissions, resolveMemberPermissions } from "@/lib/rbac-permissions";
 
 export const CORE_SAP_GL_ACCOUNTS = [
   { gl_code: "100100", name: "Cash in Hand", account_group: "ASSET", sub_group: "Cash-in-Hand" },
@@ -133,13 +134,7 @@ export async function ensureTenantAccess(
     return {
       tenant,
       role: "MASTER_ADMIN" as const,
-      permissions: {
-        entityId: null as string | null,
-        canCreate: true,
-        canPost: true,
-        canDelete: true,
-        canViewConsolidated: true,
-      },
+      permissions: buildPresetPermissions("FULL", null),
     };
   }
 
@@ -159,13 +154,7 @@ export async function ensureTenantAccess(
   return {
     tenant,
     role: member.role,
-    permissions: {
-      entityId: member.entity_id,
-      canCreate: member.can_create_voucher,
-      canPost: member.can_post_voucher,
-      canDelete: member.can_delete_voucher,
-      canViewConsolidated: member.can_view_consolidated,
-    },
+    permissions: resolveMemberPermissions(member),
   };
 }
 
@@ -247,7 +236,55 @@ export async function ensureErpSchemaReady() {
       pre.rows?.[0]?.has_invoice_qr_idx &&
       pre.rows?.[0]?.has_invoice_qr_cols
     ) {
-      erpSchemaEnsured = true;
+      // Permanent Append-Only Edit Log & Deletion History + Granular RBAC Columns + pg_trgm Fuzzy Search
+    try {
+      await pool.query(`
+        ALTER TABLE tenant_members ADD COLUMN IF NOT EXISTS display_name text NOT NULL DEFAULT '';
+        ALTER TABLE tenant_members ADD COLUMN IF NOT EXISTS access_preset text NOT NULL DEFAULT 'FULL';
+        ALTER TABLE tenant_members ADD COLUMN IF NOT EXISTS permissions_jsonb jsonb NOT NULL DEFAULT '{}'::jsonb;
+
+        CREATE TABLE IF NOT EXISTS erp_audit_edit_log (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+          entity_id uuid REFERENCES entities(id) ON DELETE SET NULL,
+          seq integer NOT NULL DEFAULT 0,
+          action text NOT NULL,
+          resource_type text NOT NULL,
+          resource_id text NOT NULL,
+          voucher_number text NOT NULL DEFAULT '',
+          party_name text NOT NULL DEFAULT '',
+          total_amount numeric(16,2) NOT NULL DEFAULT 0,
+          actor_user_id text NOT NULL DEFAULT '',
+          actor_email text NOT NULL DEFAULT '',
+          summary text NOT NULL DEFAULT '',
+          before_jsonb jsonb,
+          after_jsonb jsonb,
+          prev_hash text NOT NULL DEFAULT 'GENESIS',
+          entry_hash text NOT NULL DEFAULT '',
+          created_at timestamptz NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS idx_audit_edit_log_tenant_time
+          ON erp_audit_edit_log (tenant_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_audit_edit_log_tenant_action
+          ON erp_audit_edit_log (tenant_id, action, created_at DESC);
+
+        CREATE EXTENSION IF NOT EXISTS pg_trgm;
+        CREATE EXTENSION IF NOT EXISTS fuzzystrmatch;
+        CREATE EXTENSION IF NOT EXISTS unaccent;
+        CREATE INDEX IF NOT EXISTS idx_coa_name_trgm ON chart_of_accounts USING gin (name gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS idx_coa_glcode_trgm ON chart_of_accounts USING gin (gl_code gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS idx_parties_name_trgm ON party_profiles USING gin (name gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS idx_parties_gstin_trgm ON party_profiles USING gin (gstin gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS idx_items_name_trgm ON inventory_items USING gin (name gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS idx_items_hsn_trgm ON inventory_items USING gin (hsn_code gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS idx_vouchers_party_trgm ON vouchers USING gin (party_name gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS idx_vouchers_vchno_trgm ON vouchers USING gin (voucher_number gin_trgm_ops);
+      `);
+    } catch (rbacTrgmErr) {
+      console.warn("[ensureErpSchemaReady audit/trgm optional skip]", rbacTrgmErr instanceof Error ? rbacTrgmErr.message : rbacTrgmErr);
+    }
+
+    erpSchemaEnsured = true;
       return;
     }
     await pool.query(`
@@ -984,6 +1021,54 @@ export async function ensureErpSchemaReady() {
       `);
     } catch (vecErr) {
       console.warn("[ensureErpSchemaReady pgvector optional skip]", vecErr instanceof Error ? vecErr.message : vecErr);
+    }
+
+    // Permanent Append-Only Edit Log & Deletion History + Granular RBAC Columns + pg_trgm Fuzzy Search
+    try {
+      await pool.query(`
+        ALTER TABLE tenant_members ADD COLUMN IF NOT EXISTS display_name text NOT NULL DEFAULT '';
+        ALTER TABLE tenant_members ADD COLUMN IF NOT EXISTS access_preset text NOT NULL DEFAULT 'FULL';
+        ALTER TABLE tenant_members ADD COLUMN IF NOT EXISTS permissions_jsonb jsonb NOT NULL DEFAULT '{}'::jsonb;
+
+        CREATE TABLE IF NOT EXISTS erp_audit_edit_log (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+          entity_id uuid REFERENCES entities(id) ON DELETE SET NULL,
+          seq integer NOT NULL DEFAULT 0,
+          action text NOT NULL,
+          resource_type text NOT NULL,
+          resource_id text NOT NULL,
+          voucher_number text NOT NULL DEFAULT '',
+          party_name text NOT NULL DEFAULT '',
+          total_amount numeric(16,2) NOT NULL DEFAULT 0,
+          actor_user_id text NOT NULL DEFAULT '',
+          actor_email text NOT NULL DEFAULT '',
+          summary text NOT NULL DEFAULT '',
+          before_jsonb jsonb,
+          after_jsonb jsonb,
+          prev_hash text NOT NULL DEFAULT 'GENESIS',
+          entry_hash text NOT NULL DEFAULT '',
+          created_at timestamptz NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS idx_audit_edit_log_tenant_time
+          ON erp_audit_edit_log (tenant_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_audit_edit_log_tenant_action
+          ON erp_audit_edit_log (tenant_id, action, created_at DESC);
+
+        CREATE EXTENSION IF NOT EXISTS pg_trgm;
+        CREATE EXTENSION IF NOT EXISTS fuzzystrmatch;
+        CREATE EXTENSION IF NOT EXISTS unaccent;
+        CREATE INDEX IF NOT EXISTS idx_coa_name_trgm ON chart_of_accounts USING gin (name gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS idx_coa_glcode_trgm ON chart_of_accounts USING gin (gl_code gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS idx_parties_name_trgm ON party_profiles USING gin (name gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS idx_parties_gstin_trgm ON party_profiles USING gin (gstin gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS idx_items_name_trgm ON inventory_items USING gin (name gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS idx_items_hsn_trgm ON inventory_items USING gin (hsn_code gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS idx_vouchers_party_trgm ON vouchers USING gin (party_name gin_trgm_ops);
+        CREATE INDEX IF NOT EXISTS idx_vouchers_vchno_trgm ON vouchers USING gin (voucher_number gin_trgm_ops);
+      `);
+    } catch (rbacTrgmErr) {
+      console.warn("[ensureErpSchemaReady audit/trgm optional skip]", rbacTrgmErr instanceof Error ? rbacTrgmErr.message : rbacTrgmErr);
     }
 
     erpSchemaEnsured = true;

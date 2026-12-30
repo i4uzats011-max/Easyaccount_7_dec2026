@@ -9,6 +9,8 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
   ClipboardList,
   Download,
   Eye,
@@ -16,10 +18,13 @@ import {
   Lock,
   Package,
   Plus,
+  RefreshCw,
   Scale,
+  Search,
   TrendingUp,
   X,
 } from "lucide-react";
+import type { GranularPermissions } from "@/lib/rbac-permissions";
 import { UniversalReportDrilldownModal, type DrilldownTarget } from "./UniversalReportDrilldownModal";
 import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 import type { Entity, GlAccount, InventoryItem, InventoryMovement, Voucher } from "@/db/schema";
@@ -70,6 +75,7 @@ interface FinancialsAndRegistersPanelProps {
   balanceSheetLiabilitiesAndEquity?: Array<{ group: string; subGroup: string; name: string; amount: number }>;
   trialBalance?: Array<{ accountId: string; code: string; name: string; group: string; subGroup: string; debit: number; credit: number; closing: number }>;
   editLogEnabled?: boolean;
+  accessPermissions?: Partial<GranularPermissions>;
   activeRegTab?: RegisterSubTab;
   onChangeRegTab?: (tab: RegisterSubTab) => void;
   periodFrom?: string;
@@ -122,6 +128,7 @@ export function FinancialsAndRegistersPanel({
   balanceSheetLiabilitiesAndEquity = [],
   trialBalance = [],
   editLogEnabled = true,
+  accessPermissions,
   activeRegTab,
   onChangeRegTab,
   periodFrom,
@@ -133,7 +140,90 @@ export function FinancialsAndRegistersPanel({
   onCreateNote,
   onCreatedVoucher,
 }: FinancialsAndRegistersPanelProps) {
-  const [finTab, setFinTab] = useState<FinancialSubTab>("pnl_bs");
+  const canViewBs = accessPermissions?.canViewBalanceSheet !== false;
+  const canViewPnl = accessPermissions?.canViewPnl !== false;
+  const canViewCf = accessPermissions?.canViewCashFlow !== false;
+  const canViewAudit = accessPermissions?.canViewAuditLog !== false;
+  const [finTab, setFinTab] = useState<FinancialSubTab>(() =>
+    accessPermissions?.canViewPnl === false && accessPermissions?.canViewBalanceSheet === false
+      ? accessPermissions?.canViewCashFlow !== false
+        ? "cashflow"
+        : "working_capital"
+      : "pnl_bs"
+  );
+
+  // Permanent MCA Rule 11(g) Audit Edit Log & Deleted History state
+  interface PermanentAuditRow {
+    id?: string;
+    timestamp?: string;
+    created_at?: string;
+    actorEmail?: string;
+    actor_email?: string;
+    action?: string;
+    resourceType?: string;
+    resource_type?: string;
+    resourceId?: string;
+    resource_id?: string;
+    voucherNumber?: string;
+    voucher_number?: string;
+    partyName?: string;
+    party_name?: string;
+    totalAmount?: number | string;
+    total_amount?: number | string;
+    summary?: string;
+    before?: Record<string, unknown> | null;
+    after?: Record<string, unknown> | null;
+    before_jsonb?: Record<string, unknown> | null;
+    after_jsonb?: Record<string, unknown> | null;
+    entryHash?: string;
+    entry_hash?: string;
+  }
+  const [auditRows, setAuditRows] = useState<PermanentAuditRow[]>([]);
+  const [auditMeta, setAuditMeta] = useState<{
+    loading: boolean;
+    error: string | null;
+    deletedCount: number;
+    alteredCount: number;
+    chainIntact: boolean;
+    permanentStorageActive: boolean;
+  }>({ loading: false, error: null, deletedCount: 0, alteredCount: 0, chainIntact: true, permanentStorageActive: true });
+  const [auditFilter, setAuditFilter] = useState<"ALL" | "CREATED" | "ALTERED" | "DELETED" | "USERS">("ALL");
+  const [auditSearch, setAuditSearch] = useState("");
+  const [auditExpandedKey, setAuditExpandedKey] = useState<string | null>(null);
+  const [auditReloadSeq, setAuditReloadSeq] = useState(0);
+
+  useEffect(() => {
+    if (mode !== "financials" || finTab !== "edit_log" || !tenantId || !canViewAudit) return;
+    let cancelled = false;
+    queueMicrotask(() => setAuditMeta((m) => ({ ...m, loading: true, error: null })));
+    const sp = new URLSearchParams({ tenantId, limit: "500" });
+    if (auditFilter === "DELETED") sp.set("deletedOnly", "1");
+    if (auditSearch.trim()) sp.set("q", auditSearch.trim());
+    fetch(`/api/accounting/audit-log?${sp.toString()}`, { cache: "no-store" })
+      .then((r) => r.json().then((j) => ({ ok: r.ok, j })))
+      .then(({ ok, j }) => {
+        if (cancelled) return;
+        if (!ok || !j) {
+          setAuditMeta((m) => ({ ...m, loading: false, error: String(j?.error || "Failed to load audit log.") }));
+          return;
+        }
+        setAuditRows(Array.isArray(j.entries) ? j.entries : []);
+        setAuditMeta({
+          loading: false,
+          error: null,
+          deletedCount: Number(j.deletedCount || 0),
+          alteredCount: Number(j.alteredCount || 0),
+          chainIntact: j.chainIntegrity?.valid !== false,
+          permanentStorageActive: Boolean(j.permanentStorageActive ?? true),
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setAuditMeta((m) => ({ ...m, loading: false, error: "Network error loading audit log." }));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, finTab, tenantId, auditFilter, auditSearch, auditReloadSeq, canViewAudit]);
   const [drillTarget, setDrillTarget] = useState<DrilldownTarget | null>(null);
   const [bsShowOpening, setBsShowOpening] = useState(false);
   const [bsShowTxns, setBsShowTxns] = useState(true);
@@ -705,12 +795,12 @@ export function FinancialsAndRegistersPanel({
           <div className="bg-white border border-slate-200 rounded-xl p-2 shadow-sm flex flex-wrap gap-1.5 text-xs">
             {(
               [
-                ["cashflow", "Cash Flow Statement", Activity],
-                ["working_capital", "Working Capital & Ratios", TrendingUp],
-                ["pnl_bs", "Profit & Loss Snapshot", BookOpen],
-                ["standards", "Ind AS / IAS / Costing Standards", Scale],
-                ["edit_log", "Audit Edit Log (Rule 11(g))", History],
-              ] as const
+                ...(canViewCf ? [["cashflow", "Cash Flow Statement", Activity] as const] : []),
+                ["working_capital", "Working Capital & Ratios", TrendingUp] as const,
+                ...(canViewPnl || canViewBs ? [["pnl_bs", canViewPnl && canViewBs ? "P&L & Balance Sheet" : canViewPnl ? "Profit & Loss Snapshot" : "Balance Sheet Snapshot", BookOpen] as const] : []),
+                ["standards", "Ind AS / IAS / Costing Standards", Scale] as const,
+                ...(canViewAudit ? [["edit_log", "Edit Log & Deleted History", History] as const] : []),
+              ]
             ).map(([id, label, Icon]) => (
               <button
                 key={id}
@@ -1681,68 +1771,228 @@ export function FinancialsAndRegistersPanel({
             );
           })()}
 
-          {finTab === "edit_log" && (
-            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">MCA Rule 11(g) Audit Trail &amp; Edit Log</h3>
-                  <p className="text-slate-500">
-                    Status: {editLogEnabled ? "ACTIVE — Every Voucher Creation & Alteration Timestamped" : "Optional Edit Log OFF (Turn ON in F11 Features)"}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    downloadCsv(
-                      "audit-edit-log.csv",
-                      ["Voucher No", "Type", "Posting Date", "Party", "Amount", "Status", "Created By", "Timestamp"],
-                      entityVouchers.map((v) => [
-                        v.voucher_number,
-                        v.voucher_type,
-                        v.posting_date,
-                        v.party_name || "",
-                        v.total_amount,
-                        v.status,
-                        v.created_by || "system",
-                        v.created_at ? new Date(v.created_at).toISOString() : "",
-                      ])
-                    )
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white"
-                >
-                  <Download className="h-3.5 w-3.5" /> Export Audit Log CSV
-                </button>
-              </div>
-              <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-80">
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-slate-50 text-slate-600 uppercase text-[10px]">
-                    <tr>
-                      <th className="px-3 py-2">Voucher No.</th>
-                      <th className="px-3 py-2">Type</th>
-                      <th className="px-3 py-2">Party</th>
-                      <th className="px-3 py-2 text-right">Amount ₹</th>
-                      <th className="px-3 py-2">User / Actor</th>
-                      <th className="px-3 py-2">Timestamp</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {entityVouchers.slice(0, 50).map((v) => (
-                      <tr key={v.id} className="hover:bg-slate-50">
-                        <td className="px-3 py-2 font-mono font-bold text-[#4c3cce]">{v.voucher_number}</td>
-                        <td className="px-3 py-2 font-semibold">{v.voucher_type}</td>
-                        <td className="px-3 py-2">{v.party_name || "—"}</td>
-                        <td className="px-3 py-2 text-right font-mono">₹{fmt(Number(v.total_amount || 0))}</td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-slate-600">{v.created_by || "system"}</td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-slate-500">
-                          {v.created_at ? new Date(v.created_at).toLocaleString("en-IN") : v.posting_date}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+          {finTab === "edit_log" && !canViewAudit && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-5 text-xs text-amber-900">
+              Audit Edit Log &amp; Deleted History is restricted for your user profile. Ask your Admin to enable <strong>Edit Log &amp; Deleted History</strong> rights.
             </div>
           )}
+
+          {finTab === "edit_log" && canViewAudit && (() => {
+            const norm = auditRows.map((r, i) => {
+              const action = String(r.action || "").toUpperCase();
+              const ts = r.timestamp || r.created_at || "";
+              const actor = r.actorEmail || r.actor_email || "system";
+              const vch = r.voucherNumber || r.voucher_number || "";
+              const party = r.partyName || r.party_name || "";
+              const total = Number(r.totalAmount ?? r.total_amount ?? 0);
+              const before = r.before ?? r.before_jsonb ?? null;
+              const after = r.after ?? r.after_jsonb ?? null;
+              const key = r.id || `${action}-${ts}-${i}`;
+              const hash = r.entryHash || r.entry_hash || "";
+              return { key, action, ts, actor, vch, party, total, summary: r.summary || "", before, after, hash, resType: r.resourceType || r.resource_type || "" };
+            });
+            const filtered = norm.filter((r) => {
+              if (auditFilter === "CREATED" && !/CREATED|ENDORSED/.test(r.action)) return false;
+              if (auditFilter === "ALTERED" && !/ALTERED|UPDATED|CANCELLED/.test(r.action)) return false;
+              if (auditFilter === "DELETED" && !/DELETED/.test(r.action)) return false;
+              if (auditFilter === "USERS" && !/USER_|MEMBER_/.test(r.action)) return false;
+              return true;
+            });
+            return (
+              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-sm font-bold text-slate-900">Permanent Edit Log &amp; Deleted History (MCA Rule 11(g))</h3>
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold border ${auditMeta.chainIntact ? "bg-emerald-50 border-emerald-200 text-emerald-800" : "bg-rose-50 border-rose-200 text-rose-800"}`}>
+                        {auditMeta.chainIntact ? "SHA-256 Chain Intact" : "Chain Check Alert"}
+                      </span>
+                      {auditMeta.permanentStorageActive && (
+                        <span className="rounded-full px-2 py-0.5 text-[10px] font-bold border bg-indigo-50 border-indigo-200 text-indigo-800">
+                          Unlimited Archive Active
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-slate-500 mt-0.5">
+                      Status: {editLogEnabled ? "ACTIVE" : "Mandatory archive active"} — Every creation, alteration, user-rights change &amp; full deleted voucher snapshot is saved permanently.
+                      {" "}Altered: <strong>{auditMeta.alteredCount}</strong> • Deleted History: <strong className="text-rose-700">{auditMeta.deletedCount}</strong>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setAuditReloadSeq((s) => s + 1)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${auditMeta.loading ? "animate-spin" : ""}`} /> Refresh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadCsv(
+                          "permanent-audit-edit-log.csv",
+                          ["Timestamp", "Action", "Voucher No", "Party", "Amount", "Actor Email", "Summary", "SHA-256"],
+                          filtered.map((r) => [
+                            r.ts,
+                            r.action,
+                            r.vch,
+                            r.party,
+                            r.total.toFixed(2),
+                            r.actor,
+                            r.summary,
+                            r.hash,
+                          ])
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white"
+                    >
+                      <Download className="h-3.5 w-3.5" /> Export CSV
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        ["ALL", "All"],
+                        ["CREATED", "Created / Endorsed"],
+                        ["ALTERED", "Altered / Cancelled"],
+                        ["DELETED", `Deleted History (${auditMeta.deletedCount})`],
+                        ["USERS", "Users & Rights"],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setAuditFilter(id)}
+                        className={`rounded-full border px-3 py-1 text-[11px] font-semibold transition ${
+                          auditFilter === id
+                            ? id === "DELETED"
+                              ? "border-rose-500 bg-rose-600 text-white"
+                              : "border-[#4c3cce] bg-[#4c3cce] text-white"
+                            : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="relative w-full sm:w-64">
+                    <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2" />
+                    <input
+                      value={auditSearch}
+                      onChange={(e) => setAuditSearch(e.target.value)}
+                      placeholder="Filter voucher, party, user..."
+                      className="w-full rounded-lg border border-slate-300 pl-8 pr-2.5 py-1.5 text-xs focus:outline-none focus:border-[#4c3cce]"
+                    />
+                  </div>
+                </div>
+
+                {auditMeta.error && (
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-800">{auditMeta.error}</div>
+                )}
+
+                <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-[420px]">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] sticky top-0 z-10">
+                      <tr>
+                        <th className="px-3 py-2">Action</th>
+                        <th className="px-3 py-2">Voucher / Ref</th>
+                        <th className="px-3 py-2">Party / Summary</th>
+                        <th className="px-3 py-2 text-right">Amount ₹</th>
+                        <th className="px-3 py-2">Actor (User ID)</th>
+                        <th className="px-3 py-2">Timestamp</th>
+                        <th className="px-3 py-2 text-right">Snapshot</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {auditMeta.loading && filtered.length === 0 && (
+                        <tr>
+                          <td colSpan={7} className="px-3 py-6 text-center text-slate-500">Loading permanent audit trail...</td>
+                        </tr>
+                      )}
+                      {!auditMeta.loading && filtered.length === 0 && (
+                        <tr>
+                          <td colSpan={7} className="px-3 py-6 text-center text-slate-500">
+                            No matching audit records found for this filter.
+                          </td>
+                        </tr>
+                      )}
+                      {filtered.map((r) => {
+                        const isDel = /DELETED/.test(r.action);
+                        const isAlt = /ALTERED|UPDATED|CANCELLED/.test(r.action);
+                        const isOpen = auditExpandedKey === r.key;
+                        const badgeCls = isDel
+                          ? "bg-rose-50 border-rose-200 text-rose-800"
+                          : isAlt
+                            ? "bg-amber-50 border-amber-200 text-amber-900"
+                            : /USER_/.test(r.action)
+                              ? "bg-sky-50 border-sky-200 text-sky-900"
+                              : "bg-emerald-50 border-emerald-200 text-emerald-800";
+                        return (
+                          <tr key={r.key} className={isDel ? "bg-rose-50/30 hover:bg-rose-50/60" : "hover:bg-slate-50"}>
+                            <td className="px-3 py-2 align-top">
+                              <span className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-bold ${badgeCls}`}>
+                                {r.action}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2 font-mono font-bold text-[#4c3cce] align-top">{r.vch || r.resType || "—"}</td>
+                            <td className="px-3 py-2 align-top max-w-xs">
+                              <div className="font-semibold text-slate-900 truncate">{r.party || r.summary || "—"}</div>
+                              {r.party && r.summary && (
+                                <div className="text-[10.5px] text-slate-500 line-clamp-1">{r.summary}</div>
+                              )}
+                              {isOpen && (
+                                <div className="mt-2 rounded-lg border border-slate-300 bg-slate-950 text-slate-100 p-2.5 text-[10px] font-mono overflow-x-auto max-h-60 space-y-2">
+                                  {r.before && (
+                                    <div>
+                                      <div className="text-rose-300 font-bold uppercase mb-0.5">
+                                        {isDel ? "Full Deleted Snapshot (Preserved Forever)" : "Before"}
+                                      </div>
+                                      <pre className="whitespace-pre-wrap break-words">{JSON.stringify(r.before, null, 2)}</pre>
+                                    </div>
+                                  )}
+                                  {r.after && (
+                                    <div>
+                                      <div className="text-emerald-300 font-bold uppercase mb-0.5">After</div>
+                                      <pre className="whitespace-pre-wrap break-words">{JSON.stringify(r.after, null, 2)}</pre>
+                                    </div>
+                                  )}
+                                  {r.hash && <div className="text-slate-400">SHA-256: {r.hash}</div>}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono align-top">
+                              {r.total > 0 ? `₹${fmt(r.total)}` : "—"}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-[11px] text-slate-700 align-top">{r.actor}</td>
+                            <td className="px-3 py-2 font-mono text-[11px] text-slate-500 align-top whitespace-nowrap">
+                              {r.ts ? new Date(r.ts).toLocaleString("en-IN") : "—"}
+                            </td>
+                            <td className="px-3 py-2 text-right align-top">
+                              {(r.before || r.after) ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setAuditExpandedKey(isOpen ? null : r.key)}
+                                  className="inline-flex items-center gap-0.5 rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-100"
+                                >
+                                  {isOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                                  {isOpen ? "Hide" : "View"}
+                                </button>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 

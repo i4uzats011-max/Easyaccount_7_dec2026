@@ -71,6 +71,7 @@ import type {
 import { authClient } from "@/lib/auth/client";
 import { ChangePasswordControl } from "@/components/ChangePasswordModal";
 import { VoucherAlterationModal } from "@/components/VoucherAlterationModal";
+import { UserAccessManagerCard } from "@/components/UserAccessManagerCard";
 import {
   parseEntityFeatures,
   requiresMandatoryEditLog,
@@ -203,7 +204,7 @@ interface WorkspacePayload {
   activeTenant: Tenant | null;
   access?: {
     role: string;
-    permissions: {
+    permissions: Partial<import("@/lib/rbac-permissions").GranularPermissions> & {
       entityId: string | null;
       canCreate: boolean;
       canPost: boolean;
@@ -972,6 +973,95 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
   const [showGatewaySearch, setShowGatewaySearch] = useState(false);
   const [gatewayQuery, setGatewayQuery] = useState("");
+  const [fuzzyBusy, setFuzzyBusy] = useState(false);
+  const [endorsingKey, setEndorsingKey] = useState<string | null>(null);
+  const [fuzzyRes, setFuzzyRes] = useState<{
+    latencyMs: number;
+    engine: string;
+    ledgers: Array<{ id: string; entity_id: string | null; company_code: string | null; name: string; gl_code: string | null; account_group: string; sub_group: string | null; scorePct: number; inActiveEntity: boolean }>;
+    parties: Array<{ id: string; entity_id: string | null; company_code: string | null; name: string; gstin: string | null; party_type: string | null; scorePct: number; inActiveEntity: boolean }>;
+    items: Array<{ id: string; entity_id: string | null; company_code: string | null; name: string; sku: string | null; hsn_code: string | null; qty: number; unit: string | null; gst_rate: string | null; scorePct: number; inActiveEntity: boolean }>;
+    vouchers: Array<{ id: string; entity_id: string | null; company_code: string | null; voucher_number: string; voucher_type: string; posting_date: string; party_name: string | null; total_amount: number; status: string; scorePct: number }>;
+  } | null>(null);
+
+  useEffect(() => {
+    const tid = data.activeTenant?.id;
+    const q = gatewayQuery.trim();
+    if (!showGatewaySearch || !tid || q.length < 2) {
+      setFuzzyRes(null);
+      setFuzzyBusy(false);
+      return;
+    }
+    const ctrl = new AbortController();
+    const activeEnt = selectedEntityId && selectedEntityId !== "ALL" ? selectedEntityId : voucherEntityId || "";
+    const timer = setTimeout(() => {
+      setFuzzyBusy(true);
+      const sp = new URLSearchParams({ tenantId: tid, q, includeSiblings: "1" });
+      if (activeEnt) sp.set("activeEntityId", activeEnt);
+      fetch(`/api/accounting/fuzzy-search?${sp.toString()}`, { signal: ctrl.signal, cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => {
+          if (j?.ok) {
+            setFuzzyRes({
+              latencyMs: Number(j.latencyMs || 0),
+              engine: String(j.engine || "pg_trgm"),
+              ledgers: Array.isArray(j.ledgers) ? j.ledgers : [],
+              parties: Array.isArray(j.parties) ? j.parties : [],
+              items: Array.isArray(j.items) ? j.items : [],
+              vouchers: Array.isArray(j.vouchers) ? j.vouchers : [],
+            });
+          }
+        })
+        .catch(() => {})
+        .finally(() => setFuzzyBusy(false));
+    }, 180);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [showGatewaySearch, gatewayQuery, data.activeTenant?.id, selectedEntityId, voucherEntityId]);
+
+  const handleEndorseMaster = async (kind: "LEDGER" | "ITEM", sourceId: string, name: string) => {
+    const tid = data.activeTenant?.id;
+    const targetEntityId =
+      selectedEntityId && selectedEntityId !== "ALL"
+        ? selectedEntityId
+        : currentVoucherEntity?.id || entities[0]?.id || "";
+    if (!tid || !targetEntityId) {
+      setErrorBanner("Select a target company first to endorse this master.");
+      return;
+    }
+    setEndorsingKey(`${kind}:${sourceId}`);
+    setErrorBanner(null);
+    try {
+      const res = await fetch("/api/accounting/endorse-master", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenantId: tid, targetEntityId, kind, sourceId }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok || !j?.ok) {
+        setErrorBanner(formatApiError(j, "Failed to endorse master."));
+        return;
+      }
+      const targetName = j.targetCompanyCode || entityMap.get(targetEntityId)?.company_code || "active company";
+      setStatusBanner(
+        j.alreadyExists
+          ? `${kind === "LEDGER" ? "Ledger" : "Item"} "${name}" already exists in ${targetName}.`
+          : `Endorsed ${kind === "LEDGER" ? "Ledger" : "Item"} "${name}" into ${targetName} (same tenant).`
+      );
+      await reloadWorkspace(tid, selectedEntityId, reportFromDate, reportToDate);
+      if (kind === "LEDGER" && j.master?.id) {
+        setLedgerViewer({ kind: "LEDGER", name, accountId: String(j.master.id) });
+        setShowGatewaySearch(false);
+        setGatewayQuery("");
+      }
+    } catch (e) {
+      setErrorBanner(e instanceof Error ? e.message : "Network error endorsing master.");
+    } finally {
+      setEndorsingKey(null);
+    }
+  };
   const [ledgerMasterSearch, setLedgerMasterSearch] = useState("");
   const [showEditLogModal, setShowEditLogModal] = useState(false);
   const [editLogTargetVoucher, setEditLogTargetVoucher] = useState<Voucher | null>(null);
@@ -2981,11 +3071,21 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         group: "Core Statements",
                         items: [
                           { key: "trial_balance", label: "Trial Balance", run: () => { setReportsViewMode("hub"); setDisplayReportId("trial_balance"); }, activeSub: reportsViewMode === "hub" && displayReportId === "trial_balance" },
-                          { key: "balance_sheet", label: "Balance Sheet", run: () => { setReportsViewMode("classic"); setTimeout(() => document.getElementById("balance-sheet-section")?.scrollIntoView({ behavior: "smooth", block: "start" }), 80); }, activeSub: reportsViewMode === "classic" },
-                          { key: "finalization_tab", label: "BS Finalization & Notes ↗", run: () => { if (typeof window !== "undefined") window.open(`/finalization?tenantId=${encodeURIComponent(data.activeTenant?.id || "")}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`, "_blank", "noopener,noreferrer"); }, activeSub: false },
-                          { key: "pnl_account", label: "Profit & Loss A/c", run: () => { setReportsViewMode("classic"); setTimeout(() => document.getElementById("pnl-account-section")?.scrollIntoView({ behavior: "smooth", block: "start" }), 80); }, activeSub: reportsViewMode === "classic" },
-                          { key: "cash_flow", label: "Cash Flow Statement", run: () => { setReportsViewMode("hub"); setDisplayReportId("cash_flow"); }, activeSub: reportsViewMode === "hub" && displayReportId === "cash_flow" },
-                          { key: "funds_flow", label: "Funds Flow Statement", run: () => { setReportsViewMode("hub"); setDisplayReportId("funds_flow"); }, activeSub: reportsViewMode === "hub" && displayReportId === "funds_flow" },
+                          ...(data.access?.permissions?.canViewBalanceSheet !== false
+                            ? [
+                                { key: "balance_sheet", label: "Balance Sheet", run: () => { setReportsViewMode("classic"); setTimeout(() => document.getElementById("balance-sheet-section")?.scrollIntoView({ behavior: "smooth", block: "start" }), 80); }, activeSub: reportsViewMode === "classic" },
+                                { key: "finalization_tab", label: "BS Finalization & Notes ↗", run: () => { if (typeof window !== "undefined") window.open(`/finalization?tenantId=${encodeURIComponent(data.activeTenant?.id || "")}&entityId=${encodeURIComponent(selectedEntityId || "ALL")}`, "_blank", "noopener,noreferrer"); }, activeSub: false },
+                              ]
+                            : []),
+                          ...(data.access?.permissions?.canViewPnl !== false
+                            ? [{ key: "pnl_account", label: "Profit & Loss A/c", run: () => { setReportsViewMode("classic"); setTimeout(() => document.getElementById("pnl-account-section")?.scrollIntoView({ behavior: "smooth", block: "start" }), 80); }, activeSub: reportsViewMode === "classic" }]
+                            : []),
+                          ...(data.access?.permissions?.canViewCashFlow !== false
+                            ? [
+                                { key: "cash_flow", label: "Cash Flow Statement", run: () => { setReportsViewMode("hub"); setDisplayReportId("cash_flow"); }, activeSub: reportsViewMode === "hub" && displayReportId === "cash_flow" },
+                                { key: "funds_flow", label: "Funds Flow Statement", run: () => { setReportsViewMode("hub"); setDisplayReportId("funds_flow"); }, activeSub: reportsViewMode === "hub" && displayReportId === "funds_flow" },
+                              ]
+                            : []),
                           { key: "executive", label: "Executive Analytics & Audit", run: () => setReportsViewMode("executive"), activeSub: reportsViewMode === "executive" },
                           { key: "day_book", label: "Day Book", run: () => { setReportsViewMode("hub"); setDisplayReportId("day_book"); }, activeSub: reportsViewMode === "hub" && displayReportId === "day_book" },
                           { key: "account_books", label: "Ledger & Group Books", run: () => { setReportsViewMode("hub"); setDisplayReportId("account_books"); }, activeSub: reportsViewMode === "hub" && displayReportId === "account_books" },
@@ -6257,6 +6357,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     closing: Number(r.netBalance || 0),
                   }))}
                   editLogEnabled={tenantModuleSummary.editLog}
+                  accessPermissions={data.access?.permissions}
                   activeRegTab={regSubSection}
                   onChangeRegTab={setRegSubSection}
                   orderProcessingEnabled={tenantModuleSummary.orderProcessing}
@@ -7237,89 +7338,20 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 </div>
               )}
 
-              {/* Staff / Role Access */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-slate-900">Team &amp; Co-Admin Access (RBAC)</h3>
-                  <span className="text-[11px] text-slate-500">
-                    Authorized users sign in with their own credentials; owner can revoke anytime.
-                  </span>
-                </div>
-                <form onSubmit={handleAssignMember} className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
-                  <input
-                    required
-                    type="email"
-                    value={memberEmail}
-                    onChange={(e) => setMemberEmail(e.target.value)}
-                    placeholder="Staff / Co-Admin email..."
-                    className="rounded-lg border border-slate-300 px-3 py-2"
-                  />
-                  <select
-                    value={memberRole}
-                    onChange={(e) => setMemberRole(e.target.value as typeof memberRole)}
-                    className="rounded-lg border border-slate-300 px-3 py-2"
-                  >
-                    <option value="DATA_ENTRY">Billing / Data Entry</option>
-                    <option value="BRANCH_MANAGER">Manager</option>
-                    <option value="AUDITOR">Accountant / Auditor</option>
-                    <option value="MASTER_ADMIN">Co-Admin (MASTER_ADMIN)</option>
-                  </select>
-                  <select
-                    value={memberEntityId}
-                    onChange={(e) => setMemberEntityId(e.target.value)}
-                    className="rounded-lg border border-slate-300 px-3 py-2"
-                  >
-                    <option value="">All Companies (Master)</option>
-                    {entities.map((e) => (
-                      <option key={e.id} value={e.id}>
-                        {e.name}
-                      </option>
-                    ))}
-                  </select>
-                  <button type="submit" disabled={busy} className="rounded-lg bg-[#4c3cce] text-white font-semibold py-2">
-                    Authorize / Update Role
-                  </button>
-                </form>
-
-                {(data.workspace?.members ?? []).length > 0 && (
-                  <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-slate-50/60 text-xs">
-                    {(data.workspace?.members ?? []).map((m) => {
-                      const isPrimaryOwner = Boolean(
-                        m.user_id && data.activeTenant && m.user_id === data.activeTenant.owner_user_id
-                      );
-                      const scopedEntity = m.entity_id ? entityMap.get(m.entity_id) : null;
-                      return (
-                        <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono font-semibold text-slate-900">{m.user_email}</span>
-                            <span className="rounded bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
-                              {m.role}
-                            </span>
-                            <span className="text-[11px] text-slate-500">
-                              {scopedEntity ? scopedEntity.name : "All Companies"}
-                            </span>
-                            {isPrimaryOwner && (
-                              <span className="rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
-                                Primary Owner
-                              </span>
-                            )}
-                          </div>
-                          {!isPrimaryOwner && data.access?.role === "MASTER_ADMIN" && (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => handleRevokeMember(m.id, m.user_email)}
-                              className="rounded border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
-                            >
-                              Revoke Access
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              {/* Multi-User Individual Login IDs, Passwords & Granular Rights (RBAC) */}
+              <UserAccessManagerCard
+                tenantId={data.activeTenant.id}
+                entities={entities}
+                canManage={
+                  data.access?.role === "MASTER_ADMIN" ||
+                  Boolean(data.access?.permissions?.canManageUsers)
+                }
+                onStatus={(m) => {
+                  setStatusBanner(m);
+                  if (data.activeTenant?.id) void reloadWorkspace(data.activeTenant.id, selectedEntityId, reportFromDate, reportToDate);
+                }}
+                onError={(m) => setErrorBanner(m)}
+              />
             </div>
           )}
 
@@ -8430,61 +8462,215 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               </kbd>
             </div>
             <div className="max-h-96 overflow-y-auto divide-y divide-slate-100">
-              {/* Live Fuzzy Ledger Matches directly inside Alt+G Go-To! */}
+              {/* Live PostgreSQL pg_trgm Fuzzy Search (Ledgers, Parties, Stock Items, Vouchers) + Same-Tenant Endorsement */}
               {gatewayQuery.trim().length >= 2 && (() => {
                 const q = gatewayQuery.trim();
                 const allAccs = data.workspace?.chartOfAccounts ?? [];
-                const hits = allAccs
+                const activeEnt = selectedEntityId && selectedEntityId !== "ALL" ? selectedEntityId : "";
+                const localHits = allAccs
                   .map((a) => ({
                     a,
                     s: fuzzyScoreText(q, a.name, `${a.gl_code || ""} ${a.sub_group || ""} ${a.parent_group_name || ""} ${a.account_group || ""}`),
                   }))
                   .filter((x) => x.s > 0)
                   .sort((x, y) => y.s - x.s || x.a.name.localeCompare(y.a.name))
-                  .slice(0, 15);
-                if (hits.length === 0) return null;
+                  .slice(0, 8);
+                const ledgers = fuzzyRes?.ledgers?.length
+                  ? fuzzyRes.ledgers
+                  : localHits.map(({ a, s }) => ({
+                      id: a.id,
+                      entity_id: a.entity_id,
+                      company_code: a.entity_id ? entityMap.get(a.entity_id)?.company_code || null : null,
+                      name: a.name,
+                      gl_code: a.gl_code,
+                      account_group: a.account_group,
+                      sub_group: a.sub_group,
+                      scorePct: Math.min(100, Math.round(s)),
+                      inActiveEntity: !activeEnt || a.entity_id === activeEnt,
+                    }));
+                const parties = fuzzyRes?.parties ?? [];
+                const items = fuzzyRes?.items ?? [];
+                const vouchers = fuzzyRes?.vouchers ?? [];
                 return (
-                  <div className="bg-indigo-50/40">
-                    <div className="px-4 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[#4c3cce] flex items-center justify-between">
-                      <span>Matching Ledgers (Fuzzy — {hits.length})</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveTab("financials");
-                          setReportsViewMode("hub");
-                          setDisplayReportId("all_ledgers");
-                          setShowGatewaySearch(false);
-                        }}
-                        className="underline"
-                      >
-                        Open All Ledgers →
-                      </button>
+                  <div className="divide-y divide-slate-100">
+                    <div className="bg-slate-900 text-white px-4 py-1.5 text-[10px] font-semibold flex items-center justify-between">
+                      <span>
+                        pg_trgm Typo-Tolerant Search {fuzzyRes ? `• ${fuzzyRes.latencyMs}ms` : ""}
+                        {fuzzyBusy ? " • Searching..." : ""}
+                      </span>
+                      <span className="text-slate-300">
+                        <span className="text-emerald-300">● Active Co.</span> • <span className="text-slate-400">● Sibling (Click Endorse)</span> • <span className="text-rose-300">● Neg Stock</span>
+                      </span>
                     </div>
-                    {hits.map(({ a }) => {
-                      const entCode = a.entity_id ? entityMap.get(a.entity_id)?.company_code || "" : "";
-                      return (
-                        <button
-                          key={a.id}
-                          type="button"
-                          onClick={() => {
-                            setLedgerViewer({ kind: "LEDGER", name: a.name, accountId: a.id });
-                            setShowGatewaySearch(false);
-                            setGatewayQuery("");
-                          }}
-                          className="w-full px-4 py-2 text-left hover:bg-indigo-100/70 flex items-center justify-between gap-2 border-t border-indigo-100/60"
-                        >
-                          <div className="min-w-0">
-                            <div className="font-bold text-slate-900 truncate">{a.name}</div>
-                            <div className="text-[10px] text-slate-500 truncate">
-                              {a.sub_group || a.account_group}{a.gl_code ? ` • ${a.gl_code}` : ""}
+
+                    {ledgers.length > 0 && (
+                      <div className="bg-indigo-50/30">
+                        <div className="px-4 py-1 text-[10px] font-bold uppercase tracking-wider text-[#4c3cce] flex items-center justify-between">
+                          <span>Ledgers ({ledgers.length})</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveTab("financials");
+                              setReportsViewMode("hub");
+                              setDisplayReportId("all_ledgers");
+                              setShowGatewaySearch(false);
+                            }}
+                            className="underline"
+                          >
+                            All Ledgers →
+                          </button>
+                        </div>
+                        {ledgers.map((l) => {
+                          const canEndorse = !l.inActiveEntity && Boolean(activeEnt);
+                          const rowBusy = endorsingKey === `LEDGER:${l.id}`;
+                          return (
+                            <button
+                              key={l.id}
+                              type="button"
+                              disabled={rowBusy}
+                              onClick={() => {
+                                if (canEndorse) {
+                                  void handleEndorseMaster("LEDGER", l.id, l.name);
+                                } else {
+                                  setLedgerViewer({ kind: "LEDGER", name: l.name, accountId: l.id });
+                                  setShowGatewaySearch(false);
+                                  setGatewayQuery("");
+                                }
+                              }}
+                              className="w-full px-4 py-2 text-left hover:bg-indigo-100/70 flex items-center justify-between gap-2 border-t border-indigo-100/50"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-bold text-slate-900 truncate flex items-center gap-1.5">
+                                  <span className={`h-2 w-2 rounded-full shrink-0 ${l.inActiveEntity ? "bg-emerald-500" : "bg-slate-400"}`} />
+                                  <span className="truncate">{l.name}</span>
+                                </div>
+                                <div className="text-[10px] text-slate-500 truncate pl-3.5">
+                                  {l.sub_group || l.account_group}{l.gl_code ? ` • ${l.gl_code}` : ""} • {l.scorePct}% match
+                                </div>
+                              </div>
+                              <span
+                                className={`rounded border px-2 py-0.5 text-[10px] font-mono font-bold shrink-0 ${
+                                  canEndorse
+                                    ? "bg-slate-100 border-slate-300 text-slate-700"
+                                    : "bg-emerald-50 border-emerald-200 text-emerald-800"
+                                }`}
+                              >
+                                {rowBusy ? "Endorsing..." : canEndorse ? `${l.company_code || "Sibling"} • Endorse` : l.company_code || "ACTIVE"}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {items.length > 0 && (
+                      <div className="bg-emerald-50/20">
+                        <div className="px-4 py-1 text-[10px] font-bold uppercase tracking-wider text-emerald-800">
+                          Stock Items ({items.length})
+                        </div>
+                        {items.map((it) => {
+                          const canEndorse = !it.inActiveEntity && Boolean(activeEnt);
+                          const effQty = it.inActiveEntity ? Number(it.qty || 0) : 0;
+                          const badgeCls = !it.inActiveEntity || effQty === 0
+                            ? "bg-slate-100 border-slate-300 text-slate-600"
+                            : effQty < 0
+                              ? "bg-rose-50 border-rose-300 text-rose-800"
+                              : "bg-emerald-50 border-emerald-300 text-emerald-800";
+                          const rowBusy = endorsingKey === `ITEM:${it.id}`;
+                          return (
+                            <button
+                              key={it.id}
+                              type="button"
+                              disabled={rowBusy}
+                              onClick={() => {
+                                if (canEndorse) {
+                                  void handleEndorseMaster("ITEM", it.id, it.name);
+                                } else {
+                                  setActiveTab("inventory");
+                                  setShowGatewaySearch(false);
+                                }
+                              }}
+                              className="w-full px-4 py-2 text-left hover:bg-emerald-50 flex items-center justify-between gap-2 border-t border-slate-100"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-bold text-slate-900 truncate">{it.name}</div>
+                                <div className="text-[10px] text-slate-500 truncate">
+                                  HSN: {it.hsn_code || "—"} • GST {Number(it.gst_rate || 0)}% • {it.scorePct}% match
+                                </div>
+                              </div>
+                              <span className={`rounded border px-2 py-0.5 text-[10px] font-mono font-bold shrink-0 ${badgeCls}`}>
+                                {rowBusy
+                                  ? "Endorsing..."
+                                  : canEndorse
+                                    ? `0 ${it.unit || "PCS"} • Endorse (${it.company_code || "Grp"})`
+                                    : `${effQty.toLocaleString("en-IN")} ${it.unit || "PCS"}`}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {parties.length > 0 && (
+                      <div className="bg-sky-50/20">
+                        <div className="px-4 py-1 text-[10px] font-bold uppercase tracking-wider text-sky-800">
+                          Parties ({parties.length})
+                        </div>
+                        {parties.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => {
+                              openPartyLedgerViewer(p.name);
+                              setShowGatewaySearch(false);
+                              setGatewayQuery("");
+                            }}
+                            className="w-full px-4 py-2 text-left hover:bg-sky-50 flex items-center justify-between gap-2 border-t border-slate-100"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900 truncate">{p.name}</div>
+                              <div className="text-[10px] font-mono text-slate-500 truncate">
+                                {p.gstin || "Unregistered"} • {p.party_type || "PARTY"} • {p.scorePct}% match
+                              </div>
                             </div>
-                          </div>
-                          <span className="rounded bg-white border border-indigo-200 px-2 py-0.5 text-[10px] font-mono font-semibold text-[#4c3cce] shrink-0">
-                            {entCode || "LEDGER"}
-                          </span>
-                        </button>
-                      );
-                    })}
+                            <span className="rounded bg-white border border-sky-200 px-2 py-0.5 text-[10px] font-mono text-sky-800 shrink-0">
+                              {p.company_code || "PARTY"}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {vouchers.length > 0 && (
+                      <div className="bg-amber-50/20">
+                        <div className="px-4 py-1 text-[10px] font-bold uppercase tracking-wider text-amber-900">
+                          Vouchers ({vouchers.length})
+                        </div>
+                        {vouchers.map((v) => (
+                          <button
+                            key={v.id}
+                            type="button"
+                            onClick={() => {
+                              setRecentInspectModal({ voucherId: v.id, mode: "view" });
+                              setShowGatewaySearch(false);
+                            }}
+                            className="w-full px-4 py-2 text-left hover:bg-amber-50 flex items-center justify-between gap-2 border-t border-slate-100"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900 truncate">
+                                <span className="font-mono text-[#4c3cce]">{v.voucher_number}</span> • {v.party_name || v.voucher_type}
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                {v.voucher_type} • {v.posting_date} • {v.status} • {v.scorePct}% match
+                              </div>
+                            </div>
+                            <span className="font-mono font-bold text-slate-900 shrink-0">
+                              ₹{fmt(Number(v.total_amount || 0))}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 );
               })()}

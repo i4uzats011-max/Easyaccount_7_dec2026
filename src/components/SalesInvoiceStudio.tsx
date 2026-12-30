@@ -16920,6 +16920,8 @@ export function SalesInvoiceStudio({
                     {list.map((it, idx) => {
                       const isHi = idx === safeIdx;
                       const m = getItemDisplayMetrics(it);
+                      const isSiblingItem = Boolean(currentEntity?.id && it.entity_id && it.entity_id !== currentEntity.id);
+                      const effQty = isSiblingItem ? 0 : m.primaryQty;
                       return (
                       <div
                         key={it.id}
@@ -16956,13 +16958,19 @@ export function SalesInvoiceStudio({
                               </div>
                               <div className="shrink-0 text-right font-mono leading-tight min-w-[78px]">
                                 <div className={`font-extrabold text-[11px] ${
-                                  m.primaryQty < 0
+                                  effQty < 0
                                     ? isHi ? "text-rose-200" : "text-rose-700"
-                                    : isHi ? "text-emerald-200" : "text-emerald-700"
+                                    : effQty === 0
+                                      ? isHi ? "text-slate-200" : "text-slate-500"
+                                      : isHi ? "text-emerald-200" : "text-emerald-700"
                                 }`}>
-                                  {m.primaryQty.toLocaleString("en-IN", { maximumFractionDigits: 3 })} {m.primaryUnit}
+                                  {effQty.toLocaleString("en-IN", { maximumFractionDigits: 3 })} {m.primaryUnit}
                                 </div>
-                                {m.altQtyText ? (
+                                {isSiblingItem ? (
+                                  <div className={`text-[9px] font-semibold mt-0.5 ${isHi ? "text-slate-200" : "text-slate-500"}`}>
+                                    Group • Endorse
+                                  </div>
+                                ) : m.altQtyText ? (
                                   <div className={`text-[9.5px] font-semibold mt-0.5 ${isHi ? "text-amber-200" : "text-indigo-700"}`}>
                                     {m.altQtyText}
                                   </div>

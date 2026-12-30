@@ -99,10 +99,39 @@ export const tenantMembers = pgTable("tenant_members", {
   user_id: text("user_id"),
   user_email: text("user_email").notNull(),
   role: text("role").notNull().default("MASTER_ADMIN"), // MASTER_ADMIN | BRANCH_MANAGER | DATA_ENTRY | AUDITOR
+  display_name: text("display_name").notNull().default(""),
+  access_preset: text("access_preset").notNull().default("FULL"), // FULL | ENTRY_POST | ENTRY_ONLY | VIEW_ONLY | CUSTOM
   can_create_voucher: boolean("can_create_voucher").notNull().default(true),
   can_post_voucher: boolean("can_post_voucher").notNull().default(true),
   can_delete_voucher: boolean("can_delete_voucher").notNull().default(false),
   can_view_consolidated: boolean("can_view_consolidated").notNull().default(true),
+  permissions_jsonb: jsonb("permissions_jsonb").$type<Record<string, unknown>>().notNull().default({}),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Permanent Append-Only Audit Trail, Edit Log & Deleted Entry History (MCA Rule 11(g), NO row cap!)
+ */
+export const erpAuditEditLog = pgTable("erp_audit_edit_log", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id").references(() => entities.id, { onDelete: "set null" }),
+  seq: integer("seq").notNull().default(0),
+  action: text("action").notNull(), // VOUCHER_CREATED | VOUCHER_ALTERED | VOUCHER_DELETED | VOUCHER_CANCELLED | USER_CREATED | USER_PERMISSIONS_UPDATED | USER_REVOKED
+  resource_type: text("resource_type").notNull(), // VOUCHER | USER | LEDGER | PARTY | ENTITY
+  resource_id: text("resource_id").notNull(),
+  voucher_number: text("voucher_number").notNull().default(""),
+  party_name: text("party_name").notNull().default(""),
+  total_amount: numeric("total_amount", { precision: 16, scale: 2 }).notNull().default("0"),
+  actor_user_id: text("actor_user_id").notNull().default(""),
+  actor_email: text("actor_email").notNull().default(""),
+  summary: text("summary").notNull().default(""),
+  before_jsonb: jsonb("before_jsonb").$type<Record<string, unknown> | null>(),
+  after_jsonb: jsonb("after_jsonb").$type<Record<string, unknown> | null>(),
+  prev_hash: text("prev_hash").notNull().default("GENESIS"),
+  entry_hash: text("entry_hash").notNull().default(""),
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
