@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { DocumentAuditPanel } from "@/components/DocumentAuditPanel";
 import {
   AlertTriangle,
@@ -317,6 +317,10 @@ export function QuickReportsHome({
   toDate,
   includeOptional,
   onChangeMode,
+  onChangePeriod,
+  onOpenPeriodPicker,
+  periodApplySeq,
+  periodAllDatesSignal,
   onOpenLegacyReport,
   onOpenVoucher,
   onOpenStockQuery,
@@ -331,6 +335,10 @@ export function QuickReportsHome({
   toDate: string;
   includeOptional: boolean;
   onChangeMode: (next: QuickReportMode) => void;
+  onChangePeriod?: (from: string, to: string, allDates?: boolean) => void;
+  onOpenPeriodPicker?: () => void;
+  periodApplySeq?: number;
+  periodAllDatesSignal?: boolean;
   onOpenLegacyReport: (reportId: string) => void;
   onOpenVoucher: (voucherId: string, mode?: "view" | "alter") => void;
   onOpenStockQuery: (itemId: string, itemName: string) => void;
@@ -382,8 +390,26 @@ export function QuickReportsHome({
   const [ledPage, setLedPage] = useState(1);
   const [ledPageSize, setLedPageSize] = useState(50);
   const [ledFocusIdx, setLedFocusIdx] = useState(0);
-  const [stmtPageSize, setStmtPageSize] = useState(5000);
+  const [stmtPageSize, setStmtPageSize] = useState(50000);
   const [stmtAllDates, setStmtAllDates] = useState(false);
+  const lastPeriodSeqRef = useRef<number | undefined>(periodApplySeq);
+  const modeHistoryRef = useRef<QuickReportMode[]>([mode]);
+  useEffect(() => {
+    const h = modeHistoryRef.current;
+    if (h[h.length - 1] !== mode) {
+      modeHistoryRef.current = [...h, mode].slice(-12);
+    }
+  }, [mode]);
+  useEffect(() => {
+    if (periodApplySeq === undefined || periodApplySeq === lastPeriodSeqRef.current) return;
+    lastPeriodSeqRef.current = periodApplySeq;
+    queueMicrotask(() => {
+      setStmtLocalFrom(null);
+      setStmtLocalTo(null);
+      setStmtAllDates(Boolean(periodAllDatesSignal));
+      setStmtPage(1);
+    });
+  }, [periodApplySeq, periodAllDatesSignal]);
   const [stmtFxOnly, setStmtFxOnly] = useState(false);
   const [stmtCurrencyMode, setStmtCurrencyMode] = useState<"INR" | "FOREX" | "BOTH">("INR");
   const [stmtCurrencyFilter, setStmtCurrencyFilter] = useState<string>("ALL");
@@ -482,6 +508,8 @@ export function QuickReportsHome({
     availableRange?: { minDate: string; maxDate: string; totalCount: number } | null;
     ledger: { id: string; name: string; glCode: string; gstin?: string; parentGroupName: string; entityId?: string; entityCode: string; entityName?: string };
     summary: { openingNet: number; periodDr: number; periodCr: number; closingNet: number; fxLineCount?: number };
+    voucherTypeCounts?: Record<string, number>;
+    allTypesCount?: number;
     monthlySummary?: LedgerMonthSummaryRow[];
     totalCount: number;
     rows: LedgerStmtRow[];
@@ -924,9 +952,31 @@ export function QuickReportsHome({
     return () => window.removeEventListener("keydown", onPanEsc, { capture: true });
   }, [panStmtModal]);
 
+  // Step-by-step Escape inside QuickReportsHome sub-modes (e.g., All Ledgers -> Reporting Home -> bubbles to App -> Dashboard)
+  useEffect(() => {
+    if (stmtLedgerId || histTarget || panStmtModal) return;
+    const onModeEsc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      const tag = (document.activeElement?.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const h = modeHistoryRef.current;
+      if (h.length > 1) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const next = h.slice(0, -1);
+        modeHistoryRef.current = next;
+        onChangeMode(next[next.length - 1]);
+      }
+    };
+    window.addEventListener("keydown", onModeEsc, { capture: true });
+    return () => window.removeEventListener("keydown", onModeEsc, { capture: true });
+  }, [stmtLedgerId, histTarget, panStmtModal, onChangeMode]);
+
   useEffect(() => {
     if (mode !== "all_ledgers" && !stmtLedgerId && !histTarget) return;
     const onGlobalAltH = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       if (e.key === "Escape" && histTarget) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -965,6 +1015,7 @@ export function QuickReportsHome({
       const targetEl = e.target as HTMLElement | null;
       const inInput = targetEl && ["INPUT", "TEXTAREA", "SELECT"].includes(targetEl.tagName);
       if (e.key === "Escape") {
+        if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
         e.preventDefault();
         e.stopImmediatePropagation();
         if (f4Open) {
@@ -1041,7 +1092,7 @@ export function QuickReportsHome({
               <option value={250}>250 / page</option>
               <option value={500}>500 / page</option>
               {allowAllOption && (
-                <option value={5000}>All (up to 5,000)</option>
+                <option value={50000}>All (Full Period)</option>
               )}
             </select>
           )}
@@ -2686,9 +2737,26 @@ export function QuickReportsHome({
             <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-bold text-slate-600">Period:</span>
+                {onOpenPeriodPicker && (
+                  <button
+                    type="button"
+                    onClick={onOpenPeriodPicker}
+                    className="rounded border border-indigo-400 bg-[#4c3cce] px-2 py-0.5 font-bold text-white hover:bg-[#3f31b8] inline-flex items-center gap-1 shadow-xs"
+                    title='Open Smart Period Picker (F2) — e.g. type "AP 21" for 01-04-21 to 30-04-21'
+                  >
+                    <kbd className="rounded bg-white/20 px-1 text-[9.5px] font-mono">F2</kbd>
+                    <span>{stmtAllDates ? "All Dates" : `${formatDateDdMmYy(stmtFrom)} – ${formatDateDdMmYy(stmtTo)}`}</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => { setStmtAllDates(true); setStmtLocalFrom(null); setStmtLocalTo(null); setStmtPage(1); }}
+                  onClick={() => {
+                    setStmtAllDates(true);
+                    setStmtLocalFrom(null);
+                    setStmtLocalTo(null);
+                    setStmtPage(1);
+                    onChangePeriod?.(stmtFrom, stmtTo, true);
+                  }}
                   className={`rounded border px-2 py-0.5 font-bold ${
                     stmtAllDates
                       ? "bg-emerald-700 text-white border-emerald-700"
@@ -2700,14 +2768,28 @@ export function QuickReportsHome({
                 <input
                   type="date"
                   value={stmtAllDates && stmtData?.period?.from ? stmtData.period.from : stmtFrom}
-                  onChange={(e) => { setStmtAllDates(false); setStmtLocalFrom(e.target.value); setStmtPage(1); }}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    if (!/^\d{4}-\d{2}-\d{2}$/.test(nextVal)) return;
+                    setStmtAllDates(false);
+                    setStmtLocalFrom(nextVal);
+                    setStmtPage(1);
+                    onChangePeriod?.(nextVal, stmtTo, false);
+                  }}
                   className="rounded border border-slate-300 bg-white px-2 py-0.5 font-mono text-[11px]"
                 />
                 <span className="text-slate-400">–</span>
                 <input
                   type="date"
                   value={stmtAllDates && stmtData?.period?.to ? stmtData.period.to : stmtTo}
-                  onChange={(e) => { setStmtAllDates(false); setStmtLocalTo(e.target.value); setStmtPage(1); }}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    if (!/^\d{4}-\d{2}-\d{2}$/.test(nextVal)) return;
+                    setStmtAllDates(false);
+                    setStmtLocalTo(nextVal);
+                    setStmtPage(1);
+                    onChangePeriod?.(stmtFrom, nextVal, false);
+                  }}
                   className="rounded border border-slate-300 bg-white px-2 py-0.5 font-mono text-[11px]"
                 />
                 {[
@@ -2718,7 +2800,13 @@ export function QuickReportsHome({
                   <button
                     key={p.label}
                     type="button"
-                    onClick={() => { setStmtAllDates(false); setStmtLocalFrom(p.f); setStmtLocalTo(p.t); setStmtPage(1); }}
+                    onClick={() => {
+                      setStmtAllDates(false);
+                      setStmtLocalFrom(p.f);
+                      setStmtLocalTo(p.t);
+                      setStmtPage(1);
+                      onChangePeriod?.(p.f, p.t, false);
+                    }}
                     className={`rounded border px-2 py-0.5 font-semibold ${
                       !stmtAllDates && stmtFrom === p.f && stmtTo === p.t
                         ? "bg-[#4c3cce] text-white border-[#4c3cce]"
@@ -2757,34 +2845,87 @@ export function QuickReportsHome({
               </div>
             </div>
 
-            {/* Voucher Type Filter Chips + In-Ledger Search Bar */}
+            {/* Dynamic Voucher Type Filter Chips (ONLY active types in period + exact counts) + In-Ledger Search Bar */}
             <div className="px-4 py-1.5 bg-white border-b border-slate-200 flex flex-wrap items-center gap-1.5 text-[10px]">
-              {["ALL", "SALES", "PURCHASE", "RECEIPT", "PAYMENT", "JOURNAL", "CONTRA", "CREDIT_NOTE", "DEBIT_NOTE"].map((vt) => (
+              {(() => {
+                const counts = stmtData?.voucherTypeCounts || {};
+                const allCnt =
+                  typeof stmtData?.allTypesCount === "number"
+                    ? stmtData.allTypesCount
+                    : Object.values(counts).reduce((s, n) => s + Number(n || 0), 0);
+                const canonicalOrder = [
+                  "SALES",
+                  "PURCHASE",
+                  "RECEIPT",
+                  "PAYMENT",
+                  "JOURNAL",
+                  "CONTRA",
+                  "CREDIT_NOTE",
+                  "DEBIT_NOTE",
+                  "OPENING",
+                  "PHYSICAL_STOCK",
+                  "STOCK_JOURNAL",
+                  "MANUFACTURING",
+                  "PAYROLL",
+                ];
+                const extraTypes = Object.keys(counts).filter((k) => !canonicalOrder.includes(k) && counts[k] > 0).sort();
+                const activeTypes = [...canonicalOrder, ...extraTypes].filter(
+                  (vt) => (counts[vt] || 0) > 0 || stmtVType === vt
+                );
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => { setStmtVType("ALL"); setStmtPage(1); }}
+                      className={`rounded-full border px-2.5 py-0.5 font-bold transition ${
+                        stmtVType === "ALL"
+                          ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                          : "bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300"
+                      }`}
+                    >
+                      All Types{stmtData ? ` (${fmtCount(allCnt)})` : ""}
+                    </button>
+                    {activeTypes.map((vt) => {
+                      const cnt = counts[vt] || 0;
+                      return (
+                        <button
+                          key={vt}
+                          type="button"
+                          onClick={() => { setStmtVType(vt); setStmtPage(1); }}
+                          className={`rounded-full border px-2.5 py-0.5 font-bold transition inline-flex items-center gap-1 ${
+                            stmtVType === vt
+                              ? "bg-[#4c3cce] text-white border-[#4c3cce]"
+                              : "bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300"
+                          }`}
+                        >
+                          <span>{vt.replace(/_/g, " ")}</span>
+                          <span
+                            className={`rounded-full px-1.5 py-[1px] font-mono text-[9.5px] ${
+                              stmtVType === vt ? "bg-white/20 text-white" : "bg-indigo-50 text-[#4c3cce]"
+                            }`}
+                          >
+                            {fmtCount(cnt)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </>
+                );
+              })()}
+              {(stmtFxOnly || (stmtData?.summary.fxLineCount ?? 0) > 0 || (stmtData?.availableCurrencies?.length ?? 0) > 0) && (
                 <button
-                  key={vt}
                   type="button"
-                  onClick={() => { setStmtVType(vt); setStmtPage(1); }}
+                  onClick={() => { setStmtFxOnly((v) => !v); setStmtPage(1); }}
                   className={`rounded-full border px-2 py-0.5 font-bold transition ${
-                    stmtVType === vt
-                      ? "bg-[#4c3cce] text-white border-[#4c3cce]"
-                      : "bg-slate-50 text-slate-600 border-slate-200 hover:border-indigo-300"
+                    stmtFxOnly
+                      ? "bg-amber-500 text-slate-950 border-amber-500"
+                      : "bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100"
                   }`}
+                  title="Show only foreign-currency (USD / EUR / GBP / CNY / AED) entries"
                 >
-                  {vt === "ALL" ? "All Types" : vt.replace("_", " ")}
+                  FX Only{stmtData?.summary.fxLineCount ? ` (${fmtCount(stmtData.summary.fxLineCount)})` : ""}
                 </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => { setStmtFxOnly((v) => !v); setStmtPage(1); }}
-                className={`rounded-full border px-2 py-0.5 font-bold transition ${
-                  stmtFxOnly
-                    ? "bg-amber-500 text-slate-950 border-amber-500"
-                    : "bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100"
-                }`}
-                title="Show only foreign-currency (USD / EUR / GBP / CNY / AED) entries"
-              >
-                🌐 FX Only{stmtData?.summary.fxLineCount ? ` (${stmtData.summary.fxLineCount})` : ""}
-              </button>
+              )}
               <div className="inline-flex items-center rounded-full border border-indigo-300 bg-indigo-50/70 p-0.5 text-[10px] font-bold">
                 {(["INR", "FOREX", "BOTH"] as const).map((cm) => {
                   const primaryFx = stmtData?.activeFxSummary?.currencyCode || stmtData?.availableCurrencies?.[0] || "FX";
@@ -3052,6 +3193,22 @@ export function QuickReportsHome({
                     </div>
                   )}
                   {renderPager(stmtPage, stmtData.totalCount, setStmtPage, stmtPageSize, setStmtPageSize, true)}
+                  {stmtData.totalCount > stmtData.rows.length && (
+                    <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        Showing <strong>{fmtCount(stmtData.rows.length)}</strong> of <strong>{fmtCount(stmtData.totalCount)}</strong> entries in this period. Select <strong>All (Full Period)</strong> to view up to 50,000 rows or use Export Excel for complete data.
+                      </span>
+                      {stmtPageSize < 50000 && (
+                        <button
+                          type="button"
+                          onClick={() => { setStmtPageSize(50000); setStmtPage(1); }}
+                          className="rounded bg-amber-700 px-2.5 py-0.5 font-bold text-white hover:bg-amber-800"
+                        >
+                          Load Full Period
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {vchModalMsg && (
                     <div
                       className={`rounded-lg border px-3 py-1.5 text-[11px] flex items-center justify-between ${
@@ -3082,7 +3239,7 @@ export function QuickReportsHome({
                       <tbody className="divide-y divide-slate-100">
                         {/* Opening Balance top row */}
                         <tr className="bg-amber-50/60 font-semibold">
-                          <td className="py-1.5 px-2.5 font-mono text-slate-600">{stmtData.period?.from || stmtFrom}</td>
+                          <td className="py-1.5 px-2.5 font-mono text-slate-600">{formatDateDdMmYy(stmtData.period?.from || stmtFrom)}</td>
                           {stmtData.isCombined && <td />}
                           <td className="py-1.5 px-2 text-slate-900 italic" colSpan={3}>Opening Balance</td>
                           <td className="py-1.5 px-2 text-right font-mono text-indigo-800 whitespace-nowrap">
@@ -3117,7 +3274,7 @@ export function QuickReportsHome({
                         {stmtData.rows.length === 0 ? (
                           <tr>
                             <td colSpan={(stmtShowRunning ? 8 : 7) + (stmtData.isCombined ? 1 : 0)} className="py-8 text-center text-slate-400 space-y-2">
-                              <div>No posted entries match {stmtData.period?.from || stmtFrom} → {stmtData.period?.to || stmtTo}{stmtVType !== "ALL" ? ` (${stmtVType})` : ""}{stmtCurrencyFilter !== "ALL" ? ` [${stmtCurrencyFilter}]` : ""}.</div>
+                              <div>No posted entries match {formatDateDdMmYy(stmtData.period?.from || stmtFrom)} → {formatDateDdMmYy(stmtData.period?.to || stmtTo)}{stmtVType !== "ALL" ? ` (${stmtVType})` : ""}{stmtCurrencyFilter !== "ALL" ? ` [${stmtCurrencyFilter}]` : ""}.</div>
                               {stmtData.availableRange && (
                                 <button
                                   type="button"

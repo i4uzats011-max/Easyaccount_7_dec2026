@@ -406,7 +406,7 @@ export async function GET(request: Request) {
   const includeOptional = url.searchParams.get("includeOptional") === "true";
   const page = Math.max(1, Number(url.searchParams.get("page") || "1") || 1);
   const rawPageSize = Number(url.searchParams.get("pageSize") || "50") || 50;
-  const maxPageSize = mode === "ledger_statement" ? 5000 : 500;
+  const maxPageSize = mode === "ledger_statement" ? 50000 : 500;
   const pageSize = Math.min(maxPageSize, Math.max(10, rawPageSize));
   const offset = (page - 1) * pageSize;
   const exportCsv = url.searchParams.get("exportCsv") === "true";
@@ -1140,7 +1140,7 @@ export async function GET(request: Request) {
         if (sp?.max_date) effTo = String(sp.max_date);
       }
 
-      const [accRes, opRes, fxCurRes, totRes, monthlyRes, linesRes] = await Promise.all([
+      const [accRes, opRes, fxCurRes, totRes, vTypeCountsRes, monthlyRes, linesRes] = await Promise.all([
         db.execute(sql`
           SELECT a.id, a.name, a.gl_code, a.account_group, a.sub_group,
                  COALESCE(NULLIF(a.parent_group_name,''), a.sub_group, a.account_group) AS parent_group_name,
@@ -1208,6 +1208,23 @@ export async function GET(request: Request) {
             AND ${vTypeCond}
             AND ${fxCond}
             AND ${stmtSearchCond}
+        `),
+        db.execute(sql`
+          SELECT
+            UPPER(COALESCE(NULLIF(TRIM(v.voucher_type), ''), 'OTHER')) AS vtype,
+            COUNT(*)::int AS cnt
+          FROM journal_lines jl
+          JOIN vouchers v ON v.id = jl.voucher_id
+          WHERE jl.tenant_id = ${tenantId}::uuid
+            AND v.tenant_id = ${tenantId}::uuid
+            AND jl.account_id ${accIdInSql}
+            AND ${statusCond}
+            AND ${vchEntCond}
+            AND v.posting_date >= ${effFrom}
+            AND v.posting_date <= ${effTo}
+            AND ${fxCond}
+            AND ${stmtSearchCond}
+          GROUP BY 1
         `),
         isExport
           ? Promise.resolve([])
@@ -1283,6 +1300,16 @@ export async function GET(request: Request) {
       const periodDr = Number(tot.period_dr || 0);
       const periodCr = Number(tot.period_cr || 0);
       const closingNet = openingNet + periodDr - periodCr;
+      const voucherTypeCounts: Record<string, number> = {};
+      let allTypesCount = 0;
+      for (const vr of rowsOf(vTypeCountsRes)) {
+        const vt = String(vr.vtype || "").trim().toUpperCase();
+        const cnt = Number(vr.cnt || 0);
+        if (vt && cnt > 0) {
+          voucherTypeCounts[vt] = (voucherTypeCounts[vt] || 0) + cnt;
+          allTypesCount += cnt;
+        }
+      }
       const pageRows = rowsOf(linesRes);
 
       const currencySummary = rowsOf(fxCurRes).map((r) => {
@@ -1577,6 +1604,8 @@ export async function GET(request: Request) {
           entityName: entityCodes.join(", "),
         },
         summary: { openingNet, periodDr, periodCr, closingNet, fxLineCount: Number(tot.fx_line_count || 0) },
+        voucherTypeCounts,
+        allTypesCount,
         monthlySummary,
         rows: stmtRows,
       });

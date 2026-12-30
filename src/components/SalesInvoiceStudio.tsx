@@ -10832,6 +10832,7 @@ export function SalesInvoiceStudio({
     activeItemPickerRowId,
     rightPanelMode,
     partyQuery,
+    onStepBack,
     onCancelAlter,
   ]);
 

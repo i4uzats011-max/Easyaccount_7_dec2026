@@ -126,6 +126,9 @@ export function DisplayMoreReportsPanel({
   periodFrom,
   periodTo,
   onChangePeriod,
+  onOpenPeriodPicker,
+  periodApplySeq,
+  periodAllDatesSignal,
   embeddedInMainTree = false,
   onNavigateTab,
   onOpenInStudio,
@@ -139,7 +142,10 @@ export function DisplayMoreReportsPanel({
   initialReportId?: string;
   periodFrom?: string;
   periodTo?: string;
-  onChangePeriod?: (from: string, to: string) => void;
+  onChangePeriod?: (from: string, to: string, allDates?: boolean) => void;
+  onOpenPeriodPicker?: () => void;
+  periodApplySeq?: number;
+  periodAllDatesSignal?: boolean;
   embeddedInMainTree?: boolean;
   onNavigateTab?: (tab: "master_ledger" | "bank" | "gst" | "statutory" | "entities") => void;
   onOpenInStudio?: (voucherId: string) => void;
@@ -519,11 +525,22 @@ export function DisplayMoreReportsPanel({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          {onOpenPeriodPicker && (
+            <button
+              type="button"
+              onClick={onOpenPeriodPicker}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-2 py-1 text-[11px] font-bold text-white border border-indigo-400"
+              title='Change Period (F2) — e.g. type "AP 21" for 01-04-21 to 30-04-21'
+            >
+              <kbd className="rounded bg-white/20 px-1 text-[9.5px] font-mono">F2</kbd>
+              <span>Period</span>
+            </button>
+          )}
           <div className="flex items-center gap-1 rounded-lg bg-slate-800 px-2 py-1 border border-slate-700">
             <Calendar className="h-3 w-3 text-indigo-300" />
-            <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="bg-transparent text-[11px] font-mono text-white outline-none" title="From Date" />
+            <input type="date" value={fromDate} onChange={(e) => { if (/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) setFromDate(e.target.value); }} className="bg-transparent text-[11px] font-mono text-white outline-none" title="From Date" />
             <span className="text-slate-400">–</span>
-            <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="bg-transparent text-[11px] font-mono text-white outline-none" title="To Date" />
+            <input type="date" value={toDate} onChange={(e) => { if (/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) setToDate(e.target.value); }} className="bg-transparent text-[11px] font-mono text-white outline-none" title="To Date" />
           </div>
           <button
             type="button"
@@ -875,6 +892,12 @@ export function DisplayMoreReportsPanel({
                 setApiModeOverride(null);
                 setVoucherTypeOverride(null);
               }}
+              onChangePeriod={(f, t, allD) => {
+                if (!allD) applyPeriodRange(f, t);
+              }}
+              onOpenPeriodPicker={onOpenPeriodPicker}
+              periodApplySeq={periodApplySeq}
+              periodAllDatesSignal={periodAllDatesSignal}
               onOpenLegacyReport={(reportId) => {
                 setActiveId(reportId);
                 setApiModeOverride(null);

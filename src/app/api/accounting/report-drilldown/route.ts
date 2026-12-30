@@ -490,29 +490,35 @@ export async function GET(request: Request) {
       new Set(targetLines.map((l) => l.voucher_id).filter((id) => vById.has(id)))
     );
     if (month && /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && hitVoucherIds.length > 0) {
-      // In Month Vouchers level, fetch ALL Dr/Cr legs for the matched vouchers so full journal effect displays!
-      jLines = await db
+      // In Month Vouchers level, fetch ALL Dr/Cr legs in chunks (no 5,000-voucher truncation!)
+      for (let i = 0; i < hitVoucherIds.length; i += 2500) {
+        const chunk = await db
+          .select()
+          .from(journalLines)
+          .where(
+            and(
+              eq(journalLines.tenant_id, tenantId),
+              inArray(journalLines.voucher_id, hitVoucherIds.slice(i, i + 2500))
+            )
+          );
+        jLines.push(...chunk);
+      }
+    } else {
+      jLines = targetLines.filter((l) => vById.has(l.voucher_id));
+    }
+  } else if (voucherIds.length > 0) {
+    for (let i = 0; i < voucherIds.length; i += 2500) {
+      const chunk = await db
         .select()
         .from(journalLines)
         .where(
           and(
             eq(journalLines.tenant_id, tenantId),
-            inArray(journalLines.voucher_id, hitVoucherIds.slice(0, 5000))
+            inArray(journalLines.voucher_id, voucherIds.slice(i, i + 2500))
           )
         );
-    } else {
-      jLines = targetLines.filter((l) => vById.has(l.voucher_id));
+      jLines.push(...chunk);
     }
-  } else if (voucherIds.length > 0) {
-    jLines = await db
-      .select()
-      .from(journalLines)
-      .where(
-        and(
-          eq(journalLines.tenant_id, tenantId),
-          inArray(journalLines.voucher_id, voucherIds.slice(0, 5000))
-        )
-      );
   }
 
   // Group ALL journal lines by voucher so users can inspect the exact Dr/Cr effect on every voucher

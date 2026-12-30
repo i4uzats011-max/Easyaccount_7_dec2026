@@ -5,6 +5,7 @@ import dynamic from "next/dynamic";
 import { matchEntityByDocument } from "@/lib/entity-matcher";
 import { csvSafeCell } from "@/lib/csv-safe";
 import { formatDateDdMmYy } from "@/lib/date-format";
+import { PeriodPickerModal } from "@/components/PeriodPickerModal";
 import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 import type { SealedLiveQuery } from "@neon/realtime/client";
 import {
@@ -323,6 +324,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [displayReportId, setDisplayReportId] = useState<string>("reports_home");
   const [reportFromDate, setReportFromDate] = useState<string>("2026-04-01");
   const [reportToDate, setReportToDate] = useState<string>("2027-03-31");
+  const [showPeriodModal, setShowPeriodModal] = useState(false);
+  const [periodApplySeq, setPeriodApplySeq] = useState(0);
+  const [periodAllDatesSignal, setPeriodAllDatesSignal] = useState(false);
   const [workspaceRefreshSeq, setWorkspaceRefreshSeq] = useState<number>(0);
   const [complianceProfile, setComplianceProfile] = useState<ComplianceSuiteProfile>(DEFAULT_COMPLIANCE_PROFILE);
   const [openTasksCount, setOpenTasksCount] = useState(0);
@@ -937,7 +941,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       tenantId: tId,
       historyKind: ledgerViewer.kind,
       historyName: ledgerViewer.name,
-      limit: "5000",
+      limit: "25000",
     });
     if (ledgerViewer.accountId) qs.set("historyAccountId", ledgerViewer.accountId);
     if (selectedEntityId && selectedEntityId !== "ALL") qs.set("entityId", selectedEntityId);
@@ -2396,23 +2400,46 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         }
         return;
       }
+      if (e.key === "F2" && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        setShowPeriodModal(true);
+        return;
+      }
       if (e.defaultPrevented) return;
       if (e.key === "Escape" && document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (e.key === "Escape" && showPeriodModal) {
+        e.preventDefault();
+        setShowPeriodModal(false);
+        return;
+      }
       if (e.key === "Escape" && ledgerViewer) {
+        e.preventDefault();
         setLedgerViewer(null);
         return;
       }
       if (e.key === "Escape" && showEditLogModal) {
+        e.preventDefault();
         setShowEditLogModal(false);
         return;
       }
       if (e.key === "Escape" && showGatewaySearch) {
+        e.preventDefault();
         setShowGatewaySearch(false);
+        return;
+      }
+      if (e.key === "Escape" && showSubCoRecoModal) {
+        e.preventDefault();
+        setShowSubCoRecoModal(false);
         return;
       }
       if (activeTab === "vouchers") return;
       const tag = (document.activeElement?.tagName || "").toUpperCase();
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+        if (e.key === "Escape") {
+          (document.activeElement as HTMLElement | null)?.blur();
+        }
+        return;
+      }
       if (e.key === "Escape") {
         if (activeTab !== "dashboard") {
           e.preventDefault();
@@ -2433,7 +2460,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     }
     window.addEventListener("keydown", onGlobalKeyDown);
     return () => window.removeEventListener("keydown", onGlobalKeyDown);
-  }, [activeTab, showGatewaySearch, showEditLogModal, ledgerViewer, stepBackTab, alteringVoucher, selectedVoucher, data.workspace, openCreateInvoice]);
+  }, [activeTab, showPeriodModal, showGatewaySearch, showEditLogModal, showSubCoRecoModal, ledgerViewer, stepBackTab, alteringVoucher, selectedVoucher, data.workspace, openCreateInvoice]);
 
   if (!data.activeTenant) {
     return (
@@ -3413,6 +3440,17 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 ))}
               </select>
             )}
+            <button
+              type="button"
+              onClick={() => setShowPeriodModal(true)}
+              className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-indigo-50 hover:border-[#4c3cce] transition"
+              title='Change Period (F2) — e.g. type "AP 21" for 01-04-21 to 30-04-21'
+            >
+              <kbd className="rounded bg-indigo-50 border border-indigo-200 px-1 py-0.5 text-[9.5px] font-mono text-[#4c3cce]">F2</kbd>
+              <span className="font-mono text-[11px]">
+                {periodAllDatesSignal ? "All Dates" : `${formatDateDdMmYy(reportFromDate)} – ${formatDateDdMmYy(reportToDate)}`}
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -6392,7 +6430,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   onChangePeriod={(f, t) => {
                     setReportFromDate(f);
                     setReportToDate(t);
+                    setPeriodAllDatesSignal(false);
                   }}
+                  onOpenPeriodPicker={() => setShowPeriodModal(true)}
+                  periodApplySeq={periodApplySeq}
+                  periodAllDatesSignal={periodAllDatesSignal}
                   onNavigateTab={(t) => setActiveTab(t)}
                   onOpenSubCoReco={() => setShowSubCoRecoModal(true)}
                   onVoucherChanged={(msg) => {
@@ -8903,6 +8945,37 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           }}
         />
       )}
+
+      <PeriodPickerModal
+        open={showPeriodModal}
+        currentFrom={ledgerViewer && ledgerFilterFrom ? ledgerFilterFrom : reportFromDate}
+        currentTo={ledgerViewer && ledgerFilterTo ? ledgerFilterTo : reportToDate}
+        currentAllDates={periodAllDatesSignal}
+        allowAllDates={true}
+        onClose={() => setShowPeriodModal(false)}
+        onApply={({ from, to, allDates }) => {
+          if (allDates) {
+            setPeriodAllDatesSignal(true);
+            setLedgerFilterFrom("");
+            setLedgerFilterTo("");
+            setPeriodApplySeq((n) => n + 1);
+            setStatusBanner("Period set to All Dates (From Start).");
+            return;
+          }
+          setPeriodAllDatesSignal(false);
+          setReportFromDate(from);
+          setReportToDate(to);
+          if (ledgerViewer) {
+            setLedgerFilterFrom(from);
+            setLedgerFilterTo(to);
+          }
+          setPeriodApplySeq((n) => n + 1);
+          setStatusBanner(`Period applied: ${formatDateDdMmYy(from)} → ${formatDateDdMmYy(to)} (Full end-to-end entries loaded).`);
+          if (activeTab === "financials" || activeTab === "registers" || activeTab === "stock_costing" || activeTab === "dashboard") {
+            void reloadWorkspace(data.activeTenant?.id, selectedEntityId, from, to);
+          }
+        }}
+      />
 
       {/* Global Floating Entry-Saved Confirmation Card (visible even when scrolled down!) */}
       {statusBanner && (

@@ -560,7 +560,7 @@ export async function GET(request: Request) {
     if (historyKind === "PARTY" && hName) {
       const hFrom = (url.searchParams.get("fromDate") || "").trim();
       const hTo = (url.searchParams.get("toDate") || "").trim();
-      const hLimit = Math.min(5000, Math.max(100, Number(url.searchParams.get("limit") || "5000") || 5000));
+      const hLimit = Math.min(25000, Math.max(100, Number(url.searchParams.get("limit") || "25000") || 25000));
       const partyCond = [
         eq(vouchers.tenant_id, tenantId),
         eq(vouchers.status, "POSTED"),
@@ -653,7 +653,7 @@ export async function GET(request: Request) {
       }
       const hFrom = (url.searchParams.get("fromDate") || "").trim();
       const hTo = (url.searchParams.get("toDate") || "").trim();
-      const hLimit = Math.min(5000, Math.max(100, Number(url.searchParams.get("limit") || "5000") || 5000));
+      const hLimit = Math.min(25000, Math.max(100, Number(url.searchParams.get("limit") || "25000") || 25000));
       const jCond = [
         eq(journalLines.tenant_id, tenantId),
         eq(journalLines.account_id, hAccountId),
