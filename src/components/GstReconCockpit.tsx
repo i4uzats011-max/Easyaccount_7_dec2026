@@ -24,11 +24,22 @@ import {
 import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 import { VoucherAlterationModal } from "./VoucherAlterationModal";
 import { GstMlExceptionsPanel } from "./GstMlExceptionsPanel";
+import {
+  predictReconFieldsToHighlight,
+  type ReconAlterHighlight,
+} from "@/lib/gst-recon-ml";
 import { csvSafeCell } from "@/lib/csv-safe";
 import { formatDateDdMmYy } from "@/lib/date-format";
 
 function suggestGstSyncFix(note: string, period: string): string {
   const s = (note || "").toLowerCase();
+  if (
+    s.includes("no document found") ||
+    s.includes("do not have any records in gstr-2b") ||
+    s.includes("no records found")
+  ) {
+    return "Normal NIL / Zero-invoice month (no outward sales or inward bills on GSTN for this period, e.g. just after registration). Safe to ignore — no action needed.";
+  }
   if (s.includes("deactivat")) {
     return "Your GSP API provider account (or client subscription) is DEACTIVATED at the provider (check API Key Profile / Sandbox / WhiteBooks / MasterGST billing & account status). Reactivate it, or upload official Portal JSON via 'Import JSON'.";
   }
@@ -92,7 +103,7 @@ interface GstReconCockpitProps {
   onStatus: (msg: string) => void;
   onError: (msg: string | null) => void;
   onCallGsp: (action: string, extra?: Record<string, unknown>) => Promise<Record<string, unknown> | null | void>;
-  onOpenInStudio?: (voucherId: string) => void;
+  onOpenInStudio?: (voucherId: string, reconHighlight?: ReconAlterHighlight | null) => void;
   onOpenOtp?: () => void;
   onOpenApiSetup?: () => void;
   savedGstPortalUsername?: string;
@@ -439,12 +450,15 @@ export function GstReconCockpit({
     }>
   >([]);
   const openVoucherAlterInStudio = useCallback(
-    (voucherId: string) => {
+    (voucherId: string, row?: GstReconItemRow) => {
+      const reconHighlight = row ? predictReconFieldsToHighlight(row) : null;
       if (onOpenInStudio) {
-        onOpenInStudio(voucherId);
+        onOpenInStudio(voucherId, reconHighlight);
       } else if (typeof window !== "undefined") {
         window.dispatchEvent(
-          new CustomEvent("erp:open-voucher-in-studio", { detail: { voucherId } })
+          new CustomEvent("erp:open-voucher-in-studio", {
+            detail: { voucherId, reconHighlight },
+          })
         );
       } else {
         setAlterModalMode("alter");
@@ -1463,8 +1477,12 @@ export function GstReconCockpit({
       }
       const cat = r.mismatchCategory || "ONLY_BOOKS";
       cur.catCounts[cat] = (cur.catCounts[cat] || 0) + 1;
-      if (cat === "MATCHED") cur.matchedCount += 1;
-      else cur.mismatchCount += 1;
+      // Treat RECONCILED (including Rec · Inv Val where Taxable & GST match 100%) as OK, never red Err!
+      if (r.bucket === "RECONCILED" || cat === "MATCHED" || cat === "INVOICE_VALUE_MISMATCH") {
+        cur.matchedCount += 1;
+      } else {
+        cur.mismatchCount += 1;
+      }
       cur.varianceTax = Number((cur.booksTax - cur.portalTax).toFixed(2));
       map.set(k, cur);
     }
@@ -3445,7 +3463,7 @@ export function GstReconCockpit({
                           return (
                           <tr key={row.id} className={`${isReconciled ? "bg-emerald-50/55 hover:bg-emerald-100/60" : "hover:bg-indigo-50/40"} align-top`}>
                             <td className="px-2.5 py-1.5 font-mono text-[11px] whitespace-nowrap">
-                              <div className={isReconciled ? "text-emerald-950 font-semibold" : "text-slate-900"}>{row.invoiceDate || "—"}</div>
+                              <div className={isReconciled ? "text-emerald-950 font-semibold" : "text-slate-900"}>{row.invoiceDate ? formatDateDdMmYy(row.invoiceDate) : "—"}</div>
                               {row.source === "BOTH" && (
                                 <div className="text-sky-700 italic text-[10px]">{row.portalPeriod || row.postingPeriod}</div>
                               )}
@@ -3499,11 +3517,6 @@ export function GstReconCockpit({
                             </td>
                             <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
                               <div className="inline-flex flex-wrap justify-end items-center gap-1">
-                                {isReconciled && (
-                                  <span className="rounded-full border border-emerald-300 bg-emerald-100 px-2 py-0.5 text-[9.5px] font-bold text-emerald-800">
-                                    ✓ Reconciled
-                                  </span>
-                                )}
                                 {(row.bucket === "UNCERTAIN" || row.bucket === "MASTER_CONFLICT") && row.voucherId && (
                                   <button
                                     type="button"
@@ -3531,7 +3544,7 @@ export function GstReconCockpit({
                                 {row.voucherId && (
                                   <>
                                     <button type="button" onClick={() => { setAlterModalMode("view"); setAlterVoucherId(row.voucherId!); }} className="rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-slate-100" title="Read-Only Inspection">View</button>
-                                    <button type="button" onClick={() => openVoucherAlterInStudio(row.voucherId!)} className="rounded border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-100" title="Open Full Voucher Entry Studio (Alter Mode)">Alter</button>
+                                    <button type="button" onClick={() => openVoucherAlterInStudio(row.voucherId!, row)} className="rounded border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-100" title="Open Full Voucher Entry Studio (Alter Mode — ML highlights fields to fix)">Alter</button>
                                     <button type="button" onClick={() => { setEffDateModalRow(row); setEffDateInput(row.invoiceDate || ""); }} className="rounded border border-sky-300 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-900" title="Set Effective Date for Return (L)">Eff Date</button>
                                     <button type="button" onClick={() => setStatusModalRow(row)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-700" title="Set GST Status (S)">Status</button>
                                     <button type="button" disabled={rowBusyId === row.voucherId} onClick={() => void handleVoucherCancelOrDel(row, "cancel")} className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 disabled:opacity-40">Cancel</button>

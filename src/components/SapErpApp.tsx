@@ -7,6 +7,7 @@ import { csvSafeCell } from "@/lib/csv-safe";
 import { formatDateDdMmYy } from "@/lib/date-format";
 import { PeriodPickerModal } from "@/components/PeriodPickerModal";
 import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
+import type { ReconAlterHighlight } from "@/lib/gst-recon-ml";
 import type { SealedLiveQuery } from "@neon/realtime/client";
 import {
   Activity,
@@ -746,6 +747,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   // Search filters
   const [listSearch, setListSearch] = useState("");
   const [partyFilterLedger, setPartyFilterLedger] = useState<string>("");
+  const [reconAlterHighlight, setReconAlterHighlight] = useState<ReconAlterHighlight | null>(null);
 
   const openVoucherInStudio = useCallback(
     async (v: Voucher) => {
@@ -801,8 +803,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   );
 
   const openVoucherByIdInStudio = useCallback(
-    (vid: string) => {
+    (vid: string, reconHighlight?: ReconAlterHighlight | null) => {
       if (!vid) return;
+      setReconAlterHighlight(reconHighlight ?? null);
       const hit =
         (data.workspace?.vouchers ?? []).find((v) => v.id === vid) ??
         (listVouchers ?? []).find((v) => v.id === vid);
@@ -827,8 +830,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
   useEffect(() => {
     const handler = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ voucherId?: string }>).detail;
-      if (detail?.voucherId) openVoucherByIdInStudio(detail.voucherId);
+      const detail = (
+        ev as CustomEvent<{ voucherId?: string; reconHighlight?: ReconAlterHighlight | null }>
+      ).detail;
+      if (detail?.voucherId) openVoucherByIdInStudio(detail.voucherId, detail.reconHighlight ?? null);
     };
     window.addEventListener("erp:open-voucher-in-studio", handler);
     return () => window.removeEventListener("erp:open-voucher-in-studio", handler);
@@ -4292,6 +4297,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               allInventoryLines={data.workspace?.voucherInventoryLines ?? []}
               lastPostedVoucher={data.workspace?.vouchers[0] ?? null}
               alteringVoucher={alteringVoucher}
+              reconHighlight={reconAlterHighlight}
+              onClearReconHighlight={() => setReconAlterHighlight(null)}
               alteringLines={
                 fetchedAlterJournalLines.length > 0
                   ? fetchedAlterJournalLines
@@ -4308,6 +4315,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               }
               onCancelAlter={() => {
                 setAlteringVoucher(null);
+                setReconAlterHighlight(null);
                 setFetchedAlterInvLines([]);
                 setFetchedAlterJournalLines([]);
               }}
@@ -4321,6 +4329,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               onViewPartyLedger={openPartyLedgerViewer}
               onStepBack={() => {
                 setAlteringVoucher(null);
+                setReconAlterHighlight(null);
                 setFetchedAlterInvLines([]);
                 setFetchedAlterJournalLines([]);
                 const fallbackTab: TabId =

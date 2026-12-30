@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { ReconAlterFieldKey, ReconAlterHighlight } from "@/lib/gst-recon-ml";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -723,6 +724,8 @@ interface SalesInvoiceStudioProps {
   allInventoryLines?: VoucherInventoryLineInput[];
   lastPostedVoucher: Voucher | null;
   alteringVoucher?: Voucher | null;
+  reconHighlight?: ReconAlterHighlight | null;
+  onClearReconHighlight?: () => void;
   alteringLines?: Array<{
     id: string;
     account_id: string;
@@ -821,6 +824,8 @@ export function SalesInvoiceStudio({
   allInventoryLines = [],
   lastPostedVoucher,
   alteringVoucher = null,
+  reconHighlight = null,
+  onClearReconHighlight,
   alteringLines = [],
   alteringInventoryLines = [],
   onCancelAlter,
@@ -1816,6 +1821,11 @@ export function SalesInvoiceStudio({
   const [dispatchFromPincode, setDispatchFromPincode] = useState("");
   const [dispatchFromPhone, setDispatchFromPhone] = useState("");
   const [syncDispatchWithReg, setSyncDispatchWithReg] = useState(true);
+  const [dispatchAlterUnlocked, setDispatchAlterUnlocked] = useState(false);
+  const [dispatchAlterConfirmed, setDispatchAlterConfirmed] = useState(false);
+  const isHl = (k: ReconAlterFieldKey) => Boolean(reconHighlight?.fieldsToFix?.includes(k));
+  const hlRing = (k: ReconAlterFieldKey) =>
+    isHl(k) ? "ring-2 ring-rose-500 border-rose-500 bg-rose-50/70" : "";
   const [syncShipWithReg, setSyncShipWithReg] = useState(true);
   const [billCustomFields, setBillCustomFields] = useState<Array<{ id: string; label: string; value: string }>>([]);
   const [dispatchCustomFields, setDispatchCustomFields] = useState<Array<{ id: string; label: string; value: string }>>([]);
@@ -8955,13 +8965,25 @@ export function SalesInvoiceStudio({
 
     const supplierGstin = isImpBoe ? "URP" : isPurchaseDoc ? p.partyGstin || "URP" : p.sellerGstin || "URP";
     const supplierName = isPurchaseDoc ? dispatchFromName || p.partyName : p.sellerName;
-    const rawDispAddr = (dispatchFromAddress || p.dispatchFromAddress || (isPurchaseDoc ? p.partyAddress : p.sellerAddress) || "").trim();
+    const rawDispAddr = isImpBoe
+      ? (dispatchFromAddress || p.dispatchFromAddress || portMeta?.addr1 || "").trim()
+      : isPurchaseDoc
+        ? (dispatchFromAddress || p.dispatchFromAddress || p.partyAddress || "").trim()
+        : dispatchAlterConfirmed
+          ? (dispatchFromAddress || p.sellerAddress || currentEntity?.address || "").trim()
+          : (p.sellerAddress || currentEntity?.address || currentEntity?.branch_name || "").trim();
     const isOverseasDispAddr = /HONG\s*KONG|CHINA|SHENZHEN|YIWU|GUANGZHOU|SINGAPORE|DUBAI|UAE|USA/i.test(rawDispAddr);
     const dispatchAddr = isImpBoe
       ? (portMeta?.addr1 && (!rawDispAddr || isOverseasDispAddr) ? `${portMeta.addr1} (${portCode})` : rawDispAddr || portMeta?.addr1 || "")
       : rawDispAddr;
     const dispatchPin = normalizePincode(
-      fromPincode || dispatchFromPincode || (isImpBoe && portMeta ? String(portMeta.pincode) : isPurchaseDoc ? p.partyPincode : p.sellerPincode) || ""
+      isImpBoe
+        ? (fromPincode || dispatchFromPincode || (portMeta ? String(portMeta.pincode) : "") || "")
+        : isPurchaseDoc
+          ? (fromPincode || dispatchFromPincode || p.partyPincode || "")
+          : dispatchAlterConfirmed
+            ? (dispatchFromPincode || fromPincode || currentEntity?.pincode || p.sellerPincode || "")
+            : (currentEntity?.pincode || p.sellerPincode || fromPincode || "")
     );
     const dispatchPlace = isImpBoe
       ? (pinDistanceMeta?.fromPlace || portMeta?.place || dispatchFromState || p.partyState || "").trim()
@@ -13816,8 +13838,10 @@ export function SalesInvoiceStudio({
                   </div>
                 </div>
                 {isGstActive && (
-                  <div className="sm:col-span-2 bg-slate-50 rounded-lg px-2.5 py-1.5 border border-slate-200">
-                    <div className="text-[10px] text-slate-500 mb-0.5">Party GSTIN (Auto-Complete 1Z/2Z)</div>
+                  <div className={`sm:col-span-2 rounded-lg px-2.5 py-1.5 border ${isHl("partyGstin") ? "border-rose-500 bg-rose-50 ring-2 ring-rose-400" : "bg-slate-50 border-slate-200"}`}>
+                    <div className="text-[10px] text-slate-500 mb-0.5">
+                      Party GSTIN (Auto-Complete 1Z/2Z) {isHl("partyGstin") && <span className="font-bold text-rose-700">• Fix for Recon</span>}
+                    </div>
                     <GstSmartInput
                       value={partyGstin}
                       knownParties={parties}
@@ -13996,11 +14020,57 @@ export function SalesInvoiceStudio({
 
             {/* Right: Clean Front Invoice Meta (Date, Invoice No., Sales Ledger, Description) + Collapsible Other Bill Details */}
             <div className="lg:col-span-6 p-4 space-y-3 text-xs">
+              {reconHighlight && (
+                <div className="rounded-lg border-2 border-rose-400 bg-rose-50/90 px-3 py-2 text-[11px] space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-extrabold text-rose-900">
+                      ML Reconciliation Fix Guide • {reconHighlight.confidenceLabel}
+                    </span>
+                    {onClearReconHighlight && (
+                      <button
+                        type="button"
+                        onClick={onClearReconHighlight}
+                        className="rounded border border-rose-300 bg-white px-1.5 py-0.5 text-[9.5px] font-bold text-rose-800 hover:bg-rose-100"
+                      >
+                        Dismiss
+                      </button>
+                    )}
+                  </div>
+                  {reconHighlight.reason && (
+                    <div className="text-rose-900 font-semibold">{reconHighlight.reason}</div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                    <span className="font-bold text-slate-700">Highlighted Field(s):</span>
+                    {reconHighlight.fieldsToFix.map((fk) => (
+                      <span key={fk} className="rounded-full bg-rose-600 px-2 py-0 text-[9.5px] font-bold text-white uppercase">
+                        {fk}
+                      </span>
+                    ))}
+                    {reconHighlight.portalPeriod && (
+                      <span className="rounded bg-indigo-100 px-1.5 py-0 font-mono text-indigo-900">
+                        Portal Period: {reconHighlight.portalPeriod}
+                      </span>
+                    )}
+                    {typeof reconHighlight.portalTax === "number" && reconHighlight.portalTax > 0 && (
+                      <span className="rounded bg-sky-100 px-1.5 py-0 font-mono text-sky-900">
+                        Portal Tax: ₹{reconHighlight.portalTax.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                    Invoice Number <span className="font-mono text-[10px] text-[#4c3cce]">({activeSeries.prefix})</span>
-                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                    <label className="text-[11px] font-medium text-slate-500">
+                      Invoice Number <span className="font-mono text-[10px] text-[#4c3cce]">({activeSeries.prefix})</span>
+                    </label>
+                    {boeNumber.trim() && (
+                      <span className="rounded-full border border-cyan-300 bg-cyan-50 px-2 py-0 font-mono text-[10px] font-bold text-cyan-900">
+                        BOE: {boeNumber.trim()}
+                      </span>
+                    )}
+                  </div>
                   <input
                     value={savedInvoice?.voucher_number ?? customVoucherNo}
                     onChange={(e) => {
@@ -14027,9 +14097,9 @@ export function SalesInvoiceStudio({
 
                 <div>
                   <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                    {isSales ? "Invoice Date" : "Voucher Date"}
+                    {isSales ? "Invoice Date" : "Voucher Date"} {isHl("postingDate") && <span className="font-bold text-rose-700">• Fix Period</span>}
                   </label>
-                  <div className="relative flex items-center rounded-lg border border-slate-300 bg-white pr-1 focus-within:border-[#4c3cce] focus-within:ring-1 focus-within:ring-[#4c3cce]">
+                  <div className={`relative flex items-center rounded-lg border pr-1 focus-within:border-[#4c3cce] focus-within:ring-1 focus-within:ring-[#4c3cce] ${isHl("postingDate") ? "border-rose-500 bg-rose-50/70 ring-2 ring-rose-500" : "border-slate-300 bg-white"}`}>
                     <input
                       value={manualDateText}
                       onChange={(e) => handleManualDateChange(e.target.value)}
@@ -14150,7 +14220,9 @@ export function SalesInvoiceStudio({
                           ? duplicatePartyBillIsExactDate
                             ? "border-rose-500 bg-rose-50 ring-2 ring-rose-300"
                             : "border-amber-500 bg-amber-50 ring-2 ring-amber-300"
-                          : "border-indigo-300 bg-white"
+                          : isHl("invoiceNo")
+                            ? "border-rose-500 bg-rose-50/70 ring-2 ring-rose-500"
+                            : "border-indigo-300 bg-white"
                       }`}
                     />
                     {duplicatePartyBillVoucher && (
@@ -15153,15 +15225,15 @@ export function SalesInvoiceStudio({
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                     <div>
-                      <label className="block text-[10px] text-slate-600 font-semibold">Bill of Entry (BOE) No. *</label>
-                      <input value={boeNumber} onChange={(e) => setBoeNumber(e.target.value)} placeholder="e.g. 6029872" className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono font-bold" />
+                      <label className="block text-[10px] text-slate-600 font-semibold">Bill of Entry (BOE) No. * {isHl("boeNo") && <span className="text-rose-700 font-bold">• Fix</span>}</label>
+                      <input value={boeNumber} onChange={(e) => setBoeNumber(e.target.value)} placeholder="e.g. 6029872" className={`w-full rounded border px-2 py-1 font-mono font-bold ${isHl("boeNo") ? hlRing("boeNo") : "border-slate-300 bg-white"}`} />
                     </div>
                     <div>
-                      <label className="block text-[10px] text-slate-600 font-semibold">BOE Date (E-Way Doc Date) *</label>
-                      <input type="date" value={boeDate} onChange={(e) => setBoeDate(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono font-bold" />
+                      <label className="block text-[10px] text-slate-600 font-semibold">BOE Date (E-Way Doc Date) * {isHl("boeDate") && <span className="text-rose-700 font-bold">• Fix</span>}</label>
+                      <input type="date" value={boeDate} onChange={(e) => setBoeDate(e.target.value)} className={`w-full rounded border px-2 py-1 font-mono font-bold ${isHl("boeDate") ? hlRing("boeDate") : "border-slate-300 bg-white"}`} />
                     </div>
                     <div>
-                      <label className="block text-[10px] text-slate-600 font-semibold">Port Code / ID *</label>
+                      <label className="block text-[10px] text-slate-600 font-semibold">Port Code / ID * {isHl("portCode") && <span className="text-rose-700 font-bold">• Fix</span>}</label>
                       <input
                         value={boePortCode}
                         onChange={(e) => {
@@ -15176,7 +15248,7 @@ export function SalesInvoiceStudio({
                           }
                         }}
                         placeholder="INDEL4 / INCML6"
-                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 font-mono font-bold uppercase"
+                        className={`w-full rounded border px-2 py-1 font-mono font-bold uppercase ${isHl("portCode") ? hlRing("portCode") : "border-slate-300 bg-white"}`}
                       />
                     </div>
                     <div>
@@ -23376,20 +23448,57 @@ export function SalesInvoiceStudio({
                 {/* Dispatch From */}
                 <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-1">
-                    <span className="font-bold text-slate-700 text-[10px] uppercase">{isSales ? "4." : "2."} Dispatch From (Registered / Godown)</span>
-                    <div className="flex items-center gap-1">
+                    <span className="font-bold text-slate-700 text-[10px] uppercase">
+                      {isSales ? "4." : "2."} Dispatch From (Registered / Godown){" "}
+                      {isSales && dispatchAlterConfirmed && (
+                        <span className="ml-1 rounded-full bg-emerald-100 border border-emerald-300 px-1.5 py-0 text-[9px] font-bold text-emerald-800 normal-case">
+                          ✓ Altered → E-Way
+                        </span>
+                      )}
+                      {isSales && !dispatchAlterConfirmed && (
+                        <span className="ml-1 rounded-full bg-slate-200 px-1.5 py-0 text-[9px] font-semibold text-slate-700 normal-case">
+                          Default Reg. Addr
+                        </span>
+                      )}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {isSales && !dispatchAlterUnlocked && (
+                        <button
+                          type="button"
+                          onClick={() => setDispatchAlterUnlocked(true)}
+                          className="rounded border border-amber-400 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-950 hover:bg-amber-200"
+                        >
+                          Alter Dispatch
+                        </button>
+                      )}
+                      {isSales && dispatchAlterUnlocked && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDispatchAlterUnlocked(false);
+                            setDispatchAlterConfirmed(true);
+                            setSyncDispatchWithReg(false);
+                            onStatus("Dispatch From altered & confirmed — E-Way Bill will use this address ✓");
+                          }}
+                          className="rounded border border-emerald-500 bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-700"
+                        >
+                          Confirm Alter
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
                           setDispatchFromName(isSales ? currentEntity?.name || "" : partyName || "");
                           setDispatchFromGstin(isSales ? currentEntity?.gstin || "" : partyGstin || "");
-                          setDispatchFromAddress(isSales ? currentEntity?.address || "" : buyerAddress || "");
+                          setDispatchFromAddress(isSales ? currentEntity?.address || currentEntity?.branch_name || "" : buyerAddress || "");
                           setDispatchFromState(isSales ? (GST_STATE_NAMES[ownState] || currentEntity?.state_code || "") : buyerState || "");
                           const copyPin = isSales ? currentEntity?.pincode || fromPincode : partyPincode || fromPincode;
                           setDispatchFromPincode(copyPin);
                           if (isValidIndianPincode(copyPin)) setFromPincode(copyPin);
                           setDispatchFromPhone(isSales ? "" : partyPhone || "");
                           setSyncDispatchWithReg(true);
+                          setDispatchAlterUnlocked(false);
+                          setDispatchAlterConfirmed(false);
                           setShowDispatchFrom(true);
                         }}
                         className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-indigo-50"
@@ -23455,10 +23564,13 @@ export function SalesInvoiceStudio({
                     <textarea
                       rows={2}
                       value={dispatchFromAddress}
+                      readOnly={isSales && !dispatchAlterUnlocked}
                       onChange={(e) => {
+                        if (isSales && !dispatchAlterUnlocked) return;
                         const val = e.target.value;
                         setDispatchFromAddress(val);
                         setSyncDispatchWithReg(false);
+                        setDispatchAlterConfirmed(false);
                         setShowDispatchFrom(true);
                         const pin = extractPincodeFromText(val);
                         if (isValidIndianPincode(pin)) {
@@ -23469,25 +23581,31 @@ export function SalesInvoiceStudio({
                         }
                       }}
                       placeholder="Dispatch From Warehouse / Port Address..."
-                      className="col-span-2 rounded border border-slate-300 bg-white px-2 py-1"
+                      className={`col-span-2 rounded border px-2 py-1 ${isSales && !dispatchAlterUnlocked ? "border-slate-200 bg-slate-100 text-slate-600 cursor-not-allowed" : "border-slate-300 bg-white"}`}
                     />
                     <input
                       value={dispatchFromState}
+                      readOnly={isSales && !dispatchAlterUnlocked}
                       onChange={(e) => {
+                        if (isSales && !dispatchAlterUnlocked) return;
                         setDispatchFromState(e.target.value);
                         setSyncDispatchWithReg(false);
+                        setDispatchAlterConfirmed(false);
                         setShowDispatchFrom(true);
                       }}
                       placeholder="State (Auto from PIN)"
-                      className="rounded border border-slate-300 bg-white px-2 py-1"
+                      className={`rounded border px-2 py-1 ${isSales && !dispatchAlterUnlocked ? "border-slate-200 bg-slate-100 text-slate-600 cursor-not-allowed" : "border-slate-300 bg-white"}`}
                     />
                     <input
                       value={dispatchFromPincode}
                       maxLength={6}
+                      readOnly={isSales && !dispatchAlterUnlocked}
                       onChange={(e) => {
+                        if (isSales && !dispatchAlterUnlocked) return;
                         const pin = normalizePincode(e.target.value);
                         setDispatchFromPincode(pin);
                         setSyncDispatchWithReg(false);
+                        setDispatchAlterConfirmed(false);
                         setShowDispatchFrom(true);
                         if (isValidIndianPincode(pin)) {
                           const pinSt = indianPincodeToState(pin)?.stateName;
@@ -23496,7 +23614,7 @@ export function SalesInvoiceStudio({
                         }
                       }}
                       placeholder="Pincode (6-digit)"
-                      className="rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                      className={`rounded border px-2 py-1 font-mono ${isSales && !dispatchAlterUnlocked ? "border-slate-200 bg-slate-100 text-slate-600 cursor-not-allowed" : "border-slate-300 bg-white"}`}
                     />
                     <input
                       value={dispatchFromPhone}

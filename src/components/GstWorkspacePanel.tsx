@@ -37,6 +37,7 @@ import { indianPincodeToState, isValidIndianPincode, normalizePincode } from "@/
 import { hasRequiredEwayCreds, sanitizeNicDocNo, sanitizeNicVehicleNo, toDmyDateIst } from "@/lib/nic-eway-einvoice";
 import type { GstComplianceData } from "./SapEnterprisePanels";
 import { GstReconCockpit } from "./GstReconCockpit";
+import type { ReconAlterHighlight } from "@/lib/gst-recon-ml";
 import { GstPortalApiHub } from "./GstPortalApiHub";
 import { GstHeadwiseLedgerReconMatrix, AllGstReturnsUnifiedMatrix } from "./GstAllReturnsAndLedgersMatrix";
 import { GstSmartInput } from "./GstSmartInput";
@@ -104,7 +105,7 @@ interface GstWorkspacePanelProps {
   onRefresh: () => Promise<void>;
   onStatus: (msg: string) => void;
   onError: (msg: string | null) => void;
-  onOpenInStudio?: (voucherId: string) => void;
+  onOpenInStudio?: (voucherId: string, reconHighlight?: ReconAlterHighlight | null) => void;
 }
 
 function fmt(n: number) {
