@@ -840,7 +840,8 @@ export function SalesInvoiceStudio({
   const [itemMetricsById, setItemMetricsById] = useState<Record<string, InventoryItemLiveMetrics>>({});
   const enrichedScopeKeyRef = useRef<string>("");
   const enrichedAttemptedIdsRef = useRef<Set<string>>(new Set());
-  const [safeSearchInStockOnly, setSafeSearchInStockOnly] = useState<boolean>(voucherType === "SALES");
+  const [safeSearchInStockOnly, setSafeSearchInStockOnly] = useState<boolean>(false);
+  const [showAllVpsLedgers, setShowAllVpsLedgers] = useState<boolean>(true);
   const [isRightPanelFocused, setIsRightPanelFocused] = useState(false);
   const [rightPanelTopOffset, setRightPanelTopOffset] = useState(116);
   const [rightPanelHeightPx, setRightPanelHeightPx] = useState(560);
@@ -2106,8 +2107,9 @@ export function SalesInvoiceStudio({
   }, [rightPanelHighlightIdx, rightPanelMode]);
 
   useEffect(() => {
-    // Safe Search defaults ON for Sales Invoices (show only available stock > 0), OFF for Purchase/Journal/Stock
-    queueMicrotask(() => setSafeSearchInStockOnly(voucherType === "SALES"));
+    // Show ALL items by default so color-coded stock validation (Green >0, Red <0, Grey =0) is always visible.
+    // Users can still toggle "Safe: >0 Qty" anytime to restrict to positive stock only.
+    queueMicrotask(() => setSafeSearchInStockOnly(false));
   }, [voucherType]);
 
   useEffect(() => {
@@ -13176,26 +13178,63 @@ export function SalesInvoiceStudio({
                     })}
                   </div>
                 )}
-                {partyDropdownOpen && filteredParties.length === 0 && partyQuery.trim().length >= 2 && (
-                  <div className="absolute left-0 right-0 top-full mt-1 z-40 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 shadow-xl flex items-center justify-between gap-2 text-[11px] text-amber-950">
-                    <span>No matching party for &ldquo;{partyQuery.trim()}&rdquo; — check spelling or create new.</span>
-                    <button
-                      type="button"
-                      onMouseDown={(ev) => {
-                        ev.preventDefault();
-                        setEditingPartyId(null);
-                        setNewPartyName(partyQuery.trim());
-                        setNewPartyCode(partyQuery.trim());
-                        setNewPartyCodeCustom(false);
-                        setPartyDropdownOpen(false);
-                        setShowNewPartyModal(true);
-                      }}
-                      className="shrink-0 font-bold text-[#4c3cce] hover:underline"
-                    >
-                      + Create Party
-                    </button>
-                  </div>
-                )}
+                {partyDropdownOpen && filteredParties.length === 0 && partyQuery.trim().length >= 2 && (() => {
+                  const coaMatches = filterAndRankFuzzy(accounts, partyQuery.trim(), (a) => [
+                    a.name,
+                    a.gl_code,
+                    a.sub_group,
+                    a.parent_group_name,
+                  ]).slice(0, 10);
+                  return (
+                    <div className="absolute left-0 right-0 top-full mt-1 z-40 rounded-xl border border-indigo-200 bg-white shadow-xl overflow-hidden text-[11px]">
+                      {coaMatches.length > 0 && (
+                        <div className="divide-y divide-slate-100 max-h-48 overflow-y-auto">
+                          <div className="px-3 py-1 bg-indigo-50 text-[9.5px] font-bold uppercase text-indigo-800">
+                            Matching VPS Ledgers ({coaMatches.length})
+                          </div>
+                          {coaMatches.map((acc) => (
+                            <button
+                              key={`coa-${acc.id}`}
+                              type="button"
+                              onMouseDown={(ev) => {
+                                ev.preventDefault();
+                                setPartyName(acc.name);
+                                setPartyQuery(acc.name);
+                                setPartyGlId(acc.id);
+                                setSelectedPartyId("");
+                                setPartyDropdownOpen(false);
+                              }}
+                              className="w-full px-3 py-1.5 text-left hover:bg-indigo-50 flex items-center justify-between gap-2"
+                            >
+                              <span className="font-semibold text-slate-900 truncate">{acc.name}</span>
+                              <span className="shrink-0 font-mono text-[9.5px] text-slate-500">
+                                {acc.parent_group_name || acc.sub_group || acc.account_group}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <div className="border-t border-amber-200 bg-amber-50 px-3 py-2 flex items-center justify-between gap-2 text-amber-950">
+                        <span>{coaMatches.length > 0 ? "Or create a full Party Master:" : `No matching party/ledger for "${partyQuery.trim()}".`}</span>
+                        <button
+                          type="button"
+                          onMouseDown={(ev) => {
+                            ev.preventDefault();
+                            setEditingPartyId(null);
+                            setNewPartyName(partyQuery.trim());
+                            setNewPartyCode(partyQuery.trim());
+                            setNewPartyCodeCustom(false);
+                            setPartyDropdownOpen(false);
+                            setShowNewPartyModal(true);
+                          }}
+                          className="shrink-0 font-bold text-[#4c3cce] hover:underline"
+                        >
+                          + Create Party
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               {entryPartyLocations.length > 0 && (
@@ -15279,6 +15318,19 @@ export function SalesInvoiceStudio({
                                         {inlineHits.map((it, idx) => {
                                           const isHi = idx === Math.min(rightPanelHighlightIdx, Math.max(0, inlineHits.length - 1));
                                           const m = getItemDisplayMetrics(it);
+                                          const isSibRow = Boolean(currentEntity?.id && it.entity_id && it.entity_id !== currentEntity.id);
+                                          const qRowVal = isSibRow ? 0 : m.primaryQty;
+                                          const rowTone = isHi
+                                            ? qRowVal < 0
+                                              ? "bg-[#4c3cce] text-white border-l-4 border-l-rose-400"
+                                              : qRowVal === 0
+                                                ? "bg-[#4c3cce] text-white border-l-4 border-l-slate-300"
+                                                : "bg-[#4c3cce] text-white border-l-4 border-l-emerald-400"
+                                            : qRowVal < 0
+                                              ? "bg-rose-50/90 hover:bg-rose-100/80 text-rose-950 border-l-4 border-l-rose-500"
+                                              : qRowVal === 0
+                                                ? "bg-slate-100/95 hover:bg-slate-200/80 text-slate-600 border-l-4 border-l-slate-400"
+                                                : "bg-emerald-50/80 hover:bg-emerald-100/80 text-emerald-950 border-l-4 border-l-emerald-500";
                                           return (
                                             <button
                                               key={it.id}
@@ -15289,14 +15341,12 @@ export function SalesInvoiceStudio({
                                                 setInlineItemDropdownRowId(null);
                                               }}
                                               onMouseEnter={() => setRightPanelHighlightIdx(idx)}
-                                              className={`w-full px-3 py-2 text-left transition ${
-                                                isHi ? "bg-[#4c3cce] text-white border-l-4 border-l-amber-400" : "hover:bg-indigo-50 text-slate-900"
-                                              }`}
+                                              className={`w-full px-3 py-2 text-left transition ${rowTone}`}
                                             >
                                               <div className="flex items-start justify-between gap-2">
                                                 <div className="min-w-0 flex-1">
                                                   <div className="font-semibold whitespace-normal break-words leading-snug">{it.name}</div>
-                                                  <div className={`text-[10px] font-mono flex flex-wrap gap-x-1.5 ${isHi ? "text-indigo-100" : "text-slate-600"}`}>
+                                                  <div className={`text-[10px] font-mono flex flex-wrap gap-x-1.5 ${isHi ? "text-indigo-100" : qRowVal < 0 ? "text-rose-800/80" : qRowVal === 0 ? "text-slate-500" : "text-emerald-800/80"}`}>
                                                     <span>HSN: <strong>{it.hsn_code || "—"}</strong></span>
                                                     <span>• GST: <strong>{m.gstRate}%</strong></span>
                                                     <span>• Unit: <strong>{m.primaryUnit}</strong></span>
@@ -15304,20 +15354,28 @@ export function SalesInvoiceStudio({
                                                   </div>
                                                 </div>
                                                 {(() => {
-                                                  const isSib = Boolean(currentEntity?.id && it.entity_id && it.entity_id !== currentEntity.id);
-                                                  const qVal = isSib ? 0 : m.primaryQty;
+                                                  const qVal = qRowVal;
                                                   const qCls =
                                                     qVal < 0
                                                       ? isHi ? "text-rose-200" : "text-rose-700"
                                                       : qVal === 0
-                                                        ? isHi ? "text-slate-200" : "text-slate-500"
+                                                        ? isHi ? "text-slate-200" : "text-slate-600"
                                                         : isHi ? "text-emerald-200" : "text-emerald-700";
+                                                  const statusPill =
+                                                    qVal < 0
+                                                      ? { txt: "NEGATIVE", cls: isHi ? "bg-rose-500/40 text-rose-100" : "bg-rose-200 text-rose-900" }
+                                                      : qVal === 0
+                                                        ? { txt: "ZERO", cls: isHi ? "bg-slate-400/40 text-slate-100" : "bg-slate-200 text-slate-700" }
+                                                        : { txt: "IN STOCK", cls: isHi ? "bg-emerald-500/40 text-emerald-100" : "bg-emerald-200 text-emerald-900" };
                                                   return (
                                                     <div className="shrink-0 text-right font-mono leading-tight">
+                                                      <span className={`inline-block mb-0.5 rounded px-1 py-0 text-[8px] font-extrabold ${statusPill.cls}`}>
+                                                        {statusPill.txt}
+                                                      </span>
                                                       <div className={`font-bold text-[11px] ${qCls}`}>
                                                         {qVal.toLocaleString("en-IN", { maximumFractionDigits: 3 })} {m.primaryUnit}
                                                       </div>
-                                                      {isSib ? (
+                                                      {isSibRow ? (
                                                         <div className={`text-[9px] font-semibold ${isHi ? "text-slate-200" : "text-slate-500"}`}>
                                                           Group • Endorse
                                                         </div>
@@ -17454,7 +17512,11 @@ export function SalesInvoiceStudio({
                       }
                     }
                   } else if (rightPanelMode === "LEDGERS") {
-                    const pool = ledgerPanelTarget === "PARTY_GL" ? partyGroupAccounts : primaryGroupAccounts;
+                    const pool = showAllVpsLedgers || rightPanelSearch.trim().length > 0
+                      ? accounts
+                      : ledgerPanelTarget === "PARTY_GL"
+                        ? partyGroupAccounts
+                        : primaryGroupAccounts;
                     const ledgerHits = filterAndRankFuzzy(pool, rightPanelSearch.trim(), (a) => [
                       a.name,
                       a.gl_code,
@@ -17555,16 +17617,29 @@ export function SalesInvoiceStudio({
                       const m = getItemDisplayMetrics(it);
                       const isSiblingItem = Boolean(currentEntity?.id && it.entity_id && it.entity_id !== currentEntity.id);
                       const effQty = isSiblingItem ? 0 : m.primaryQty;
+                      const stockBg = isHi
+                        ? effQty < 0
+                          ? "bg-[#4c3cce] text-white border-l-4 border-l-rose-400 shadow-inner"
+                          : effQty === 0
+                            ? "bg-[#4c3cce] text-white border-l-4 border-l-slate-300 shadow-inner"
+                            : "bg-[#4c3cce] text-white border-l-4 border-l-emerald-400 shadow-inner"
+                        : effQty < 0
+                          ? "bg-rose-50/85 hover:bg-rose-100/80 text-rose-950 border-l-4 border-l-rose-500"
+                          : effQty === 0
+                            ? "bg-slate-100/95 hover:bg-slate-200/80 text-slate-600 border-l-4 border-l-slate-400"
+                            : "bg-emerald-50/75 hover:bg-emerald-100/80 text-emerald-950 border-l-4 border-l-emerald-500";
+                      const stockPill =
+                        effQty < 0
+                          ? { txt: "NEGATIVE", cls: isHi ? "bg-rose-500/40 text-rose-100" : "bg-rose-200 text-rose-900" }
+                          : effQty === 0
+                            ? { txt: "ZERO", cls: isHi ? "bg-slate-400/40 text-slate-100" : "bg-slate-200 text-slate-700" }
+                            : { txt: "IN STOCK", cls: isHi ? "bg-emerald-500/40 text-emerald-100" : "bg-emerald-200 text-emerald-900" };
                       return (
                       <div
                         key={it.id}
                         data-rp-idx={idx}
                         onMouseEnter={() => setRightPanelHighlightIdx(idx)}
-                        className={`scroll-mt-14 scroll-mb-2 px-2.5 py-2 cursor-pointer border-b border-slate-200 transition ${
-                          isHi
-                            ? "bg-[#4c3cce] text-white border-l-4 border-l-amber-400 shadow-inner"
-                            : "bg-white hover:bg-indigo-50/60 text-slate-900 border-l-4 border-l-transparent"
-                        }`}
+                        className={`scroll-mt-14 scroll-mb-2 px-2.5 py-2 cursor-pointer border-b border-slate-200 transition ${stockBg}`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <button
@@ -17578,11 +17653,11 @@ export function SalesInvoiceStudio({
                           >
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0 flex-1">
-                                <div className={`font-bold text-[11.5px] leading-snug whitespace-normal break-words ${isHi ? "text-white" : "text-slate-900"}`}>
+                                <div className={`font-bold text-[11.5px] leading-snug whitespace-normal break-words ${isHi ? "text-white" : effQty < 0 ? "text-rose-950" : effQty === 0 ? "text-slate-600" : "text-emerald-950"}`}>
                                   {it.name}
                                 </div>
-                                <div className={`text-[10px] font-mono mt-0.5 flex flex-wrap items-center gap-x-1.5 ${isHi ? "text-indigo-100" : "text-slate-600"}`}>
-                                  <span>HSN: <strong className={isHi ? "text-white" : "text-slate-900"}>{it.hsn_code || "—"}</strong></span>
+                                <div className={`text-[10px] font-mono mt-0.5 flex flex-wrap items-center gap-x-1.5 ${isHi ? "text-indigo-100" : effQty < 0 ? "text-rose-800/80" : effQty === 0 ? "text-slate-500" : "text-emerald-800/80"}`}>
+                                  <span>HSN: <strong className={isHi ? "text-white" : ""}>{it.hsn_code || "—"}</strong></span>
                                   <span>•</span>
                                   <span>GST: <strong className={isHi ? "text-amber-200" : "text-[#4c3cce]"}>{m.gstRate}%</strong></span>
                                   <span>•</span>
@@ -17590,11 +17665,14 @@ export function SalesInvoiceStudio({
                                 </div>
                               </div>
                               <div className="shrink-0 text-right font-mono leading-tight min-w-[78px]">
+                                <span className={`inline-block mb-0.5 rounded px-1 py-0 text-[8px] font-extrabold ${stockPill.cls}`}>
+                                  {stockPill.txt}
+                                </span>
                                 <div className={`font-extrabold text-[11px] ${
                                   effQty < 0
                                     ? isHi ? "text-rose-200" : "text-rose-700"
                                     : effQty === 0
-                                      ? isHi ? "text-slate-200" : "text-slate-500"
+                                      ? isHi ? "text-slate-200" : "text-slate-600"
                                       : isHi ? "text-emerald-200" : "text-emerald-700"
                                 }`}>
                                   {effQty.toLocaleString("en-IN", { maximumFractionDigits: 3 })} {m.primaryUnit}
@@ -17781,28 +17859,69 @@ export function SalesInvoiceStudio({
                       </div>
                       );
                     })}
-                    {list.length === 0 && (
-                      <div className="p-4 text-center text-slate-400">
-                        No party matching &quot;{q}&quot;. Click <strong>+ Create Party</strong> above.
-                      </div>
-                    )}
+                    {list.length === 0 && (() => {
+                      const coaFallback = q.length >= 2
+                        ? filterAndRankFuzzy(accounts, q, (a) => [a.name, a.gl_code, a.sub_group, a.parent_group_name]).slice(0, 12)
+                        : [];
+                      return coaFallback.length > 0 ? (
+                        <div className="divide-y divide-slate-100">
+                          <div className="px-2.5 py-1 bg-indigo-50 text-[9.5px] font-bold uppercase text-indigo-800">
+                            VPS Ledgers Matching &ldquo;{q}&rdquo; ({coaFallback.length})
+                          </div>
+                          {coaFallback.map((acc) => (
+                            <button
+                              key={`rp-coa-${acc.id}`}
+                              type="button"
+                              onClick={() => {
+                                setPartyName(acc.name);
+                                setPartyQuery(acc.name);
+                                setPartyGlId(acc.id);
+                                setSelectedPartyId("");
+                                setRightPanelSearch("");
+                              }}
+                              className="w-full px-2.5 py-2 text-left bg-white hover:bg-indigo-50"
+                            >
+                              <div className="font-semibold text-slate-900 truncate">{acc.name}</div>
+                              <div className="text-[10px] font-mono text-slate-500 truncate">
+                                {acc.gl_code} • {acc.parent_group_name || acc.sub_group || acc.account_group}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="p-4 text-center text-slate-400">
+                          No party matching &quot;{q}&quot;. Click <strong>+ Create Party</strong> above.
+                        </div>
+                      );
+                    })()}
                   </>
                 );
               })()}
 
               {rightPanelMode === "LEDGERS" && (() => {
-                const pool = ledgerPanelTarget === "PARTY_GL" ? partyGroupAccounts : primaryGroupAccounts;
+                const pool = showAllVpsLedgers || rightPanelSearch.trim().length > 0
+                  ? accounts
+                  : ledgerPanelTarget === "PARTY_GL"
+                    ? partyGroupAccounts
+                    : primaryGroupAccounts;
                 const list = filterAndRankFuzzy(pool, rightPanelSearch.trim(), (a) => [
                   a.name,
                   a.gl_code,
                   a.sub_group,
+                  a.parent_group_name,
                 ]);
                 const safeIdx = Math.min(rightPanelHighlightIdx, Math.max(0, list.length - 1));
                 return (
                   <>
-                    <div className="px-2.5 py-1 bg-slate-100 border-b border-slate-300 flex items-center justify-between gap-2 text-[10px] sticky top-0 z-10">
+                    <div className="px-2.5 py-1 bg-slate-100 border-b border-slate-300 flex items-center justify-between gap-1.5 text-[10px] sticky top-0 z-10">
                       <span className="text-slate-700 font-semibold truncate">
-                        {ledgerPanelTarget === "PARTY_GL" ? "Party GL Accounts" : isSales ? "Sales Ledgers" : "Purchase Ledgers"}
+                        {showAllVpsLedgers || rightPanelSearch.trim().length > 0
+                          ? "All VPS Ledgers"
+                          : ledgerPanelTarget === "PARTY_GL"
+                            ? "Party GL Accounts"
+                            : isSales
+                              ? "Sales Ledgers"
+                              : "Purchase Ledgers"}
                         {rightPanelSearch.trim() ? (
                           <span className="ml-1 rounded bg-amber-100 border border-amber-300 px-1 text-amber-950 font-mono">
                             &ldquo;{rightPanelSearch.trim().slice(0, 16)}&rdquo; ({list.length})
@@ -17811,13 +17930,27 @@ export function SalesInvoiceStudio({
                           <span className="ml-1 text-slate-500">({list.length})</span>
                         )}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => openCreateLedgerModal("MAIN")}
-                        className="shrink-0 font-bold text-[#4c3cce] hover:underline"
-                      >
-                        + Create Ledger
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setShowAllVpsLedgers((v) => !v)}
+                          className={`rounded border px-1.5 py-0.5 text-[9px] font-bold transition ${
+                            showAllVpsLedgers
+                              ? "border-indigo-500 bg-indigo-50 text-[#4c3cce]"
+                              : "border-slate-300 bg-white text-slate-600"
+                          }`}
+                          title="Search across all VPS Chart of Accounts ledgers"
+                        >
+                          {showAllVpsLedgers ? "All VPS" : "Filtered"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openCreateLedgerModal("MAIN")}
+                          className="font-bold text-[#4c3cce] hover:underline"
+                        >
+                          + Create
+                        </button>
+                      </div>
                     </div>
                     {list.map((a, idx) => {
                       const isHi = idx === safeIdx;
