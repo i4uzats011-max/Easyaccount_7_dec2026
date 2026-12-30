@@ -629,7 +629,7 @@ export async function getGstr1ExtraTablesFromSnapshots(
         AND ok = true
         AND is_test_mode = false
       ORDER BY created_at DESC
-      LIMIT 400
+      LIMIT 2000
     `);
     const rows = Array.isArray(res)
       ? (res as Array<Record<string, unknown>>)
@@ -977,6 +977,21 @@ export async function getLatestGstr3bSummaries(
  * intact in PostgreSQL so paid live GSP API calls are skipped automatically.
  * (`GSTR2A` is dynamic and intentionally NOT cached as static.)
  */
+export const REQUIRED_GSTR1_TABLES = [
+  "b2b",
+  "b2ba",
+  "b2cl",
+  "b2cs",
+  "cdnr",
+  "cdnur",
+  "exp",
+  "nil",
+  "hsnsum",
+  "dociss",
+  "at",
+  "txp",
+] as const;
+
 export async function getVerifiedStaticPortalCacheMap(
   tenantId: string,
   entityId: string | null
@@ -988,7 +1003,7 @@ export async function getVerifiedStaticPortalCacheMap(
   await ensureGstPortalSnapshotsTable();
   const entCond = entityId ? sql`AND entity_id = ${entityId}::uuid` : sql``;
 
-  const [recRes, snapRes] = await Promise.all([
+  const [recRes, snapRes, g1TblRes, g3bSnapRes] = await Promise.all([
     db.execute(sql`
       SELECT return_type, ret_period, COUNT(*)::int AS cnt
       FROM gst_portal_records
@@ -1008,8 +1023,44 @@ export async function getVerifiedStaticPortalCacheMap(
         AND http_status = 200
         AND is_test_mode = false
         AND LENGTH(COALESCE(payload_sha256, '')) = 64
-        AND return_type IN ('GSTR1', 'GSTR2B', 'GSTR3B')
+        AND return_type IN ('GSTR2B')
         AND ret_period ~ '^(0[1-9]|1[0-2])[0-9]{4}$'
+    `),
+    // All-or-nothing completeness check for GSTR-1: period is cached ONLY when ALL 12 official tables
+    // (incl. hsnsum & dociss) have a valid GSP answer (ok=true OR official RET11416/empty-records response).
+    db.execute(sql`
+      SELECT
+        ret_period,
+        LOWER(COALESCE(request_meta_json->>'table', '')) AS tbl,
+        BOOL_OR(
+          (ok = true AND http_status = 200 AND LENGTH(COALESCE(payload_sha256, '')) = 64)
+          OR (COALESCE(response_json->>'error_code', '') = 'RET11416')
+          OR (COALESCE(response_json->>'empty', '') = 'true')
+        ) AS answered
+      FROM gst_portal_api_snapshots
+      WHERE tenant_id = ${tenantId}::uuid
+        ${entCond}
+        AND return_type = 'GSTR1'
+        AND is_test_mode = false
+        AND ret_period ~ '^(0[1-9]|1[0-2])[0-9]{4}$'
+      GROUP BY 1, 2
+    `),
+    // Strict completeness check for GSTR-3B: requires sup_details, itc_elg, AND tx_pmt in verified snapshot.
+    db.execute(sql`
+      SELECT DISTINCT ret_period
+      FROM gst_portal_api_snapshots
+      WHERE tenant_id = ${tenantId}::uuid
+        ${entCond}
+        AND return_type = 'GSTR3B'
+        AND ok = true
+        AND http_status = 200
+        AND is_test_mode = false
+        AND LENGTH(COALESCE(payload_sha256, '')) = 64
+        AND ret_period ~ '^(0[1-9]|1[0-2])[0-9]{4}$'
+        AND (
+          (response_json->'data' ? 'sup_details' AND response_json->'data' ? 'itc_elg' AND response_json->'data' ? 'tx_pmt')
+          OR (response_json ? 'sup_details' AND response_json ? 'itc_elg' AND response_json ? 'tx_pmt')
+        )
     `),
   ]);
 
@@ -1027,17 +1078,42 @@ export async function getVerifiedStaticPortalCacheMap(
     if (rt === "GSTR2B" && rp) recSet.GSTR2B.add(rp);
   }
 
+  // Track which canonical GSTR-1 tables have a valid answer per period
+  const g1TablesByPeriod = new Map<string, Set<string>>();
+  for (const row of rowsOfLocal(g1TblRes)) {
+    if (!row.answered) continue;
+    const rp = String(row.ret_period || "").trim();
+    const rawTbl = String(row.tbl || "").trim().toLowerCase();
+    if (!rp || !rawTbl) continue;
+    const canon = rawTbl === "hsn" ? "hsnsum" : rawTbl === "doc_issue" ? "dociss" : rawTbl;
+    const set = g1TablesByPeriod.get(rp) ?? new Set<string>();
+    set.add(canon);
+    g1TablesByPeriod.set(rp, set);
+  }
+
   const outSets = {
-    GSTR1: new Set<string>(recSet.GSTR1),
-    GSTR2B: new Set<string>(recSet.GSTR2B),
+    GSTR1: new Set<string>(),
+    GSTR2B: new Set<string>(),
     GSTR3B: new Set<string>(),
   };
+
+  // GSTR-1 is ONLY locked when ALL 12 required tables (including hsnsum & dociss) are answered!
+  // If even 1 table is missing/failed (like HTTP 400), period stays UNLOCKED so next Sync re-fetches full GSTR-1!
+  for (const [rp, answeredSet] of g1TablesByPeriod.entries()) {
+    const allComplete = REQUIRED_GSTR1_TABLES.every((t) => answeredSet.has(t));
+    if (allComplete) outSets.GSTR1.add(rp);
+  }
+
+  // GSTR-2B requires BOTH verified 200 SHA-256 snapshot AND parsed invoice rows in DB
   for (const row of rowsOfLocal(snapRes)) {
     const rt = String(row.return_type || "").toUpperCase();
     const rp = String(row.ret_period || "").trim();
-    if (!rp) continue;
-    // Only lock GSTR-3B directly from verified snapshot; GSTR-1 / 2B require invoice rows in gst_portal_records (prevents locking an empty/broken parse!)
-    if (rt === "GSTR3B") outSets.GSTR3B.add(rp);
+    if (rt === "GSTR2B" && rp && recSet.GSTR2B.has(rp)) outSets.GSTR2B.add(rp);
+  }
+
+  for (const row of rowsOfLocal(g3bSnapRes)) {
+    const rp = String(row.ret_period || "").trim();
+    if (rp) outSets.GSTR3B.add(rp);
   }
 
   return {

@@ -384,7 +384,7 @@ export function GstReconCockpit({
     | "GSTR3B"
     | "LEDGERS"
     | "IMS"
-  >("GSTR2B");
+  >("ALL");
   const [istPeriodDefaults] = useState(() => {
     const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
     const m = ist.getUTCMonth();
@@ -1936,7 +1936,7 @@ export function GstReconCockpit({
                 onChange={(e) => setExchangeCycle(e.target.value as typeof exchangeCycle)}
                 className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold"
               >
-                <option value="ALL">All Returns (1, 2A, 2B, 3B)</option>
+                <option value="ALL">All Returns (1, 2A, 2B, 3B — Full Data)</option>
                 <option value="ALL_PLUS_LEDGERS">All Returns + Cash/Credit Ledgers</option>
                 <option value="GSTR1">GSTR-1 (All 12 Tables — Outward)</option>
                 <option value="GSTR1_EXTRAS">GSTR-1 (HSN / Docs / Nil Only — Saves Credits)</option>
@@ -2140,16 +2140,16 @@ export function GstReconCockpit({
                 >
                   Import API ({plannedPeriods.length}M)
                 </button>
-                <label className="flex items-center gap-1.5 text-[9.5px] font-semibold text-slate-700 cursor-pointer" title="By default, already-saved GSTR-1, GSTR-2B, and GSTR-3B periods are skipped to save API credits (only dynamic GSTR-2A re-calls API). Check to override.">
+                <label className="flex items-center gap-1.5 text-[9.5px] font-semibold text-slate-700 cursor-pointer" title="If ANY single section is missing (like hsnsum or dociss), that return period auto-unlocks for full re-fetch automatically! Check to re-fetch even complete cached periods.">
                   <input
                     type="checkbox"
                     checked={forceRefetchStatic}
                     onChange={(e) => setForceRefetchStatic(e.target.checked)}
                   />
-                  <span>Force Re-fetch 1/2B/3B</span>
+                  <span>Re-fetch Full Return (Ignore Cache)</span>
                 </label>
-                <div className="text-[9px] font-mono text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5">
-                  Cached: R1({staticCacheStatus.GSTR1.length}) • 2B({staticCacheStatus.GSTR2B.length}) • 3B({staticCacheStatus.GSTR3B.length})
+                <div className="text-[9px] font-mono text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5" title="A period counts as Complete/Cached ONLY when every required section is saved & verified">
+                  Complete: R1({staticCacheStatus.GSTR1.length}) • 2B({staticCacheStatus.GSTR2B.length}) • 3B({staticCacheStatus.GSTR3B.length})
                 </div>
                 {pendingResumeCount > 0 && (
                   <button
@@ -2548,7 +2548,7 @@ export function GstReconCockpit({
                       className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10.5px] font-bold text-[#4c3cce]"
                     >
                       <option value="ACTIVE">{returnType} Only</option>
-                      <option value="ALL">All Returns (1, 2A, 2B, 3B)</option>
+                      <option value="ALL">All Returns (1, 2A, 2B, 3B — Full Data)</option>
                     </select>
                   </label>
                   <button
