@@ -242,7 +242,7 @@ export function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
         inv.ntnum ||
         boeNoRaw ||
         inv.invoiceNumber ||
-        (section === "B2CS" ? `B2CS-${String(inv.pos || "NA")}-${String(inv.rt ?? "0")}` : "")
+        (section === "B2CS" || section === "B2CSA" ? `${section}-${String(inv.pos || "NA")}-${String(inv.rt ?? "0")}` : "")
     ).trim();
     if (!inum) return;
     const items = Array.isArray(inv.itms) ? (inv.itms as Array<Record<string, unknown>>) : [];
