@@ -1183,7 +1183,8 @@ export async function POST(request: Request) {
       const staticSkip = await guardStaticReturnCache("GSTR1", retPeriod);
       if (staticSkip) return staticSkip;
       const coreTables = ["b2b", "cdnr", "b2cs", "exp"];
-      const extraTables = ["b2ba", "b2cl", "cdnur", "nil", "hsn", "doc_issue", "at", "txp"];
+      // Verified against live GSP API: valid names are "hsnsum" (not "hsn") and "dociss" (not "doc_issue").
+      const extraTables = ["b2ba", "b2cl", "cdnur", "nil", "hsnsum", "dociss", "at", "txp"];
       const tables = [...coreTables, ...extraTables];
       const results = await Promise.all(
         tables.map((t) =>
@@ -1207,14 +1208,18 @@ export async function POST(request: Request) {
       const tableStatus: Record<string, string> = {};
       tables.forEach((t, i) => {
         const r = results[i];
+        const canonicalKey = t === "hsnsum" ? "hsn" : t === "dociss" ? "doc_issue" : t;
         if (!r.ok) {
-          tableStatus[t] = `HTTP_${r.status}`;
+          tableStatus[canonicalKey] = `HTTP_${r.status}`;
           return;
         }
-        tableStatus[t] = "OK";
+        tableStatus[canonicalKey] = "OK";
         const d = (r.data as Record<string, unknown>) ?? {};
         const inner = (d.data as Record<string, unknown>) ?? d;
-        merged[t] = inner[t] ?? (["hsn", "doc_issue", "nil"].includes(t) ? inner : []);
+        merged[canonicalKey] =
+          inner[canonicalKey] ??
+          inner[t] ??
+          (["hsnsum", "dociss", "nil"].includes(t) ? inner : []);
       });
       merged._tableStatus = tableStatus;
       return NextResponse.json({ action: body.action, retPeriod, gstin: effectiveGstin, testMode, tableStatus, gspResponse: merged, status: 200 });
@@ -1228,11 +1233,12 @@ export async function POST(request: Request) {
       if (body.action === "gstr1_fetch" && table) {
         const blocked = await guardReturnPeriod("GSTR1", retPeriod);
         if (blocked) return blocked;
+        const gspTable = table === "hsn" ? "hsnsum" : table === "doc_issue" ? "dociss" : table;
         const res = await callGstinApi(
           "/v1/gstr1/fetch",
           "POST",
           {
-            table,
+            table: gspTable,
             gstin: effectiveGstin,
             ret_period: retPeriod,
             ...(body.sec ? { sec: String(body.sec) } : {}),
@@ -1241,7 +1247,7 @@ export async function POST(request: Request) {
           effectiveApiKey
         );
         return NextResponse.json(
-          { action: body.action, gstin: effectiveGstin, retPeriod, table, testMode, gspResponse: res.data, status: res.status },
+          { action: body.action, gstin: effectiveGstin, retPeriod, table: gspTable, testMode, gspResponse: res.data, status: res.status },
           { status: res.ok || testMode ? 200 : res.status }
         );
       }
@@ -1286,7 +1292,8 @@ export async function POST(request: Request) {
       const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
       const blocked = await guardReturnPeriod("GSTR2A", retPeriod);
       if (blocked) return blocked;
-      const tables = ["b2b", "b2ba", "cdn", "cdna", "isd", "isda", "impg", "impgsez", "tds", "tdsa", "tcs"];
+      // Verified against live GSP API: valid GSTR-2A tables are b2b, b2ba, cdn, cdna, impg, impgsez, tcs, tds, amdhist, ecom, ecoma, isd (no "isda" or "tdsa").
+      const tables = ["b2b", "b2ba", "cdn", "cdna", "isd", "impg", "impgsez", "tds", "tcs", "ecom", "ecoma", "amdhist"];
       const results = await Promise.all(
         tables.map((t) =>
           callGstinApi(
@@ -1847,7 +1854,7 @@ export async function POST(request: Request) {
       const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
       const blocked = await guardReturnPeriod("GSTR1A", retPeriod);
       if (blocked) return blocked;
-      const tables = ["b2b", "b2ba", "b2cl", "b2cs", "cdnr", "cdnur", "exp", "nil", "hsn", "doc_issue", "at", "txp"];
+      const tables = ["b2b", "b2ba", "b2cl", "b2cs", "cdnr", "cdnur", "exp", "nil", "hsnsum", "dociss", "at", "txp"];
       const results = await Promise.all(
         tables.map((t) =>
           callGstinApi(
@@ -1870,14 +1877,18 @@ export async function POST(request: Request) {
       const tableStatus: Record<string, string> = {};
       tables.forEach((t, i) => {
         const r = results[i];
+        const canonicalKey = t === "hsnsum" ? "hsn" : t === "dociss" ? "doc_issue" : t;
         if (!r.ok) {
-          tableStatus[t] = `HTTP_${r.status}`;
+          tableStatus[canonicalKey] = `HTTP_${r.status}`;
           return;
         }
-        tableStatus[t] = "OK";
+        tableStatus[canonicalKey] = "OK";
         const d = (r.data as Record<string, unknown>) ?? {};
         const inner = (d.data as Record<string, unknown>) ?? d;
-        merged[t] = inner[t] ?? (["hsn", "doc_issue", "nil"].includes(t) ? inner : []);
+        merged[canonicalKey] =
+          inner[canonicalKey] ??
+          inner[t] ??
+          (["hsnsum", "dociss", "nil"].includes(t) ? inner : []);
       });
       merged._tableStatus = tableStatus;
       return NextResponse.json({ action: body.action, retPeriod, gstin: effectiveGstin, testMode, tableStatus, gspResponse: merged, status: 200 });

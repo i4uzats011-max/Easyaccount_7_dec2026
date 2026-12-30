@@ -32,6 +32,11 @@ import {
   persistPortalReturnRowsToDb,
   saveGstPortalApiSnapshot,
 } from "@/lib/gst-portal-persist";
+import {
+  detectDocSequenceGaps,
+  type BooksMonthly3bSummary,
+  type NilSummaryInput,
+} from "@/lib/gst-summary-recon";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -288,6 +293,14 @@ export async function GET(request: Request) {
   const gstr3bMonthsAllowed =
     !allPeriods && from && to ? new Set(expandIsoMonthsMmYyyy(from, to, 120)) : null;
 
+  const outwardDnIds = Array.from(dnDirMap.entries())
+    .filter(([, dir]) => dir === "OUTWARD")
+    .map(([id]) => id);
+  const dnInwardClause =
+    outwardDnIds.length > 0
+      ? sql`OR (v.voucher_type = 'DEBIT_NOTE' AND v.id IN (${sql.join(outwardDnIds.map((id) => sql`${id}::uuid`), sql`, `)}))`
+      : sql``;
+
   const [reportGstr9And9c, staticCacheStatus, allGstr3bSummaries, portalGstr1Extras, booksHsnRes] = await Promise.all([
     Promise.resolve(
       buildGstr9And9cArchitecture({
@@ -308,6 +321,7 @@ export async function GET(request: Request) {
             .execute(sql`
               SELECT
                 COALESCE(NULLIF(TRIM(vil.hsn_code), ''), COALESCE(NULLIF(TRIM(ii.hsn_code), ''), 'NA')) AS hsn,
+                MAX(COALESCE(NULLIF(TRIM(ii.name), ''), '')) AS item_desc,
                 COALESCE(NULLIF(TRIM(vil.unit_code), ''), COALESCE(NULLIF(TRIM(ii.unit), ''), 'NOS')) AS uqc,
                 COALESCE(vil.gst_rate, ii.gst_rate, 0)::float8 AS gst_rate,
                 COALESCE(SUM(CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.qty, 0) ELSE COALESCE(vil.qty, 0) END), 0)::float8 AS qty,
@@ -338,12 +352,12 @@ export async function GET(request: Request) {
               WHERE v.tenant_id = ${tenantId}::uuid
                 ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
                 AND v.status = 'POSTED'
-                AND v.voucher_type IN ('SALES', 'CREDIT_NOTE', 'DEBIT_NOTE')
+                AND (v.voucher_type IN ('SALES', 'CREDIT_NOTE') ${dnInwardClause})
                 ${from ? sql`AND v.posting_date >= ${from}` : sql``}
                 ${to ? sql`AND v.posting_date <= ${to}` : sql``}
-              GROUP BY 1, 2, 3
+              GROUP BY 1, 3, 4
               ORDER BY txval DESC
-              LIMIT 300
+              LIMIT 400
             `)
             .catch((err) => {
               console.error("[reconciliation] booksHsn query failed:", err instanceof Error ? err.message : err);
@@ -357,12 +371,81 @@ export async function GET(request: Request) {
     ? allGstr3bSummaries.filter((s) => gstr3bMonthsAllowed.has(s.retPeriod))
     : allGstr3bSummaries;
 
-  // Build Books Table 13 (Documents Issued) from active + cancelled outward vouchers in scope
+  // Build Books monthly 3B-equivalent summary (Outward Tax, ITC, RCM) for Books ↔ GSTR-3B ↔ 5-Ledger Recon
+  const monthlyMap = new Map<string, BooksMonthly3bSummary>();
+  const r2n = (n: number) => Number((Number.isFinite(n) ? n : 0).toFixed(2));
+  for (const v of vRows) {
+    if (v.status !== "POSTED") continue;
+    const pDate = String(v.posting_date || "");
+    if (!/^\d{4}-\d{2}-\d{2}/.test(pDate)) continue;
+    const period = `${pDate.slice(5, 7)}${pDate.slice(0, 4)}`;
+    const cur = monthlyMap.get(period) ?? {
+      period,
+      outwardTaxable: 0,
+      outwardIgst: 0,
+      outwardCgst: 0,
+      outwardSgst: 0,
+      outwardTaxTotal: 0,
+      itcIgst: 0,
+      itcCgst: 0,
+      itcSgst: 0,
+      itcTotal: 0,
+      rcmTaxTotal: 0,
+      salesCount: 0,
+      purchaseCount: 0,
+    };
+    const gl = glTaxSplits.get(v.id);
+    const vIgst = Number(v.igst_amount || 0) || gl?.igst || 0;
+    const vCgst = Number(v.cgst_amount || 0) || gl?.cgst || 0;
+    const vSgst = Number(v.sgst_amount || 0) || gl?.sgst || 0;
+    const vCess = Number(v.cess_amount || 0) || gl?.cess || 0;
+    const vTax = Number(v.gst_amount || 0) || vIgst + vCgst + vSgst + vCess;
+    const vTxbl = Number(v.taxable_amount || 0) || gl?.taxable || 0;
+    const isDnOut = v.voucher_type === "DEBIT_NOTE" && dnDirMap.get(v.id) === "OUTWARD";
+    const isDnIn = v.voucher_type === "DEBIT_NOTE" && !isDnOut;
+    const isRcm =
+      Boolean(v.is_rcm) ||
+      String(v.gst_return_section || "").toUpperCase().includes("RCM");
+
+    if (v.voucher_type === "SALES" || v.voucher_type === "CREDIT_NOTE" || isDnOut) {
+      const sign = v.voucher_type === "CREDIT_NOTE" ? -1 : 1;
+      cur.outwardTaxable = r2n(cur.outwardTaxable + sign * vTxbl);
+      cur.outwardIgst = r2n(cur.outwardIgst + sign * vIgst);
+      cur.outwardCgst = r2n(cur.outwardCgst + sign * vCgst);
+      cur.outwardSgst = r2n(cur.outwardSgst + sign * vSgst);
+      cur.outwardTaxTotal = r2n(cur.outwardTaxTotal + sign * vTax);
+      if (v.voucher_type === "SALES") cur.salesCount += 1;
+    } else if (v.voucher_type === "PURCHASE" || isDnIn || v.voucher_type === "EXPENSE" || (v.voucher_type === "JOURNAL" && gl)) {
+      const sign = isDnIn ? -1 : 1;
+      cur.itcIgst = r2n(cur.itcIgst + sign * vIgst);
+      cur.itcCgst = r2n(cur.itcCgst + sign * vCgst);
+      cur.itcSgst = r2n(cur.itcSgst + sign * vSgst);
+      cur.itcTotal = r2n(cur.itcTotal + sign * vTax);
+      if (isRcm && vTax > 0) cur.rcmTaxTotal = r2n(cur.rcmTaxTotal + vTax);
+      if (v.voucher_type === "PURCHASE") cur.purchaseCount += 1;
+    }
+    monthlyMap.set(period, cur);
+  }
+  const booksMonthlySummary = Array.from(monthlyMap.values()).sort((a, b) =>
+    (b.period.slice(2) + b.period.slice(0, 2)).localeCompare(a.period.slice(2) + a.period.slice(0, 2))
+  );
+
+  // Build Books Table 13 (Documents Issued + gap detection) & Table 8 (Nil/Exempt)
   let gstr1ExtraTables: {
     returnType: "GSTR1" | "GSTR1A";
     portal: NonNullable<typeof portalGstr1Extras>;
-    booksHsn: Array<{ hsn: string; uqc: string; gstRate: number; qty: number; txval: number; iamt: number; camt: number; samt: number; csamt: number }>;
-    booksDocSummary: Array<{ docType: string; fromNo: string; toNo: string; totalNum: number; cancelled: number; netIssued: number }>;
+    booksHsn: Array<{ hsn: string; desc: string; uqc: string; gstRate: number; qty: number; txval: number; iamt: number; camt: number; samt: number; csamt: number }>;
+    booksDocSummary: Array<{
+      docType: string;
+      fromNo: string;
+      toNo: string;
+      totalNum: number;
+      cancelled: number;
+      netIssued: number;
+      missingGapsCount: number;
+      missingGapsSample: string[];
+    }>;
+    booksNilSummary: NilSummaryInput[];
   } | null = null;
   if ((returnType === "GSTR1" || returnType === "GSTR1A") && portalGstr1Extras) {
     const rawHsnRows = Array.isArray(booksHsnRes)
@@ -372,6 +455,7 @@ export async function GET(request: Request) {
       const camt = Number(Number(hr.camt || 0).toFixed(2));
       return {
         hsn: String(hr.hsn || "NA"),
+        desc: String(hr.item_desc || "").trim(),
         uqc: String(hr.uqc || "NOS").toUpperCase(),
         gstRate: Number(Number(hr.gst_rate || 0).toFixed(2)),
         qty: Number(Number(hr.qty || 0).toFixed(2)),
@@ -382,7 +466,9 @@ export async function GET(request: Request) {
         csamt: 0,
       };
     });
+    const ownStCode = (ownGstin || "").trim().toUpperCase().slice(0, 2);
     const docGroups = new Map<string, { nums: string[]; total: number; cancelled: number }>();
+    const nilGroups = new Map<string, NilSummaryInput>();
     for (const v of vRows) {
       if (!["SALES", "CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type)) continue;
       if (v.voucher_type === "DEBIT_NOTE" && dnDirMap.get(v.id) !== "OUTWARD") continue;
@@ -397,9 +483,31 @@ export async function GET(request: Request) {
       cur.total += 1;
       if (v.status === "CANCELLED") cur.cancelled += 1;
       docGroups.set(lbl, cur);
+
+      if (v.status === "POSTED") {
+        const sec = String(v.gst_return_section || "").toUpperCase();
+        const gl = glTaxSplits.get(v.id);
+        const gstTot = Number(v.gst_amount || 0) || gl?.taxTotal || 0;
+        const txbl = Number(v.taxable_amount || 0) || gl?.taxable || 0;
+        if (gstTot === 0 && txbl > 0 && !sec.startsWith("EXP") && !v.shipping_bill_no) {
+          const pGstin = String(v.party_gstin || "").trim().toUpperCase();
+          const isReg = pGstin.length >= 15;
+          const isInter = Boolean(ownStCode && pGstin.length >= 2 && pGstin.slice(0, 2) !== ownStCode);
+          const splyType = isInter
+            ? isReg ? "INTRB2B" : "INTRB2C"
+            : isReg ? "INTRAB2B" : "INTRAB2C";
+          const nCur = nilGroups.get(splyType) ?? { splyType, nilAmt: 0, exemptAmt: 0, nonGstAmt: 0 };
+          const sign = v.voucher_type === "CREDIT_NOTE" ? -1 : 1;
+          if (sec.includes("NON")) nCur.nonGstAmt = r2n(nCur.nonGstAmt + sign * txbl);
+          else if (sec.includes("EXEMP")) nCur.exemptAmt = r2n(nCur.exemptAmt + sign * txbl);
+          else nCur.nilAmt = r2n(nCur.nilAmt + sign * txbl);
+          nilGroups.set(splyType, nCur);
+        }
+      }
     }
     const booksDocSummary = Array.from(docGroups.entries()).map(([docType, g]) => {
       const sorted = [...g.nums].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      const gaps = detectDocSequenceGaps(sorted);
       return {
         docType,
         fromNo: sorted[0] || "—",
@@ -407,9 +515,17 @@ export async function GET(request: Request) {
         totalNum: g.total,
         cancelled: g.cancelled,
         netIssued: Math.max(0, g.total - g.cancelled),
+        missingGapsCount: gaps.missingGapsCount,
+        missingGapsSample: gaps.missingGapsSample,
       };
     });
-    gstr1ExtraTables = { returnType, portal: portalGstr1Extras, booksHsn, booksDocSummary };
+    gstr1ExtraTables = {
+      returnType,
+      portal: portalGstr1Extras,
+      booksHsn,
+      booksDocSummary,
+      booksNilSummary: Array.from(nilGroups.values()),
+    };
   }
 
   return NextResponse.json({
@@ -420,6 +536,7 @@ export async function GET(request: Request) {
     availablePeriods,
     staticCacheStatus,
     gstr3bSummaries,
+    booksMonthlySummary,
     gstr1ExtraTables,
     appliedScope: allPeriods ? "ALL_PERIODS" : hasValidPeriod ? periodLabel : "DATE_RANGE",
     gstRegistrationDate,

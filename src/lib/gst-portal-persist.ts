@@ -645,7 +645,22 @@ export async function getGstr1ExtraTablesFromSnapshots(
     const unwrapRoot = (raw: unknown): Record<string, unknown> => {
       let cur = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
       for (let i = 0; i < 4; i += 1) {
-        if (cur.hsn || cur.doc_issue || cur.nil || cur.b2b || cur.b2cs || cur.cdnr || cur.exp) break;
+        if (
+          cur.hsn ||
+          cur.hsnsum ||
+          cur.hsn_b2b ||
+          cur.hsn_b2c ||
+          cur.doc_issue ||
+          cur.dociss ||
+          cur.doc_det ||
+          cur.nil ||
+          cur.b2b ||
+          cur.b2cs ||
+          cur.cdnr ||
+          cur.exp
+        ) {
+          break;
+        }
         if (cur.data && typeof cur.data === "object" && !Array.isArray(cur.data)) {
           cur = cur.data as Record<string, unknown>;
         } else {
@@ -659,27 +674,44 @@ export async function getGstr1ExtraTablesFromSnapshots(
       const rp = String(r.ret_period || "").trim();
       if (allowedPeriods && rp && !allowedPeriods.has(rp)) continue;
       if (rp) seenPeriods.add(rp);
+      const rawObj = (r.response_json && typeof r.response_json === "object"
+        ? r.response_json
+        : {}) as Record<string, unknown>;
+      if (rawObj.success === false) continue;
+
       const meta = (r.request_meta_json && typeof r.request_meta_json === "object"
         ? r.request_meta_json
         : {}) as Record<string, unknown>;
-      const reqTbl = String(meta.table || "").trim().toLowerCase();
+      const rawReqTbl = String(meta.table || "").trim().toLowerCase();
+      const reqTbl = rawReqTbl === "hsnsum" ? "hsn" : rawReqTbl === "dociss" ? "doc_issue" : rawReqTbl;
       if (reqTbl) seenTables.add(reqTbl);
 
       const root = unwrapRoot(r.response_json);
       for (const k of ["b2b", "b2ba", "b2cl", "b2cs", "cdnr", "cdnur", "exp", "nil", "hsn", "doc_issue", "at", "txp"]) {
         if (root[k] !== undefined && root[k] !== null) seenTables.add(k);
       }
+      if (root.hsnsum || root.hsn_b2b || root.hsn_b2c) seenTables.add("hsn");
+      if (root.dociss || root.doc_det) seenTables.add("doc_issue");
 
       // Deduplicate by (ret_period, table) using newest snapshot first
       const hsnKey = `${rp}:hsn`;
-      if (!consumedPeriodTable.has(hsnKey) && root.hsn && typeof root.hsn === "object") {
-        const hsnObj = root.hsn as Record<string, unknown>;
+      const rawHsnNode =
+        root.hsn && typeof root.hsn === "object"
+          ? (root.hsn as Record<string, unknown>)
+          : root.hsnsum && typeof root.hsnsum === "object"
+            ? (root.hsnsum as Record<string, unknown>)
+            : root.hsn_b2b || root.hsn_b2c || (reqTbl === "hsn" && Array.isArray(root.data))
+              ? root
+              : null;
+      if (!consumedPeriodTable.has(hsnKey) && rawHsnNode) {
+        const hsnObj = rawHsnNode;
         const lists: Array<{ bucket: "ALL" | "B2B" | "B2C"; arr: Array<Record<string, unknown>> }> = [];
         if (Array.isArray(hsnObj.data)) lists.push({ bucket: "ALL", arr: hsnObj.data as Array<Record<string, unknown>> });
         if (Array.isArray(hsnObj.hsn_b2b)) lists.push({ bucket: "B2B", arr: hsnObj.hsn_b2b as Array<Record<string, unknown>> });
         if (Array.isArray(hsnObj.hsn_b2c)) lists.push({ bucket: "B2C", arr: hsnObj.hsn_b2c as Array<Record<string, unknown>> });
         if (lists.length > 0) {
           consumedPeriodTable.add(hsnKey);
+          seenTables.add("hsn");
           for (const lst of lists) {
             for (const it of lst.arr) {
               const hsn = String(it.hsn_sc ?? it.hsn ?? "").trim();
@@ -713,11 +745,20 @@ export async function getGstr1ExtraTablesFromSnapshots(
       }
 
       const docKey = `${rp}:doc_issue`;
-      if (!consumedPeriodTable.has(docKey) && root.doc_issue && typeof root.doc_issue === "object") {
-        const docObj = root.doc_issue as Record<string, unknown>;
+      const rawDocNode =
+        root.doc_issue && typeof root.doc_issue === "object"
+          ? (root.doc_issue as Record<string, unknown>)
+          : root.dociss && typeof root.dociss === "object"
+            ? (root.dociss as Record<string, unknown>)
+            : Array.isArray(root.doc_det)
+              ? root
+              : null;
+      if (!consumedPeriodTable.has(docKey) && rawDocNode) {
+        const docObj = rawDocNode;
         const dets = Array.isArray(docObj.doc_det) ? (docObj.doc_det as Array<Record<string, unknown>>) : [];
         if (dets.length > 0) {
           consumedPeriodTable.add(docKey);
+          seenTables.add("doc_issue");
           for (const d of dets) {
             const dNum = Number(d.doc_num || 0);
             const docs = Array.isArray(d.docs) ? (d.docs as Array<Record<string, unknown>>) : [];
@@ -780,6 +821,7 @@ export interface Gstr3bFiledSummaryRow {
   rcmTaxTotal: number;
   itcAvlImpgIgst: number;
   itcAvlOtherTotal: number;
+  itcRevTotal: number;
   itcNetIgst: number;
   itcNetCgst: number;
   itcNetSgst: number;
@@ -847,6 +889,13 @@ export async function getLatestGstr3bSummaries(
       const itcAvl = Array.isArray(itcElg.itc_avl)
         ? (itcElg.itc_avl as Array<Record<string, unknown>>)
         : [];
+      const itcRevArr = Array.isArray(itcElg.itc_rev)
+        ? (itcElg.itc_rev as Array<Record<string, unknown>>)
+        : [];
+      const itcRevSum = itcRevArr.reduce(
+        (s, x) => s + n2(x?.iamt) + n2(x?.camt) + n2(x?.samt) + n2(x?.csamt),
+        0
+      );
       const itcNet = (itcElg.itc_net && typeof itcElg.itc_net === "object"
         ? itcElg.itc_net
         : {}) as Record<string, unknown>;
@@ -899,6 +948,7 @@ export async function getLatestGstr3bSummaries(
         rcmTaxTotal: n2(n2(isupRev.iamt) + n2(isupRev.camt) + n2(isupRev.samt) + n2(isupRev.csamt)),
         itcAvlImpgIgst: n2(impgItem?.iamt),
         itcAvlOtherTotal: n2(n2(othItem?.iamt) + n2(othItem?.camt) + n2(othItem?.samt) + n2(othItem?.csamt)),
+        itcRevTotal: n2(itcRevSum),
         itcNetIgst: n2(itcNet.iamt),
         itcNetCgst: n2(itcNet.camt),
         itcNetSgst: n2(itcNet.samt),

@@ -26,6 +26,11 @@ import { VoucherAlterationModal } from "./VoucherAlterationModal";
 import { GstMlExceptionsPanel } from "./GstMlExceptionsPanel";
 import { GstElectronicLedgersImportCard } from "./GstElectronicLedgersImportCard";
 import {
+  GstGstr1SummaryReconCard,
+  type Gstr1ExtraTablesPayload,
+} from "./GstGstr1SummaryReconCard";
+import type { BooksMonthly3bSummary } from "@/lib/gst-summary-recon";
+import {
   predictReconFieldsToHighlight,
   type ReconAlterHighlight,
 } from "@/lib/gst-recon-ml";
@@ -438,6 +443,7 @@ export function GstReconCockpit({
       rcmTaxTotal: number;
       itcAvlImpgIgst: number;
       itcAvlOtherTotal: number;
+      itcRevTotal?: number;
       itcNetIgst: number;
       itcNetCgst: number;
       itcNetSgst: number;
@@ -450,19 +456,8 @@ export function GstReconCockpit({
       taxPaidCashTotal: number;
     }>
   >([]);
-  const [gstr1ExtraTables, setGstr1ExtraTables] = useState<{
-    returnType: "GSTR1" | "GSTR1A";
-    portal: {
-      periodsFound: string[];
-      rawTableKeysFound: string[];
-      hsnRows: Array<{ hsn: string; desc: string; uqc: string; qty: number; rate: number; txval: number; iamt: number; camt: number; samt: number; csamt: number; bucket: string }>;
-      docIssueRows: Array<{ docNum: number; docType: string; fromNo: string; toNo: string; totalNum: number; cancelled: number; netIssued: number }>;
-      nilRows: Array<{ splyType: string; nilAmt: number; exemptAmt: number; nonGstAmt: number }>;
-    };
-    booksHsn: Array<{ hsn: string; uqc: string; gstRate?: number; qty: number; txval: number; iamt: number; camt: number; samt: number; csamt: number }>;
-    booksDocSummary: Array<{ docType: string; fromNo: string; toNo: string; totalNum: number; cancelled: number; netIssued: number }>;
-  } | null>(null);
-  const [gstr1ExtraTab, setGstr1ExtraTab] = useState<"HSN" | "DOCS" | "NIL">("HSN");
+  const [booksMonthlySummary, setBooksMonthlySummary] = useState<BooksMonthly3bSummary[]>([]);
+  const [gstr1ExtraTables, setGstr1ExtraTables] = useState<Gstr1ExtraTablesPayload | null>(null);
   const openVoucherAlterInStudio = useCallback(
     (voucherId: string, row?: GstReconItemRow) => {
       const reconHighlight = row ? predictReconFieldsToHighlight(row) : null;
@@ -1029,6 +1024,7 @@ export function GstReconCockpit({
       setGstr9And9c(json.gstr9And9c ?? null);
       if (Array.isArray(json.availablePeriods)) setAvailablePeriods(json.availablePeriods);
       if (Array.isArray(json.gstr3bSummaries)) setGstr3bSummaries(json.gstr3bSummaries);
+      if (Array.isArray(json.booksMonthlySummary)) setBooksMonthlySummary(json.booksMonthlySummary);
       setGstr1ExtraTables(json.gstr1ExtraTables ?? null);
       if (json.staticCacheStatus && typeof json.staticCacheStatus === "object") {
         setStaticCacheStatus({
@@ -1076,6 +1072,7 @@ export function GstReconCockpit({
           setGstr9And9c(json.gstr9And9c ?? null);
           if (Array.isArray(json.availablePeriods)) setAvailablePeriods(json.availablePeriods);
           if (Array.isArray(json.gstr3bSummaries)) setGstr3bSummaries(json.gstr3bSummaries);
+          if (Array.isArray(json.booksMonthlySummary)) setBooksMonthlySummary(json.booksMonthlySummary);
           setGstr1ExtraTables(json.gstr1ExtraTables ?? null);
       if (json.staticCacheStatus && typeof json.staticCacheStatus === "object") {
         setStaticCacheStatus({
@@ -2256,266 +2253,27 @@ export function GstReconCockpit({
         </div>
       )}
 
-      {/* Redesigned GSTR-1 / GSTR-1A Official Summary Panel (Table 12 HSN, Table 13 Docs, Table 8 Nil/Exempt) */}
-      {(returnType === "GSTR1" || returnType === "GSTR1A") && gstr1ExtraTables && (() => {
-        const booksHsnTx = gstr1ExtraTables.booksHsn.reduce((s, r) => s + r.txval, 0);
-        const booksHsnTax = gstr1ExtraTables.booksHsn.reduce((s, r) => s + r.iamt + r.camt + r.samt, 0);
-        const portalHsnTx = gstr1ExtraTables.portal.hsnRows.reduce((s, r) => s + r.txval, 0);
-        const portalHsnTax = gstr1ExtraTables.portal.hsnRows.reduce((s, r) => s + r.iamt + r.camt + r.samt, 0);
-        const portalMissingExtras = !gstr1ExtraTables.portal.rawTableKeysFound.includes("hsn") || !gstr1ExtraTables.portal.rawTableKeysFound.includes("doc_issue");
-        return (
-        <div className="bg-white border border-indigo-200 rounded-xl shadow-sm overflow-hidden text-xs">
-          <div className="bg-[#1c1f2e] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="font-bold text-sm">
-                {returnType === "GSTR1A" ? "GSTR-1A" : "GSTR-1"} Summary Tables — HSN (12), Docs Issued (13) &amp; Nil/Exempt (8)
-              </div>
-              <div className="text-[10.5px] text-indigo-200">
-                Books HSN computed live from Sales/CN/DN inventory lines • Portal snapshots fetched ({gstr1ExtraTables.portal.rawTableKeysFound.length}/12 tables)
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-1">
-              <button type="button" onClick={() => setGstr1ExtraTab("HSN")} className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${gstr1ExtraTab === "HSN" ? "bg-amber-400 text-slate-950" : "bg-white/10 text-white hover:bg-white/20"}`}>
-                Table 12 HSN ({gstr1ExtraTables.booksHsn.length} / {gstr1ExtraTables.portal.hsnRows.length})
-              </button>
-              <button type="button" onClick={() => setGstr1ExtraTab("DOCS")} className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${gstr1ExtraTab === "DOCS" ? "bg-amber-400 text-slate-950" : "bg-white/10 text-white hover:bg-white/20"}`}>
-                Table 13 Docs ({gstr1ExtraTables.booksDocSummary.length} / {gstr1ExtraTables.portal.docIssueRows.length})
-              </button>
-              <button type="button" onClick={() => setGstr1ExtraTab("NIL")} className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${gstr1ExtraTab === "NIL" ? "bg-amber-400 text-slate-950" : "bg-white/10 text-white hover:bg-white/20"}`}>
-                Table 8 Nil ({gstr1ExtraTables.portal.nilRows.length})
-              </button>
-            </div>
-          </div>
-
-          <div className="p-3.5 space-y-3">
-            {/* Compact KPI Comparison Row */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-                <div className="text-[10px] font-bold uppercase text-slate-500">Books HSN Taxable</div>
-                <div className="font-mono font-extrabold text-sm text-slate-900">₹{fmtInr(booksHsnTx)}</div>
-                <div className="text-[10px] text-slate-600 font-mono">GST: ₹{fmtInr(booksHsnTax)}</div>
-              </div>
-              <div className="rounded-lg border border-sky-200 bg-sky-50/60 px-3 py-2">
-                <div className="text-[10px] font-bold uppercase text-sky-700">Portal HSN Taxable</div>
-                <div className="font-mono font-extrabold text-sm text-sky-950">₹{fmtInr(portalHsnTx)}</div>
-                <div className="text-[10px] text-sky-800 font-mono">GST: ₹{fmtInr(portalHsnTax)}</div>
-              </div>
-              <div className={`rounded-lg border px-3 py-2 ${portalHsnTx > 0 && Math.abs(booksHsnTx - portalHsnTx) <= 10 ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50/70"}`}>
-                <div className="text-[10px] font-bold uppercase text-slate-600">HSN Tax Diff</div>
-                <div className="font-mono font-extrabold text-sm text-slate-900">
-                  {portalHsnTx > 0 ? `₹${fmtInr(booksHsnTax - portalHsnTax)}` : "—"}
-                </div>
-                <div className="text-[10px] text-slate-600">{portalHsnTx > 0 ? "Books − Portal" : "Portal HSN not synced"}</div>
-              </div>
-              <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 px-3 py-2">
-                <div className="text-[10px] font-bold uppercase text-[#4c3cce]">Portal Tables Present</div>
-                <div className="flex flex-wrap gap-1 mt-0.5">
-                  {(["b2b", "b2ba", "b2cl", "b2cs", "cdnr", "cdnur", "exp", "nil", "hsn", "doc_issue", "at", "txp"] as const).map((t) => {
-                    const ok = gstr1ExtraTables.portal.rawTableKeysFound.includes(t);
-                    return (
-                      <span
-                        key={t}
-                        className={`rounded px-1 py-0 text-[9px] font-mono font-bold uppercase ${
-                          ok ? "bg-emerald-600 text-white" : "bg-slate-200 text-slate-500"
-                        }`}
-                      >
-                        {t}
-                      </span>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            {portalMissingExtras && (
-              <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-950">
-                <strong>Note:</strong> Books <strong>Table 12 (HSN)</strong> aur <strong>Table 13 (Docs)</strong> live load ho gaye hain. Portal ke <code>hsn</code> / <code>doc_issue</code> / <code>nil</code> snapshots purane sync mein fetch nahi hue the — Portal comparison ke liye <strong>Force Re-fetch</strong> tick karke Sync karein ya official <strong>{returnType} JSON</strong> upload karein.
-              </div>
-            )}
-
-            {gstr1ExtraTab === "HSN" && (
-              <div className="rounded-lg border border-slate-200 overflow-x-auto max-h-72">
-                <table className="w-full text-[11px] text-left">
-                  <thead className="bg-slate-50 text-[9.5px] uppercase text-slate-600 border-b border-slate-200 sticky top-0">
-                    <tr>
-                      <th className="px-2.5 py-1.5">Source</th>
-                      <th className="px-2.5 py-1.5">HSN Code</th>
-                      <th className="px-2.5 py-1.5">UQC</th>
-                      <th className="px-2.5 py-1.5 text-right">Rate %</th>
-                      <th className="px-2.5 py-1.5 text-right">Qty</th>
-                      <th className="px-2.5 py-1.5 text-right">Taxable ₹</th>
-                      <th className="px-2.5 py-1.5 text-right">IGST ₹</th>
-                      <th className="px-2.5 py-1.5 text-right">CGST ₹</th>
-                      <th className="px-2.5 py-1.5 text-right">SGST ₹</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {gstr1ExtraTables.booksHsn.slice(0, 120).map((h, i) => (
-                      <tr key={`bh-${i}`} className="hover:bg-slate-50">
-                        <td className="px-2.5 py-1 font-bold text-slate-800">Books</td>
-                        <td className="px-2.5 py-1 font-mono font-semibold text-slate-900">{h.hsn}</td>
-                        <td className="px-2.5 py-1 font-mono">{h.uqc}</td>
-                        <td className="px-2.5 py-1 text-right font-mono">{h.gstRate ?? 0}%</td>
-                        <td className="px-2.5 py-1 text-right font-mono">{h.qty}</td>
-                        <td className="px-2.5 py-1 text-right font-mono">₹{fmtInr(h.txval)}</td>
-                        <td className="px-2.5 py-1 text-right font-mono">₹{fmtInr(h.iamt)}</td>
-                        <td className="px-2.5 py-1 text-right font-mono">₹{fmtInr(h.camt)}</td>
-                        <td className="px-2.5 py-1 text-right font-mono">₹{fmtInr(h.samt)}</td>
-                      </tr>
-                    ))}
-                    {gstr1ExtraTables.portal.hsnRows.slice(0, 120).map((h, i) => (
-                      <tr key={`ph-${i}`} className="bg-sky-50/45 hover:bg-sky-50">
-                        <td className="px-2.5 py-1 font-bold text-sky-800">Portal ({h.bucket})</td>
-                        <td className="px-2.5 py-1 font-mono text-sky-900 font-semibold">{h.hsn}</td>
-                        <td className="px-2.5 py-1 font-mono text-sky-900">{h.uqc}</td>
-                        <td className="px-2.5 py-1 text-right font-mono text-sky-900">{h.rate}%</td>
-                        <td className="px-2.5 py-1 text-right font-mono text-sky-900">{h.qty}</td>
-                        <td className="px-2.5 py-1 text-right font-mono text-sky-900">₹{fmtInr(h.txval)}</td>
-                        <td className="px-2.5 py-1 text-right font-mono text-sky-900">₹{fmtInr(h.iamt)}</td>
-                        <td className="px-2.5 py-1 text-right font-mono text-sky-900">₹{fmtInr(h.camt)}</td>
-                        <td className="px-2.5 py-1 text-right font-mono text-sky-900">₹{fmtInr(h.samt)}</td>
-                      </tr>
-                    ))}
-                    {gstr1ExtraTables.booksHsn.length === 0 && gstr1ExtraTables.portal.hsnRows.length === 0 && (
-                      <tr><td colSpan={9} className="px-3 py-4 text-center text-slate-500">No HSN rows found in the selected period.</td></tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {gstr1ExtraTab === "DOCS" && (
-              <div className="rounded-lg border border-slate-200 overflow-x-auto max-h-72">
-                <table className="w-full text-[11px] text-left">
-                  <thead className="bg-slate-50 text-[9.5px] uppercase text-slate-600 border-b border-slate-200 sticky top-0">
-                    <tr>
-                      <th className="px-2.5 py-1.5">Source</th>
-                      <th className="px-2.5 py-1.5">Document Nature</th>
-                      <th className="px-2.5 py-1.5">Sr. From</th>
-                      <th className="px-2.5 py-1.5">Sr. To</th>
-                      <th className="px-2.5 py-1.5 text-right">Total</th>
-                      <th className="px-2.5 py-1.5 text-right">Cancelled</th>
-                      <th className="px-2.5 py-1.5 text-right">Net Issued</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {gstr1ExtraTables.booksDocSummary.map((d, i) => (
-                      <tr key={`bd-${i}`} className="hover:bg-slate-50">
-                        <td className="px-2.5 py-1 font-bold text-slate-800">Books</td>
-                        <td className="px-2.5 py-1">{d.docType}</td>
-                        <td className="px-2.5 py-1 font-mono">{d.fromNo}</td>
-                        <td className="px-2.5 py-1 font-mono">{d.toNo}</td>
-                        <td className="px-2.5 py-1 text-right font-mono">{d.totalNum}</td>
-                        <td className="px-2.5 py-1 text-right font-mono text-rose-700">{d.cancelled}</td>
-                        <td className="px-2.5 py-1 text-right font-mono font-bold text-emerald-800">{d.netIssued}</td>
-                      </tr>
-                    ))}
-                    {gstr1ExtraTables.portal.docIssueRows.map((d, i) => (
-                      <tr key={`pd-${i}`} className="bg-sky-50/45 hover:bg-sky-50">
-                        <td className="px-2.5 py-1 font-bold text-sky-800">Portal</td>
-                        <td className="px-2.5 py-1 text-sky-900">{d.docType}</td>
-                        <td className="px-2.5 py-1 font-mono text-sky-900">{d.fromNo}</td>
-                        <td className="px-2.5 py-1 font-mono text-sky-900">{d.toNo}</td>
-                        <td className="px-2.5 py-1 text-right font-mono text-sky-900">{d.totalNum}</td>
-                        <td className="px-2.5 py-1 text-right font-mono text-rose-700">{d.cancelled}</td>
-                        <td className="px-2.5 py-1 text-right font-mono font-bold text-sky-900">{d.netIssued}</td>
-                      </tr>
-                    ))}
-                    {gstr1ExtraTables.booksDocSummary.length === 0 && gstr1ExtraTables.portal.docIssueRows.length === 0 && (
-                      <tr><td colSpan={7} className="px-3 py-4 text-center text-slate-500">No Document Summary rows in this period.</td></tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {gstr1ExtraTab === "NIL" && (
-              <div className="rounded-lg border border-slate-200 p-3 text-[11px]">
-                {gstr1ExtraTables.portal.nilRows.length === 0 ? (
-                  <div className="text-center text-slate-500">No Portal Table 8 (Nil / Exempt / Non-GST) snapshot present yet — use Force Re-fetch or Import official {returnType} JSON.</div>
-                ) : (
-                  <div className="flex flex-wrap gap-2.5 font-mono">
-                    {gstr1ExtraTables.portal.nilRows.map((nr, i) => (
-                      <div key={i} className="rounded-lg bg-slate-50 px-3 py-1.5 border border-slate-200">
-                        <strong>{nr.splyType}</strong>: Nil ₹{fmtInr(nr.nilAmt)} • Exempt ₹{fmtInr(nr.exemptAmt)} • Non-GST ₹{fmtInr(nr.nonGstAmt)}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-        );
-      })()}
-
-      {/* Filed GSTR-3B Summary Snapshots (from gst_portal_api_snapshots — SHA-256 Verified Static Cache) */}
-      {returnType === "GSTR3B" && (
-        <div className="bg-white border border-indigo-200 rounded-xl p-4 shadow-sm space-y-3 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">
-                Filed GSTR-3B Portal Summary Snapshots ({gstr3bSummaries.length} month{gstr3bSummaries.length === 1 ? "" : "s"} in DB)
-              </h3>
-              <p className="text-[11px] text-slate-500">
-                GSTR-3B is a monthly summary return (no invoice rows). Saved SHA-256 intact snapshots are locked to prevent repeat paid API calls.
-              </p>
-            </div>
-            <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10.5px] font-bold text-emerald-800">
-              Cached: {staticCacheStatus.GSTR3B.length} period(s)
-            </span>
-          </div>
-          {gstr3bSummaries.length === 0 ? (
-            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
-              No filed GSTR-3B summary snapshots found in the selected date range. Toggle <strong>Load All Periods</strong> or click <strong>Sync API</strong> after month end.
-            </div>
-          ) : (
-            <div className="overflow-x-auto max-h-64 rounded-lg border border-slate-200">
-              <table className="w-full text-[11px] text-left">
-                <thead className="bg-slate-50 text-[10px] uppercase text-slate-600 border-b border-slate-200 sticky top-0">
-                  <tr>
-                    <th className="px-2.5 py-1.5">Period</th>
-                    <th className="px-2.5 py-1.5 text-right">3.1 Outward Txbl</th>
-                    <th className="px-2.5 py-1.5 text-right">3.1 Output Tax</th>
-                    <th className="px-2.5 py-1.5 text-right">4A(1) IMPG ITC</th>
-                    <th className="px-2.5 py-1.5 text-right">4C Net ITC</th>
-                    <th className="px-2.5 py-1.5 text-right">6.1 Paid (ITC)</th>
-                    <th className="px-2.5 py-1.5 text-right">6.1 Paid (Cash)</th>
-                    <th className="px-2.5 py-1.5">Status / Hash</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {gstr3bSummaries.map((s) => (
-                    <tr key={s.retPeriod} className="hover:bg-indigo-50/40">
-                      <td className="px-2.5 py-1.5 font-mono font-bold text-slate-900 whitespace-nowrap">
-                        {mmYyyyToLabel(s.retPeriod) || s.retPeriod} <span className="text-[10px] text-slate-500">({s.retPeriod})</span>
-                      </td>
-                      <td className="px-2.5 py-1.5 text-right font-mono">₹{fmtInr(s.outwardTaxable)}</td>
-                      <td className="px-2.5 py-1.5 text-right font-mono font-semibold text-slate-900">₹{fmtInr(s.outwardTaxTotal)}</td>
-                      <td className="px-2.5 py-1.5 text-right font-mono text-sky-800">₹{fmtInr(s.itcAvlImpgIgst)}</td>
-                      <td className="px-2.5 py-1.5 text-right font-mono font-semibold text-emerald-800">₹{fmtInr(s.itcNetTotal)}</td>
-                      <td className="px-2.5 py-1.5 text-right font-mono text-indigo-800">₹{fmtInr(s.taxPaidItcTotal)}</td>
-                      <td className="px-2.5 py-1.5 text-right font-mono text-amber-800">₹{fmtInr(s.taxPaidCashTotal)}</td>
-                      <td className="px-2.5 py-1.5 whitespace-nowrap">
-                        <span className="rounded-full bg-emerald-100 border border-emerald-300 px-2 py-0.5 text-[9.5px] font-bold text-emerald-900">
-                          ✓ Cached {s.sha256 ? s.sha256.slice(0, 8) : ""}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+      {/* Redesigned GSTR-1 / GSTR-1A End-to-End Summary Reconciliation (Table 12 HSN, Table 13 Docs + Serial Gaps, Table 8 Nil) */}
+      {(returnType === "GSTR1" || returnType === "GSTR1A") && gstr1ExtraTables && (
+        <GstGstr1SummaryReconCard
+          returnType={returnType}
+          data={gstr1ExtraTables}
+          syncBusy={bulkSyncing}
+          onSyncPortalTables={() => {
+            setForceRefetchStatic(true);
+            setShowExchangeDrawer(true);
+          }}
+        />
       )}
 
-      {/* 5-Ledger GST Electronic Ledgers Import & Portal Reconciliation (Credit, Cash, Liability, Reversal, RCM) */}
+      {/* Unified GSTR-3B & 5 Electronic Ledgers Reconciliation Workbench (Credit, Cash, Liability, Reversal, RCM) */}
       <GstElectronicLedgersImportCard
         tenantId={tenantId}
         entityId={entityId}
         activePeriod={periodFilter !== "ALL" ? periodFilter : retPeriod}
         gstr3bSummaries={gstr3bSummaries}
+        booksMonthlySummary={booksMonthlySummary}
+        cachedGstr3bCount={staticCacheStatus.GSTR3B.length}
         onStatus={onStatus}
         onError={onError}
       />
