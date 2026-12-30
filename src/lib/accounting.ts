@@ -302,6 +302,38 @@ export async function ensureErpSchemaReady() {
         ALTER TABLE voucher_attachments ADD COLUMN IF NOT EXISTS link_source text NOT NULL DEFAULT 'USER';
         CREATE INDEX IF NOT EXISTS idx_voucher_attachments_tenant_source
           ON voucher_attachments (tenant_id, link_source, voucher_id);
+
+        CREATE TABLE IF NOT EXISTS gst_api_usage_logs (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          tenant_id uuid REFERENCES tenants(id) ON DELETE SET NULL,
+          entity_id uuid REFERENCES entities(id) ON DELETE SET NULL,
+          actor_user_id text NOT NULL DEFAULT '',
+          actor_email text NOT NULL DEFAULT '',
+          provider text NOT NULL DEFAULT 'gstinapi.in',
+          action_name text NOT NULL DEFAULT '',
+          api_path text NOT NULL,
+          http_method text NOT NULL DEFAULT 'GET',
+          http_status integer NOT NULL DEFAULT 0,
+          ok boolean NOT NULL DEFAULT false,
+          is_test_mode boolean NOT NULL DEFAULT false,
+          is_cache_hit boolean NOT NULL DEFAULT false,
+          is_billable boolean NOT NULL DEFAULT false,
+          credits_used numeric(10,2) NOT NULL DEFAULT 0,
+          credit_rate_inr numeric(10,4) NOT NULL DEFAULT 0.5000,
+          cost_inr numeric(12,4) NOT NULL DEFAULT 0,
+          credit_source text NOT NULL DEFAULT 'ESTIMATED_DOCS',
+          attempts integer NOT NULL DEFAULT 1,
+          latency_ms integer NOT NULL DEFAULT 0,
+          target_ref text NOT NULL DEFAULT '',
+          api_key_source text NOT NULL DEFAULT 'PLATFORM_ENV',
+          error_message text NOT NULL DEFAULT '',
+          source_route text NOT NULL DEFAULT '',
+          created_at timestamptz NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS idx_gst_api_usage_created ON gst_api_usage_logs (created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_gst_api_usage_tenant ON gst_api_usage_logs (tenant_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_gst_api_usage_actor ON gst_api_usage_logs (actor_email, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_gst_api_usage_action ON gst_api_usage_logs (action_name, created_at DESC);
       `);
     } catch (rbacTrgmErr) {
       console.warn("[ensureErpSchemaReady audit/trgm optional skip]", rbacTrgmErr instanceof Error ? rbacTrgmErr.message : rbacTrgmErr);
@@ -720,6 +752,37 @@ export async function ensureErpSchemaReady() {
         created_at timestamptz NOT NULL DEFAULT now()
       );
       CREATE INDEX IF NOT EXISTS idx_sh_hist_tenant_entity ON shareholding_pattern_history (tenant_id, entity_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS gst_api_usage_logs (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid REFERENCES tenants(id) ON DELETE SET NULL,
+        entity_id uuid REFERENCES entities(id) ON DELETE SET NULL,
+        actor_user_id text NOT NULL DEFAULT '',
+        actor_email text NOT NULL DEFAULT '',
+        provider text NOT NULL DEFAULT 'gstinapi.in',
+        action_name text NOT NULL DEFAULT '',
+        api_path text NOT NULL,
+        http_method text NOT NULL DEFAULT 'GET',
+        http_status integer NOT NULL DEFAULT 0,
+        ok boolean NOT NULL DEFAULT false,
+        is_test_mode boolean NOT NULL DEFAULT false,
+        is_cache_hit boolean NOT NULL DEFAULT false,
+        is_billable boolean NOT NULL DEFAULT false,
+        credits_used numeric(10,2) NOT NULL DEFAULT 0,
+        credit_rate_inr numeric(10,4) NOT NULL DEFAULT 0.5000,
+        cost_inr numeric(12,4) NOT NULL DEFAULT 0,
+        credit_source text NOT NULL DEFAULT 'ESTIMATED_DOCS',
+        attempts integer NOT NULL DEFAULT 1,
+        latency_ms integer NOT NULL DEFAULT 0,
+        target_ref text NOT NULL DEFAULT '',
+        api_key_source text NOT NULL DEFAULT 'PLATFORM_ENV',
+        error_message text NOT NULL DEFAULT '',
+        source_route text NOT NULL DEFAULT '',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_gst_api_usage_created ON gst_api_usage_logs (created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_gst_api_usage_tenant ON gst_api_usage_logs (tenant_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_gst_api_usage_actor ON gst_api_usage_logs (actor_email, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_gst_api_usage_action ON gst_api_usage_logs (action_name, created_at DESC);
       CREATE TABLE IF NOT EXISTS master_documents (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
         tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -1205,6 +1268,38 @@ export async function ensureErpSchemaReady() {
         ALTER TABLE voucher_attachments ADD COLUMN IF NOT EXISTS link_source text NOT NULL DEFAULT 'USER';
         CREATE INDEX IF NOT EXISTS idx_voucher_attachments_tenant_source
           ON voucher_attachments (tenant_id, link_source, voucher_id);
+
+        CREATE TABLE IF NOT EXISTS gst_api_usage_logs (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          tenant_id uuid REFERENCES tenants(id) ON DELETE SET NULL,
+          entity_id uuid REFERENCES entities(id) ON DELETE SET NULL,
+          actor_user_id text NOT NULL DEFAULT '',
+          actor_email text NOT NULL DEFAULT '',
+          provider text NOT NULL DEFAULT 'gstinapi.in',
+          action_name text NOT NULL DEFAULT '',
+          api_path text NOT NULL,
+          http_method text NOT NULL DEFAULT 'GET',
+          http_status integer NOT NULL DEFAULT 0,
+          ok boolean NOT NULL DEFAULT false,
+          is_test_mode boolean NOT NULL DEFAULT false,
+          is_cache_hit boolean NOT NULL DEFAULT false,
+          is_billable boolean NOT NULL DEFAULT false,
+          credits_used numeric(10,2) NOT NULL DEFAULT 0,
+          credit_rate_inr numeric(10,4) NOT NULL DEFAULT 0.5000,
+          cost_inr numeric(12,4) NOT NULL DEFAULT 0,
+          credit_source text NOT NULL DEFAULT 'ESTIMATED_DOCS',
+          attempts integer NOT NULL DEFAULT 1,
+          latency_ms integer NOT NULL DEFAULT 0,
+          target_ref text NOT NULL DEFAULT '',
+          api_key_source text NOT NULL DEFAULT 'PLATFORM_ENV',
+          error_message text NOT NULL DEFAULT '',
+          source_route text NOT NULL DEFAULT '',
+          created_at timestamptz NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS idx_gst_api_usage_created ON gst_api_usage_logs (created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_gst_api_usage_tenant ON gst_api_usage_logs (tenant_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_gst_api_usage_actor ON gst_api_usage_logs (actor_email, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_gst_api_usage_action ON gst_api_usage_logs (action_name, created_at DESC);
       `);
     } catch (rbacTrgmErr) {
       console.warn("[ensureErpSchemaReady audit/trgm optional skip]", rbacTrgmErr instanceof Error ? rbacTrgmErr.message : rbacTrgmErr);

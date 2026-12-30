@@ -1364,6 +1364,34 @@ export const xmlImportJobs = pgTable("xml_import_jobs", {
   created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const gstApiUsageLogs = pgTable("gst_api_usage_logs", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id").references(() => tenants.id, { onDelete: "set null" }),
+  entity_id: uuid("entity_id").references(() => entities.id, { onDelete: "set null" }),
+  actor_user_id: text("actor_user_id").notNull().default(""),
+  actor_email: text("actor_email").notNull().default(""),
+  provider: text("provider").notNull().default("gstinapi.in"),
+  action_name: text("action_name").notNull().default(""),
+  api_path: text("api_path").notNull(),
+  http_method: text("http_method").notNull().default("GET"),
+  http_status: integer("http_status").notNull().default(0),
+  ok: boolean("ok").notNull().default(false),
+  is_test_mode: boolean("is_test_mode").notNull().default(false),
+  is_cache_hit: boolean("is_cache_hit").notNull().default(false),
+  is_billable: boolean("is_billable").notNull().default(false),
+  credits_used: numeric("credits_used", { precision: 10, scale: 2 }).notNull().default("0"),
+  credit_rate_inr: numeric("credit_rate_inr", { precision: 10, scale: 4 }).notNull().default("0.5000"),
+  cost_inr: numeric("cost_inr", { precision: 12, scale: 4 }).notNull().default("0"),
+  credit_source: text("credit_source").notNull().default("ESTIMATED_DOCS"),
+  attempts: integer("attempts").notNull().default(1),
+  latency_ms: integer("latency_ms").notNull().default(0),
+  target_ref: text("target_ref").notNull().default(""),
+  api_key_source: text("api_key_source").notNull().default("PLATFORM_ENV"),
+  error_message: text("error_message").notNull().default(""),
+  source_route: text("source_route").notNull().default(""),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export type Tenant = typeof tenants.$inferSelect;
 export type Entity = typeof entities.$inferSelect;
 export type EntityGstRegistration = typeof entityGstRegistrations.$inferSelect;
@@ -1405,3 +1433,4 @@ export type DeveloperCredential = typeof developerCredentials.$inferSelect;
 export type KeyManagerialPerson = typeof keyManagerialPersons.$inferSelect;
 export type EntityShareholder = typeof entityShareholders.$inferSelect;
 export type ShareholdingPatternHistory = typeof shareholdingPatternHistory.$inferSelect;
+export type GstApiUsageLog = typeof gstApiUsageLogs.$inferSelect;

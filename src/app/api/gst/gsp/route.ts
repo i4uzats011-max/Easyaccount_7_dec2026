@@ -13,6 +13,7 @@ import {
   saveCachedUdyamProfile,
 } from "@/lib/gstin-status-history";
 import { buildNicEwayBillPayload, callGstinApi } from "@/lib/gst";
+import { runWithGstApiContext } from "@/lib/gst-api-usage";
 import {
   buildNicEinvoiceV11Payload,
   extractEinvoiceFromResponse,
@@ -2461,7 +2462,19 @@ export async function POST(request: Request) {
   };
 
   try {
-    const response = await executeGspSwitch();
+    const response = await runWithGstApiContext(
+      {
+        tenantId: loadedTenantId || null,
+        entityId: loadedEntityId || null,
+        userId: user.id,
+        userEmail: user.email || "",
+        action: String(body.action || ""),
+        targetRef: effectiveGstin || "",
+        isTestMode: testMode,
+        sourceRoute: "api/gst/gsp",
+      },
+      () => executeGspSwitch()
+    );
     if (!response.ok) {
       try {
         const cloneJson = (await response.clone().json().catch(() => null)) as Record<string, unknown> | null;

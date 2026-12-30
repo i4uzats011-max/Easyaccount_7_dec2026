@@ -4,6 +4,7 @@ import { db, entities, gstinDirectoryCache, partyProfiles, tenantMembers, tenant
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { lookupGstin, validateGstinOrPanZeroToken } from "@/lib/gst";
+import { recordGstApiCall, runWithGstApiContext } from "@/lib/gst-api-usage";
 import { verifyGstinCacheFirst } from "@/lib/gstin-cache-verifier";
 import { getGstinStatusHistory, recordGstinStatusSnapshot } from "@/lib/gstin-status-history";
 
@@ -44,6 +45,19 @@ export async function GET(request: Request) {
         .limit(1);
       if (dirHit) {
         const statusHistory = await getGstinStatusHistory(gstin);
+        void recordGstApiCall({
+          tenantId: verifiedTenantId || null,
+          actorUserId: user.id,
+          actorEmail: user.email || "",
+          actionName: "gstin_lookup_cache",
+          apiPath: `/v1/gstin/${gstin}`,
+          httpMethod: "GET",
+          httpStatus: 200,
+          ok: true,
+          isCacheHit: true,
+          targetRef: gstin,
+          sourceRoute: "api/gst/lookup",
+        });
         return NextResponse.json({
           ...offline,
           ok: true,
@@ -128,6 +142,19 @@ export async function GET(request: Request) {
         cached.source === "PARTY_PROFILE_DB" ||
         cached.source === "ENTITY_DB")
     ) {
+      void recordGstApiCall({
+        tenantId: verifiedTenantId || null,
+        actorUserId: user.id,
+        actorEmail: user.email || "",
+        actionName: "gstin_lookup_cache",
+        apiPath: `/v1/gstin/${gstin}`,
+        httpMethod: "GET",
+        httpStatus: 200,
+        ok: true,
+        isCacheHit: true,
+        targetRef: gstin,
+        sourceRoute: "api/gst/lookup",
+      });
       return NextResponse.json({
         ...offline,
         ...cached,
@@ -149,7 +176,18 @@ export async function GET(request: Request) {
   }
 
   // Explicit API Key mode (uses GSTIN_API_KEY only on a DB cache miss and saves permanently into gstin_directory_cache)
-  const result = await lookupGstin(gstin);
+  const result = await runWithGstApiContext(
+    {
+      tenantId: verifiedTenantId || null,
+      userId: user.id,
+      userEmail: user.email || "",
+      action: forceRefresh ? "gstin_lookup_refresh" : "gstin_lookup",
+      targetRef: gstin,
+      isTestMode: false,
+      sourceRoute: "api/gst/lookup",
+    },
+    () => lookupGstin(gstin)
+  );
   if (result.ok) {
     try {
       await db

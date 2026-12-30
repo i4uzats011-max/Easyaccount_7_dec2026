@@ -17,6 +17,7 @@ import {
   Trash2,
   UserCheck,
 } from "lucide-react";
+import { DeveloperGstApiUsagePanel } from "./DeveloperGstApiUsagePanel";
 
 interface DeveloperRecord {
   id: string;
@@ -511,6 +512,8 @@ export function DeveloperPortalPanel({
       </div>
 
       {/* 1. Database Row Counts & Double-Entry Audit */}
+      <DeveloperGstApiUsagePanel />
+
       {diagnostics && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           {Object.entries(diagnostics.tableCounts).map(([tbl, cnt]) => (

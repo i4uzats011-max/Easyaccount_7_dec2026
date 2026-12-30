@@ -1,5 +1,6 @@
 import "server-only";
 import { extractCleanHsCode, resolveMlHsCode } from "./hsn-catalog";
+import { recordGstApiCall } from "./gst-api-usage";
 import {
   normalizeNicUqc,
   resolveNicStateCode,
@@ -125,15 +126,39 @@ export async function callGstinApi(
   body?: unknown,
   customApiKey?: string
 ) {
+  const apiKeySource: "TENANT_CUSTOM" | "PLATFORM_ENV" | "NONE" = customApiKey?.trim()
+    ? "TENANT_CUSTOM"
+    : process.env.GSTIN_API_KEY
+      ? "PLATFORM_ENV"
+      : "NONE";
   const apiKey = customApiKey?.trim() || process.env.GSTIN_API_KEY;
+  const bodyObj = body && typeof body === "object" ? (body as Record<string, unknown>) : null;
+  const isTestMode = Boolean(bodyObj?.test_mode === true);
   if (!apiKey) {
+    void recordGstApiCall({
+      apiPath: path,
+      httpMethod: method,
+      httpStatus: 0,
+      ok: false,
+      isTestMode,
+      attempts: 1,
+      latencyMs: 0,
+      apiKeySource: "NONE",
+      errorMessage: "GSTIN_API_KEY is not configured",
+    });
     return { ok: false, status: 500, data: { error: "GSTIN_API_KEY is not configured" } };
   }
 
+  const startedAt = Date.now();
   const isIdempotent = method === "GET" || path.endsWith("/validate") || path.endsWith("/details") || path.endsWith("/lookup") || path.endsWith("/by-document");
   const maxAttempts = isIdempotent ? 2 : 1;
   let lastRes = { ok: false, status: 503, data: { error: "GSP gateway unreachable" } as Record<string, unknown> };
+  let providerCredits: number | null = null;
+  let providerCreditSource: string | undefined;
+  let attemptsDone = 0;
+
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    attemptsDone = attempt;
     try {
       const res = await fetch(`https://www.gstinapi.in${path}`, {
         method,
@@ -142,9 +167,43 @@ export async function callGstinApi(
         cache: "no-store",
         signal: AbortSignal.timeout(15000),
       });
+      const hdrCredits = res.headers.get("x-credits-used") ?? res.headers.get("x-credit-cost");
+      if (hdrCredits !== null && hdrCredits.trim() !== "") {
+        const parsedHdr = Number(hdrCredits);
+        if (Number.isFinite(parsedHdr) && parsedHdr >= 0) {
+          providerCredits = parsedHdr;
+          providerCreditSource = "PROVIDER_HEADER";
+        }
+      }
       const data = await res.json().catch(() => ({}));
+      if (providerCredits === null && data && typeof data === "object") {
+        const rec = data as Record<string, unknown>;
+        const meta = rec.meta && typeof rec.meta === "object" ? (rec.meta as Record<string, unknown>) : null;
+        const cand = rec.credits_used ?? rec.creditsUsed ?? rec.credit_cost ?? meta?.credits_used ?? meta?.creditsUsed;
+        const parsedBody = Number(cand);
+        if (cand !== undefined && cand !== null && cand !== "" && Number.isFinite(parsedBody) && parsedBody >= 0) {
+          providerCredits = parsedBody;
+          providerCreditSource = "PROVIDER_BODY";
+        }
+      }
       lastRes = { ok: res.ok, status: res.status, data };
       if (res.ok || attempt === maxAttempts || (res.status !== 502 && res.status !== 503 && res.status !== 504)) {
+        const errMsg = !res.ok && data && typeof data === "object"
+          ? String((data as Record<string, unknown>).error ?? (data as Record<string, unknown>).message ?? "")
+          : "";
+        void recordGstApiCall({
+          apiPath: path,
+          httpMethod: method,
+          httpStatus: res.status,
+          ok: res.ok,
+          isTestMode,
+          creditsOverride: providerCredits,
+          creditSourceOverride: providerCreditSource,
+          attempts: attemptsDone,
+          latencyMs: Date.now() - startedAt,
+          apiKeySource,
+          errorMessage: errMsg,
+        });
         return lastRes;
       }
       await new Promise((r) => setTimeout(r, 400));
@@ -154,10 +213,36 @@ export async function callGstinApi(
         status: 504,
         data: { error: err instanceof Error ? err.message : "Failed to reach gstinapi.in" },
       };
-      if (attempt === maxAttempts) return lastRes;
+      if (attempt === maxAttempts) {
+        void recordGstApiCall({
+          apiPath: path,
+          httpMethod: method,
+          httpStatus: 504,
+          ok: false,
+          isTestMode,
+          attempts: attemptsDone,
+          latencyMs: Date.now() - startedAt,
+          apiKeySource,
+          errorMessage: String(lastRes.data.error || ""),
+        });
+        return lastRes;
+      }
       await new Promise((r) => setTimeout(r, 400));
     }
   }
+  void recordGstApiCall({
+    apiPath: path,
+    httpMethod: method,
+    httpStatus: lastRes.status,
+    ok: lastRes.ok,
+    isTestMode,
+    creditsOverride: providerCredits,
+    creditSourceOverride: providerCreditSource,
+    attempts: attemptsDone || 1,
+    latencyMs: Date.now() - startedAt,
+    apiKeySource,
+    errorMessage: !lastRes.ok ? String((lastRes.data as Record<string, unknown>)?.error ?? "") : "",
+  });
   return lastRes;
 }
 
