@@ -185,7 +185,7 @@ interface ExcRow {
 
 const EXCEPTION_META: Array<{ key: string; label: string; desc: string; tone: "rose" | "amber" | "slate" }> = [
   { key: "negative_stock", label: "Negative Stock", desc: "Items with qty < 0", tone: "rose" },
-  { key: "doc_not_linked", label: "Document Not Linked", desc: "Non-Sales / Non-Bank entries missing attachment", tone: "rose" },
+  { key: "doc_not_linked", label: "Document Not Linked", desc: "Purchase / Exp / CN / DN / JV missing attachment (excl. Sales, Bank, Stock Jrnl)", tone: "rose" },
   { key: "negative_ledgers", label: "Negative Cash / Bank", desc: "Credit cash or bank balance", tone: "rose" },
   { key: "missing_eway", label: "Missing e-Way Bill", desc: "Sales/Purchase ≥ ₹50,000", tone: "amber" },
   { key: "missing_gstin", label: "Missing Party GSTIN", desc: "Taxable GST bills without GSTIN", tone: "amber" },

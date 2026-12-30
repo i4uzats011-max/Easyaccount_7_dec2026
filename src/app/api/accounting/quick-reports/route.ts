@@ -244,7 +244,7 @@ export async function GET(request: Request) {
             COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type IN ('SALES','PURCHASE') AND COALESCE(v.gst_amount::numeric,0) > 0 AND COALESCE(v.party_gstin,'') = '')::int AS missing_gstin_cnt,
             COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type = 'PURCHASE' AND COALESCE(v.supplier_invoice_no,'') = '')::int AS missing_supp_inv_cnt,
             COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.gst_recon_status = 'UNCERTAIN')::int AS uncertain_gst_cnt,
-            COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type NOT IN ('SALES','PAYMENT','RECEIPT','CONTRA','BANK') AND NOT EXISTS (SELECT 1 FROM voucher_attachments va WHERE va.voucher_id = v.id AND va.tenant_id = ${tenantId}::uuid))::int AS doc_not_linked_cnt
+            COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type NOT IN ('SALES','PAYMENT','RECEIPT','CONTRA','BANK','STOCK_JOURNAL','PHYSICAL_STOCK') AND NOT EXISTS (SELECT 1 FROM voucher_attachments va WHERE va.voucher_id = v.id AND va.tenant_id = ${tenantId}::uuid))::int AS doc_not_linked_cnt
           FROM vouchers v
           WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond}
         `),
@@ -1767,7 +1767,7 @@ export async function GET(request: Request) {
             COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type IN ('SALES','PURCHASE') AND COALESCE(v.gst_amount::numeric,0) > 0 AND COALESCE(v.party_gstin,'') = '')::int AS missing_gstin,
             COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type = 'PURCHASE' AND COALESCE(v.supplier_invoice_no,'') = '')::int AS missing_supp_inv,
             COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.gst_recon_status = 'UNCERTAIN')::int AS uncertain_gst,
-            COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type NOT IN ('SALES','PAYMENT','RECEIPT','CONTRA','BANK') AND NOT EXISTS (SELECT 1 FROM voucher_attachments va WHERE va.voucher_id = v.id AND va.tenant_id = ${tenantId}::uuid))::int AS doc_not_linked,
+            COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type NOT IN ('SALES','PAYMENT','RECEIPT','CONTRA','BANK','STOCK_JOURNAL','PHYSICAL_STOCK') AND NOT EXISTS (SELECT 1 FROM voucher_attachments va WHERE va.voucher_id = v.id AND va.tenant_id = ${tenantId}::uuid))::int AS doc_not_linked,
             COUNT(*) FILTER (WHERE v.status = 'OPTIONAL')::int AS optional_vch,
             COUNT(*) FILTER (WHERE v.status = 'CANCELLED')::int AS cancelled_vch,
             COUNT(*) FILTER (WHERE v.status = 'DRAFT')::int AS draft_vch,
@@ -1994,7 +1994,7 @@ export async function GET(request: Request) {
           vCond = sql`v.status = 'POSTED' AND v.gst_recon_status = 'UNCERTAIN'`;
           break;
         case "doc_not_linked":
-          vCond = sql`v.status = 'POSTED' AND v.voucher_type NOT IN ('SALES','PAYMENT','RECEIPT','CONTRA','BANK') AND NOT EXISTS (SELECT 1 FROM voucher_attachments va WHERE va.voucher_id = v.id AND va.tenant_id = ${tenantId}::uuid)`;
+          vCond = sql`v.status = 'POSTED' AND v.voucher_type NOT IN ('SALES','PAYMENT','RECEIPT','CONTRA','BANK','STOCK_JOURNAL','PHYSICAL_STOCK') AND NOT EXISTS (SELECT 1 FROM voucher_attachments va WHERE va.voucher_id = v.id AND va.tenant_id = ${tenantId}::uuid)`;
           break;
         case "optional":
           vCond = sql`v.status = 'OPTIONAL'`;
