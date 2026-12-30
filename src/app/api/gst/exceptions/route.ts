@@ -249,7 +249,7 @@ export async function GET(request: Request) {
   const entFilterSql = effectiveEntityId ? sql`AND entity_id = ${effectiveEntityId}::uuid` : sql``;
   const vEntFilterSql = effectiveEntityId ? sql`AND v.entity_id = ${effectiveEntityId}::uuid` : sql``;
 
-  const [docCountRes, docSampleRes, negCountRes, negSampleRes, masterCountRes, partySampleRes, itemHsnSampleRes, dupBillRes, unbalRes] = await Promise.all([
+  const [docCountRes, docSampleRes, negCountRes, negSampleRes, masterCountRes, partySampleRes, itemHsnSampleRes, dupBillRes, unbalRes, invalidGstinRes, cash40a3Res, cash269stRes] = await Promise.all([
     db.execute(sql`SELECT COUNT(*)::int AS cnt FROM vouchers v WHERE v.tenant_id = ${tenantId}::uuid ${vEntFilterSql} AND v.status = 'POSTED' AND NOT EXISTS (SELECT 1 FROM voucher_attachments a WHERE a.voucher_id = v.id)`).catch(() => ({ rows: [{ cnt: 0 }] })),
     db.execute(sql`SELECT v.id, v.voucher_number, v.voucher_type, v.posting_date, COALESCE(v.party_name,'') AS party_name, v.total_amount::float8 AS total_amount FROM vouchers v WHERE v.tenant_id = ${tenantId}::uuid ${vEntFilterSql} AND v.status = 'POSTED' AND v.voucher_type IN ('SALES','PURCHASE','EXPENSE','CREDIT_NOTE','DEBIT_NOTE') AND NOT EXISTS (SELECT 1 FROM voucher_attachments a WHERE a.voucher_id = v.id) ORDER BY v.total_amount DESC LIMIT 120`).catch(() => ({ rows: [] })),
     db.execute(sql`SELECT COUNT(*)::int AS cnt FROM inventory_items WHERE tenant_id = ${tenantId}::uuid ${entFilterSql} AND qty_on_hand < 0`).catch(() => ({ rows: [{ cnt: 0 }] })),
@@ -259,6 +259,9 @@ export async function GET(request: Request) {
     db.execute(sql`SELECT id, name, COALESCE(sku,'') AS sku, unit FROM inventory_items WHERE tenant_id = ${tenantId}::uuid ${entFilterSql} AND COALESCE(TRIM(hsn_code),'')='' ORDER BY name ASC LIMIT 100`).catch(() => ({ rows: [] })),
     db.execute(sql`SELECT UPPER(TRIM(COALESCE(party_gstin,''))) AS gstin, UPPER(TRIM(COALESCE(supplier_invoice_no,''))) AS inv_no, COUNT(*)::int AS cnt, ARRAY_AGG(voucher_number ORDER BY posting_date) AS voucher_nos FROM vouchers WHERE tenant_id = ${tenantId}::uuid ${entFilterSql} AND status = 'POSTED' AND COALESCE(TRIM(party_gstin),'') <> '' AND COALESCE(TRIM(supplier_invoice_no),'') <> '' GROUP BY 1, 2 HAVING COUNT(*) > 1 ORDER BY cnt DESC LIMIT 50`).catch(() => ({ rows: [] })),
     db.execute(sql`SELECT COUNT(*)::int AS cnt FROM (SELECT jl.voucher_id FROM journal_lines jl INNER JOIN vouchers v ON v.id = jl.voucher_id WHERE v.tenant_id = ${tenantId}::uuid ${vEntFilterSql} GROUP BY jl.voucher_id HAVING ABS(SUM(jl.debit) - SUM(jl.credit)) > 0.05) u`).catch(() => ({ rows: [{ cnt: 0 }] })),
+    db.execute(sql`SELECT id, voucher_number, voucher_type, posting_date, COALESCE(party_name,'') AS party_name, party_gstin, LENGTH(TRIM(party_gstin))::int AS len FROM vouchers WHERE tenant_id = ${tenantId}::uuid ${entFilterSql} AND status = 'POSTED' AND COALESCE(TRIM(party_gstin),'') <> '' AND LENGTH(TRIM(party_gstin)) <> 15 ORDER BY posting_date DESC LIMIT 50`).catch(() => ({ rows: [] })),
+    db.execute(sql`SELECT COUNT(*)::int AS cnt, COALESCE(SUM(jl.credit),0)::float8 AS total_inr FROM journal_lines jl INNER JOIN vouchers v ON v.id = jl.voucher_id AND v.status = 'POSTED' INNER JOIN chart_of_accounts c ON c.id = jl.account_id WHERE v.tenant_id = ${tenantId}::uuid ${vEntFilterSql} AND (LOWER(COALESCE(c.sub_group,'')) LIKE '%cash%' OR LOWER(c.name) = 'cash') AND v.voucher_type IN ('EXPENSE','PAYMENT','PURCHASE') AND jl.credit > 10000`).catch(() => ({ rows: [{ cnt: 0, total_inr: 0 }] })),
+    db.execute(sql`SELECT COUNT(*)::int AS cnt, COALESCE(SUM(jl.debit),0)::float8 AS total_inr FROM journal_lines jl INNER JOIN vouchers v ON v.id = jl.voucher_id AND v.status = 'POSTED' INNER JOIN chart_of_accounts c ON c.id = jl.account_id WHERE v.tenant_id = ${tenantId}::uuid ${vEntFilterSql} AND (LOWER(COALESCE(c.sub_group,'')) LIKE '%cash%' OR LOWER(c.name) = 'cash') AND v.voucher_type IN ('RECEIPT','SALES') AND jl.debit >= 200000`).catch(() => ({ rows: [{ cnt: 0, total_inr: 0 }] })),
   ]);
 
   const rowsOf = (r: unknown): Array<Record<string, unknown>> =>
@@ -292,6 +295,11 @@ export async function GET(request: Request) {
       otherAudit: {
         unbalancedVoucherCount: Number(rowsOf(unbalRes)[0]?.cnt || 0),
         duplicateBills: rowsOf(dupBillRes),
+        invalidGstinVouchers: rowsOf(invalidGstinRes),
+        cash40a3Count: Number(rowsOf(cash40a3Res)[0]?.cnt || 0),
+        cash40a3Inr: Number(Number(rowsOf(cash40a3Res)[0]?.total_inr || 0).toFixed(2)),
+        cash269stCount: Number(rowsOf(cash269stRes)[0]?.cnt || 0),
+        cash269stInr: Number(Number(rowsOf(cash269stRes)[0]?.total_inr || 0).toFixed(2)),
       },
     },
   });

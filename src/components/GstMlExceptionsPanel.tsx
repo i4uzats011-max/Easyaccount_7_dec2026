@@ -111,6 +111,11 @@ export function GstMlExceptionsPanel({
       otherAudit: {
         unbalancedVoucherCount: number;
         duplicateBills: Array<{ gstin: string; inv_no: string; cnt: number; voucher_nos: string[] }>;
+        invalidGstinVouchers?: Array<{ id: string; voucher_number: string; voucher_type: string; posting_date: string; party_name: string; party_gstin: string; len: number }>;
+        cash40a3Count?: number;
+        cash40a3Inr?: number;
+        cash269stCount?: number;
+        cash269stInr?: number;
       };
     };
   } | null>(null);
@@ -585,6 +590,9 @@ export function GstMlExceptionsPanel({
                   for (const p of u.incompleteMasters.partySamples) lines.push(["INCOMPLETE_PARTY", p.party_type, p.name, p.gstin ? "GSTIN_OK" : "NO_GSTIN", p.udyam_reg_no ? "MSME_OK" : "NO_MSME", p.pan ? "PAN_OK" : "NO_PAN"].map(csvSafeCell).join(","));
                   for (const it of u.incompleteMasters.itemNoHsnSamples) lines.push(["ITEM_NO_HSN", it.sku, it.name, it.unit, "MISSING_HSN", ""].map(csvSafeCell).join(","));
                   for (const dup of u.otherAudit.duplicateBills) lines.push(["DUPLICATE_BILL", dup.inv_no, dup.gstin, String(dup.cnt) + "x", (dup.voucher_nos || []).join(" | "), ""].map(csvSafeCell).join(","));
+                  for (const ig of u.otherAudit.invalidGstinVouchers || []) lines.push(["INVALID_GSTIN_LEN", ig.voucher_number, ig.party_name, ig.party_gstin, `LEN_${ig.len}`, ig.posting_date].map(csvSafeCell).join(","));
+                  if ((u.otherAudit.cash40a3Count || 0) > 0) lines.push(["SEC_40A3_CASH_EXP_GT10K", `${u.otherAudit.cash40a3Count} txns`, "Disallowance Risk", "", "", String(u.otherAudit.cash40a3Inr || 0)].map(csvSafeCell).join(","));
+                  if ((u.otherAudit.cash269stCount || 0) > 0) lines.push(["SEC_269ST_CASH_RCPT_GE2L", `${u.otherAudit.cash269stCount} txns`, "Sec 271DA Penalty Risk", "", "", String(u.otherAudit.cash269stInr || 0)].map(csvSafeCell).join(","));
                   for (const ex of unifiedData.openExceptions) lines.push([ex.issueType, ex.voucherNo, ex.partyName, ex.itemName, ex.reason, String(ex.taxDiffInr)].map(csvSafeCell).join(","));
                   const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
                   const url = URL.createObjectURL(blob);
@@ -649,6 +657,30 @@ export function GstMlExceptionsPanel({
                   <div className="text-[10px] text-slate-600">unbal / dup groups</div>
                 </div>
               </div>
+
+              {((unifiedData.unifiedExceptions.otherAudit.cash40a3Count || 0) > 0 ||
+                (unifiedData.unifiedExceptions.otherAudit.cash269stCount || 0) > 0 ||
+                (unifiedData.unifiedExceptions.otherAudit.invalidGstinVouchers?.length || 0) > 0) && (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                  <div className={`rounded-lg border p-2.5 ${(unifiedData.unifiedExceptions.otherAudit.cash40a3Count || 0) > 0 ? "border-amber-300 bg-amber-50/80" : "border-emerald-200 bg-emerald-50/60"}`}>
+                    <div className="text-[10px] font-bold uppercase text-amber-900">Sec 40A(3) Cash Exp &gt; ₹10k</div>
+                    <div className="font-mono font-extrabold text-sm text-amber-950 mt-0.5">{unifiedData.unifiedExceptions.otherAudit.cash40a3Count || 0} txns • ₹{fmtInr(unifiedData.unifiedExceptions.otherAudit.cash40a3Inr || 0)}</div>
+                    <div className="text-[10px] text-amber-800">100% expense disallowance risk (verify GTA/Rule 6DD)</div>
+                  </div>
+                  <div className={`rounded-lg border p-2.5 ${(unifiedData.unifiedExceptions.otherAudit.cash269stCount || 0) > 0 ? "border-rose-300 bg-rose-50/80" : "border-emerald-200 bg-emerald-50/60"}`}>
+                    <div className="text-[10px] font-bold uppercase text-rose-900">Sec 269ST Cash Rcpt ≥ ₹2L</div>
+                    <div className="font-mono font-extrabold text-sm text-rose-950 mt-0.5">{unifiedData.unifiedExceptions.otherAudit.cash269stCount || 0} txns • ₹{fmtInr(unifiedData.unifiedExceptions.otherAudit.cash269stInr || 0)}</div>
+                    <div className="text-[10px] text-rose-800">Sec 271DA 100% penalty risk — audit immediately</div>
+                  </div>
+                  <div className={`rounded-lg border p-2.5 ${(unifiedData.unifiedExceptions.otherAudit.invalidGstinVouchers?.length || 0) > 0 ? "border-rose-300 bg-rose-50/80" : "border-emerald-200 bg-emerald-50/60"}`}>
+                    <div className="text-[10px] font-bold uppercase text-rose-900">Invalid GSTIN Length (≠15)</div>
+                    <div className="font-mono font-extrabold text-sm text-rose-950 mt-0.5">{unifiedData.unifiedExceptions.otherAudit.invalidGstinVouchers?.length || 0} vouchers</div>
+                    <div className="text-[10px] text-rose-800 truncate">
+                      {(unifiedData.unifiedExceptions.otherAudit.invalidGstinVouchers || []).slice(0, 2).map((v) => `${v.voucher_number}:${v.party_gstin}`).join(", ") || "All GSTIN lengths valid ✓"}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                 <div className="rounded-xl border border-amber-200 overflow-hidden">
