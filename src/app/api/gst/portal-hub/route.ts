@@ -5,10 +5,12 @@ import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import {
   emptyPortalHubStore,
+  parseGstElectronicLedgerPayload,
   sumMinorHead,
   round2,
   type GstChallanRecord,
   type GstDrc03Record,
+  type GstElectronicLedgerType,
   type GstMonthlyPortalSnapshot,
   type GstNoticeRecord,
   type GstPmt09TransferRecord,
@@ -61,6 +63,7 @@ async function loadHubStoreTx(
       refunds: Array.isArray(parsed.refunds) ? parsed.refunds : [],
       reversals: Array.isArray(parsed.reversals) ? parsed.reversals : [],
       ledgerSnapshots: Array.isArray(parsed.ledgerSnapshots) ? parsed.ledgerSnapshots : [],
+      ledgerEntries: Array.isArray(parsed.ledgerEntries) ? parsed.ledgerEntries : [],
       lastGspSyncAt: typeof parsed.lastGspSyncAt === "string" ? parsed.lastGspSyncAt : undefined,
     };
   } catch {
@@ -490,6 +493,103 @@ export async function POST(request: Request) {
     case "delete_ledger_snapshot": {
       const period = cleanStr(body.period, 10).replace(/\D/g, "");
       store.ledgerSnapshots = (store.ledgerSnapshots ?? []).filter((s) => s.period !== period);
+      await saveHubStoreTx(store);
+      return NextResponse.json({ ok: true, store });
+    }
+
+    case "import_electronic_ledger": {
+      const allowedTypes = new Set<GstElectronicLedgerType>(["CREDIT", "CASH", "LIABILITY", "REVERSAL", "RCM"]);
+      const rawType = cleanStr(body.ledgerType, 16).toUpperCase() as GstElectronicLedgerType;
+      if (!allowedTypes.has(rawType)) {
+        return NextResponse.json({ error: "ledgerType must be CREDIT, CASH, LIABILITY, REVERSAL, or RCM" }, { status: 400 });
+      }
+      const fallbackPeriod = cleanStr(body.period, 10).replace(/\D/g, "") || "";
+      const rawText = typeof body.fileText === "string" ? body.fileText : "";
+      const sourceFile = cleanStr(body.fileName, 120);
+      if (!rawText.trim()) {
+        return NextResponse.json({ error: "Empty ledger file content." }, { status: 400 });
+      }
+      if (rawText.length > 5 * 1024 * 1024) {
+        return NextResponse.json({ error: "Ledger file exceeds 5 MB limit." }, { status: 413 });
+      }
+      const parsed = parseGstElectronicLedgerPayload(rawType, rawText, fallbackPeriod, sourceFile);
+      const targetPeriod = /^\d{6}$/.test(fallbackPeriod) ? fallbackPeriod : parsed.detectedPeriod;
+      if (parsed.entries.length === 0) {
+        return NextResponse.json(
+          { error: `No valid ${rawType} ledger rows/balances found in ${sourceFile || "file"}. Upload GSTN Portal CSV or JSON.` },
+          { status: 400 }
+        );
+      }
+
+      // Replace only this (ledgerType, targetPeriod) entries; preserve all other ledgers/periods intact!
+      const existingEntries = Array.isArray(store.ledgerEntries) ? store.ledgerEntries : [];
+      const keptEntries = existingEntries.filter(
+        (e) => !(e.ledgerType === rawType && e.period === targetPeriod)
+      );
+      const stampedEntries = parsed.entries.map((e, i) => ({
+        ...e,
+        id: `ledg_${rawType.toLowerCase()}_${targetPeriod}_${i}`,
+        period: e.period || targetPeriod,
+      }));
+      store.ledgerEntries = [...stampedEntries, ...keptEntries].slice(0, 2000);
+
+      const snaps = Array.isArray(store.ledgerSnapshots) ? [...store.ledgerSnapshots] : [];
+      const emptyHead = { igst: 0, cgst: 0, sgst: 0, cess: 0 };
+      const idx = snaps.findIndex((s) => s.period === targetPeriod);
+      const baseSnap: GstMonthlyPortalSnapshot =
+        idx >= 0
+          ? { ...snaps[idx] }
+          : {
+              period: targetPeriod,
+              credit: emptyHead,
+              cash: emptyHead,
+              liability: emptyHead,
+              portalSource: "PORTAL_LEDGER_FILE",
+              savedAt: nowIso,
+            };
+
+      if (rawType === "CREDIT") baseSnap.credit = parsed.summaryMatrix;
+      else if (rawType === "CASH") baseSnap.cash = parsed.summaryMatrix;
+      else if (rawType === "LIABILITY") baseSnap.liability = parsed.summaryMatrix;
+      else if (rawType === "REVERSAL") baseSnap.reversal = parsed.summaryMatrix;
+      else if (rawType === "RCM") baseSnap.rcm = parsed.summaryMatrix;
+      baseSnap.entriesCount = stampedEntries.length;
+      baseSnap.portalSource = "PORTAL_LEDGER_FILE";
+      baseSnap.savedAt = nowIso;
+
+      if (idx >= 0) snaps[idx] = baseSnap;
+      else snaps.unshift(baseSnap);
+      snaps.sort((a, b) => (b.period.slice(2) + b.period.slice(0, 2)).localeCompare(a.period.slice(2) + a.period.slice(0, 2)));
+      store.ledgerSnapshots = snaps.slice(0, 120);
+
+      await saveHubStoreTx(store);
+      return NextResponse.json({
+        ok: true,
+        ledgerType: rawType,
+        period: targetPeriod,
+        importedCount: stampedEntries.length,
+        summaryMatrix: parsed.summaryMatrix,
+        store,
+      });
+    }
+
+    case "delete_electronic_ledger_period": {
+      const rawType = cleanStr(body.ledgerType, 16).toUpperCase();
+      const targetPeriod = cleanStr(body.period, 10).replace(/\D/g, "");
+      store.ledgerEntries = (store.ledgerEntries ?? []).filter(
+        (e) => !(e.ledgerType === rawType && e.period === targetPeriod)
+      );
+      const snaps = Array.isArray(store.ledgerSnapshots) ? [...store.ledgerSnapshots] : [];
+      const idx = snaps.findIndex((s) => s.period === targetPeriod);
+      if (idx >= 0) {
+        const emptyHead = { igst: 0, cgst: 0, sgst: 0, cess: 0 };
+        if (rawType === "CREDIT") snaps[idx] = { ...snaps[idx], credit: emptyHead };
+        else if (rawType === "CASH") snaps[idx] = { ...snaps[idx], cash: emptyHead };
+        else if (rawType === "LIABILITY") snaps[idx] = { ...snaps[idx], liability: emptyHead };
+        else if (rawType === "REVERSAL") snaps[idx] = { ...snaps[idx], reversal: emptyHead };
+        else if (rawType === "RCM") snaps[idx] = { ...snaps[idx], rcm: emptyHead };
+        store.ledgerSnapshots = snaps;
+      }
       await saveHubStoreTx(store);
       return NextResponse.json({ ok: true, store });
     }

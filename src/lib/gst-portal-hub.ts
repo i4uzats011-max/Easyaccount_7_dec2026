@@ -157,12 +157,35 @@ export interface GstReversalStatementEntry {
   createdAt: string;
 }
 
+export type GstElectronicLedgerType = "CREDIT" | "CASH" | "LIABILITY" | "REVERSAL" | "RCM";
+
+export interface GstImportedLedgerEntry {
+  id: string;
+  ledgerType: GstElectronicLedgerType;
+  period: string; // MMYYYY
+  date: string;
+  refNo: string;
+  description: string;
+  drCr: "DR" | "CR" | "BAL";
+  igst: number;
+  cgst: number;
+  sgst: number;
+  cess: number;
+  total: number;
+  closingTotal?: number;
+  sourceFile?: string;
+  importedAt: string;
+}
+
 export interface GstMonthlyPortalSnapshot {
   period: string; // MMYYYY
   credit: GstTaxHeadMatrix;
   cash: GstTaxHeadMatrix;
   liability: GstTaxHeadMatrix;
-  portalSource: "MANUAL" | "GSTR1_2B_JSON" | "GSP_API";
+  reversal?: GstTaxHeadMatrix;
+  rcm?: GstTaxHeadMatrix;
+  entriesCount?: number;
+  portalSource: "MANUAL" | "GSTR1_2B_JSON" | "GSP_API" | "PORTAL_LEDGER_FILE";
   notes?: string;
   savedAt: string;
 }
@@ -175,6 +198,7 @@ export interface GstPortalHubStore {
   refunds: GstRefundClaimRecord[];
   reversals: GstReversalStatementEntry[];
   ledgerSnapshots?: GstMonthlyPortalSnapshot[];
+  ledgerEntries?: GstImportedLedgerEntry[];
   lastGspSyncAt?: string;
   customGspNoticeEndpoint?: string;
 }
@@ -188,6 +212,7 @@ export function emptyPortalHubStore(): GstPortalHubStore {
     refunds: [],
     reversals: [],
     ledgerSnapshots: [],
+    ledgerEntries: [],
   };
 }
 
@@ -796,4 +821,295 @@ export function scanBooksForNoticeRisks(
   }
 
   return triggers;
+}
+
+function parseCsvLineLoose(line: string, delim: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let inQ = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQ && line[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else {
+        inQ = !inQ;
+      }
+    } else if (ch === delim && !inQ) {
+      out.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+function cleanNumSigned(raw: unknown): number {
+  const s = String(raw ?? "").replace(/[₹,\s]/g, "").trim();
+  if (!s || s === "-" || s === "—") return 0;
+  const n = Number(s);
+  return Number.isFinite(n) ? round2(n) : 0;
+}
+
+function inferMmYyyyFromDateOrPeriod(raw: string, fallback: string): string {
+  const s = (raw || "").trim();
+  const mm6 = s.match(/^(0[1-9]|1[0-2])(20\d{2})$/);
+  if (mm6) return `${mm6[1]}${mm6[2]}`;
+  const dmy = s.match(/\b(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})\b/);
+  if (dmy) return `${dmy[2].padStart(2, "0")}${dmy[3]}`;
+  const ymd = s.match(/\b(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})\b/);
+  if (ymd) return `${ymd[2].padStart(2, "0")}${ymd[1]}`;
+  return /^(0[1-9]|1[0-2])20\d{2}$/.test(fallback) ? fallback : "012026";
+}
+
+/**
+ * Parses official GSTN Portal CSV / TSV / JSON exports for ALL 5 GST Electronic Ledgers:
+ * CREDIT (PMT-02), CASH (PMT-05), LIABILITY (PMT-01), REVERSAL (4B2/4D1), RCM (Sec 9(3)/9(4)).
+ */
+export function parseGstElectronicLedgerPayload(
+  ledgerType: GstElectronicLedgerType,
+  rawText: string,
+  fallbackPeriod: string,
+  sourceFile = ""
+): {
+  entries: GstImportedLedgerEntry[];
+  summaryMatrix: GstTaxHeadMatrix;
+  detectedPeriod: string;
+} {
+  const text = (rawText || "").replace(/^\uFEFF/, "").trim();
+  const nowIso = new Date().toISOString();
+  const entries: GstImportedLedgerEntry[] = [];
+  let sumI = 0, sumC = 0, sumS = 0, sumCs = 0;
+  let lastBalI: number | null = null;
+  let lastBalC: number | null = null;
+  let lastBalS: number | null = null;
+  let lastBalCs: number | null = null;
+  let detectedPeriod = inferMmYyyyFromDateOrPeriod(fallbackPeriod, fallbackPeriod);
+
+  if (!text) {
+    return { entries: [], summaryMatrix: { igst: 0, cgst: 0, sgst: 0, cess: 0 }, detectedPeriod };
+  }
+
+  // 1. JSON mode (official GSTN / GSP ledger JSON or custom balance JSON)
+  if (text.startsWith("{") || text.startsWith("[")) {
+    try {
+      const parsedJson = JSON.parse(text) as unknown;
+      const bal = parsePortalLedgerBalances(parsedJson);
+      if (bal) {
+        const picked =
+          ledgerType === "CASH"
+            ? { igst: bal.cash.igst, cgst: bal.cash.cgst, sgst: bal.cash.sgst, cess: bal.cash.cess }
+            : ledgerType === "LIABILITY"
+              ? { igst: bal.liabilityTotal, cgst: 0, sgst: 0, cess: 0 }
+              : { igst: bal.credit.igst, cgst: bal.credit.cgst, sgst: bal.credit.sgst, cess: bal.credit.cess };
+        const tot = round2(picked.igst + picked.cgst + picked.sgst + picked.cess);
+        if (tot > 0) {
+          entries.push({
+            id: `ledg_${ledgerType.toLowerCase()}_bal_0`,
+            ledgerType,
+            period: detectedPeriod,
+            date: "",
+            refNo: `${ledgerType}-BAL-${detectedPeriod}`,
+            description: `${bal.sourceLabel} closing/summary balance`,
+            drCr: "BAL",
+            igst: picked.igst,
+            cgst: picked.cgst,
+            sgst: picked.sgst,
+            cess: picked.cess,
+            total: tot,
+            closingTotal: tot,
+            sourceFile,
+            importedAt: nowIso,
+          });
+        }
+        return { entries, summaryMatrix: picked, detectedPeriod };
+      }
+
+      const obj = (Array.isArray(parsedJson) ? { entries: parsedJson } : parsedJson) as Record<string, unknown>;
+      const dataNode = (obj.data && typeof obj.data === "object" ? obj.data : obj) as Record<string, unknown>;
+      const arr = (
+        Array.isArray(parsedJson)
+          ? parsedJson
+          : Array.isArray(dataNode.tr)
+            ? dataNode.tr
+            : Array.isArray(dataNode.entries)
+              ? dataNode.entries
+              : Array.isArray(dataNode.itc_tr)
+                ? dataNode.itc_tr
+                : Array.isArray(dataNode.cash_tr)
+                  ? dataNode.cash_tr
+                  : Array.isArray(dataNode.liab_tr)
+                    ? dataNode.liab_tr
+                    : []
+      ) as Array<Record<string, unknown>>;
+
+      arr.slice(0, 500).forEach((row, idx) => {
+        const igst = cleanNumSigned(row.igst ?? row.iamt ?? row.i_amt ?? row.integratedTax);
+        const cgst = cleanNumSigned(row.cgst ?? row.camt ?? row.c_amt ?? row.centralTax);
+        const sgst = cleanNumSigned(row.sgst ?? row.samt ?? row.s_amt ?? row.stateTax);
+        const cess = cleanNumSigned(row.cess ?? row.csamt ?? row.cs_amt);
+        const total = round2(cleanNumSigned(row.total ?? row.tot_tr_amt) || igst + cgst + sgst + cess);
+        if (total === 0 && igst === 0 && cgst === 0 && sgst === 0) return;
+        const dt = String(row.dt ?? row.date ?? row.tr_dt ?? "").trim();
+        const rowPer = inferMmYyyyFromDateOrPeriod(String(row.ret_period ?? row.period ?? dt), detectedPeriod);
+        if (idx === 0) detectedPeriod = rowPer;
+        const typ = String(row.tr_typ ?? row.trTyp ?? row.drCr ?? row.type ?? "CR").toUpperCase();
+        const drCr: "DR" | "CR" | "BAL" = typ.includes("DR") || typ.includes("DEBIT") ? "DR" : typ.includes("BAL") ? "BAL" : "CR";
+        const balTot = cleanNumSigned(row.bal ?? row.closingBalance ?? row.tot_rng_bal);
+        entries.push({
+          id: `ledg_${ledgerType.toLowerCase()}_${idx}`,
+          ledgerType,
+          period: rowPer,
+          date: dt,
+          refNo: String(row.ref_no ?? row.refNo ?? row.arn ?? row.cpin ?? "").trim().slice(0, 64),
+          description: String(row.desc ?? row.description ?? row.remark ?? typ).trim().slice(0, 180),
+          drCr,
+          igst: Math.abs(igst),
+          cgst: Math.abs(cgst),
+          sgst: Math.abs(sgst),
+          cess: Math.abs(cess),
+          total: Math.abs(total),
+          closingTotal: balTot || undefined,
+          sourceFile,
+          importedAt: nowIso,
+        });
+        if (drCr !== "DR") {
+          sumI += Math.abs(igst);
+          sumC += Math.abs(cgst);
+          sumS += Math.abs(sgst);
+          sumCs += Math.abs(cess);
+        }
+      });
+      return {
+        entries,
+        summaryMatrix: { igst: round2(sumI), cgst: round2(sumC), sgst: round2(sumS), cess: round2(sumCs) },
+        detectedPeriod,
+      };
+    } catch {
+      return { entries: [], summaryMatrix: { igst: 0, cgst: 0, sgst: 0, cess: 0 }, detectedPeriod };
+    }
+  }
+
+  // 2. CSV / TSV mode (official GSTN Portal Electronic Ledger downloads)
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length < 2) {
+    return { entries: [], summaryMatrix: { igst: 0, cgst: 0, sgst: 0, cess: 0 }, detectedPeriod };
+  }
+  const delim = lines[0].includes("\t") && !lines[0].includes(",") ? "\t" : ",";
+  let headerIdx = -1;
+  let headers: string[] = [];
+  for (let i = 0; i < Math.min(lines.length, 15); i += 1) {
+    const cols = parseCsvLineLoose(lines[i], delim).map((c) => c.toLowerCase());
+    const joined = cols.join(" ");
+    if (/(igst|integrated|cgst|central|sgst|state|cess|debit|credit|balance|amount)/.test(joined) && cols.length >= 3) {
+      headerIdx = i;
+      headers = cols;
+      break;
+    }
+  }
+  if (headerIdx < 0) {
+    return { entries: [], summaryMatrix: { igst: 0, cgst: 0, sgst: 0, cess: 0 }, detectedPeriod };
+  }
+
+  const findCol = (re: RegExp, exclude?: RegExp) =>
+    headers.findIndex((h) => re.test(h) && (!exclude || !exclude.test(h)));
+
+  const dateCol = findCol(/date|dt\b/);
+  const periodCol = findCol(/period|tax\s*period|ret_period|month/);
+  const refCol = findCol(/ref|reference|arn|cpin|cin|challan/);
+  const descCol = findCol(/desc|particular|transaction\s*type|nature|remark|liab/);
+  const typeCol = findCol(/dr\/cr|drcr|debit\/credit|^type$/);
+  const igstCol = findCol(/igst|integrated/, /bal/);
+  const cgstCol = findCol(/cgst|central/, /bal/);
+  const sgstCol = findCol(/sgst|utgst|state/, /bal/);
+  const cessCol = findCol(/cess/, /bal/);
+  const totalCol = findCol(/^total$|total\s*tax|amount/, /bal/);
+  const balIgstCol = findCol(/(bal|closing).*(igst|integrated)|(igst|integrated).*(bal|closing)/);
+  const balCgstCol = findCol(/(bal|closing).*(cgst|central)|(cgst|central).*(bal|closing)/);
+  const balSgstCol = findCol(/(bal|closing).*(sgst|state)|(sgst|state).*(bal|closing)/);
+  const balCessCol = findCol(/(bal|closing).*cess|cess.*(bal|closing)/);
+  const balTotCol = findCol(/closing\s*bal|^balance$|total\s*bal/);
+
+  for (let i = headerIdx + 1; i < Math.min(lines.length, 600); i += 1) {
+    const cols = parseCsvLineLoose(lines[i], delim);
+    if (cols.length < 2) continue;
+    const rawDesc = descCol >= 0 ? cols[descCol] || "" : cols.slice(0, 2).join(" ");
+    const rawDt = dateCol >= 0 ? cols[dateCol] || "" : "";
+    const rawPer = periodCol >= 0 ? cols[periodCol] || "" : "";
+    const rowPer = inferMmYyyyFromDateOrPeriod(rawPer || rawDt, detectedPeriod);
+    if (entries.length === 0 && (rawPer || rawDt)) detectedPeriod = rowPer;
+
+    const igst = igstCol >= 0 ? cleanNumSigned(cols[igstCol]) : 0;
+    const cgst = cgstCol >= 0 ? cleanNumSigned(cols[cgstCol]) : 0;
+    const sgst = sgstCol >= 0 ? cleanNumSigned(cols[sgstCol]) : 0;
+    const cess = cessCol >= 0 ? cleanNumSigned(cols[cessCol]) : 0;
+    const tot = totalCol >= 0 ? cleanNumSigned(cols[totalCol]) : round2(igst + cgst + sgst + cess);
+
+    const bI = balIgstCol >= 0 ? cleanNumSigned(cols[balIgstCol]) : null;
+    const bC = balCgstCol >= 0 ? cleanNumSigned(cols[balCgstCol]) : null;
+    const bS = balSgstCol >= 0 ? cleanNumSigned(cols[balSgstCol]) : null;
+    const bCs = balCessCol >= 0 ? cleanNumSigned(cols[balCessCol]) : null;
+    const bTot = balTotCol >= 0 ? cleanNumSigned(cols[balTotCol]) : undefined;
+
+    if (bI !== null) lastBalI = bI;
+    if (bC !== null) lastBalC = bC;
+    if (bS !== null) lastBalS = bS;
+    if (bCs !== null) lastBalCs = bCs;
+
+    const isClosingRow = /closing\s*bal/i.test(rawDesc);
+    const typRaw = typeCol >= 0 ? (cols[typeCol] || "").toUpperCase() : rawDesc.toUpperCase();
+    const drCr: "DR" | "CR" | "BAL" = isClosingRow
+      ? "BAL"
+      : typRaw.includes("DEBIT") || typRaw === "DR" || typRaw.includes("UTILIZ") || typRaw.includes("PAYMENT")
+        ? "DR"
+        : "CR";
+
+    if (tot === 0 && igst === 0 && cgst === 0 && sgst === 0 && !bTot) continue;
+
+    entries.push({
+      id: `ledg_${ledgerType.toLowerCase()}_${i}`,
+      ledgerType,
+      period: rowPer,
+      date: rawDt,
+      refNo: refCol >= 0 ? (cols[refCol] || "").slice(0, 64) : "",
+      description: rawDesc.slice(0, 180) || `${ledgerType} Entry`,
+      drCr,
+      igst: Math.abs(igst),
+      cgst: Math.abs(cgst),
+      sgst: Math.abs(sgst),
+      cess: Math.abs(cess),
+      total: Math.abs(tot),
+      closingTotal: bTot,
+      sourceFile,
+      importedAt: nowIso,
+    });
+
+    if (isClosingRow) {
+      lastBalI = Math.abs(igst);
+      lastBalC = Math.abs(cgst);
+      lastBalS = Math.abs(sgst);
+      lastBalCs = Math.abs(cess);
+    } else if (drCr !== "DR") {
+      sumI += Math.abs(igst);
+      sumC += Math.abs(cgst);
+      sumS += Math.abs(sgst);
+      sumCs += Math.abs(cess);
+    }
+  }
+
+  // Prefer official Closing Balance columns if present; else sum of CR/inflow rows
+  const summaryMatrix: GstTaxHeadMatrix =
+    lastBalI !== null || lastBalC !== null || lastBalS !== null
+      ? {
+          igst: round2(lastBalI ?? 0),
+          cgst: round2(lastBalC ?? 0),
+          sgst: round2(lastBalS ?? 0),
+          cess: round2(lastBalCs ?? 0),
+        }
+      : { igst: round2(sumI), cgst: round2(sumC), sgst: round2(sumS), cess: round2(sumCs) };
+
+  return { entries, summaryMatrix, detectedPeriod };
 }

@@ -24,6 +24,7 @@ import {
 import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 import { VoucherAlterationModal } from "./VoucherAlterationModal";
 import { GstMlExceptionsPanel } from "./GstMlExceptionsPanel";
+import { GstElectronicLedgersImportCard } from "./GstElectronicLedgersImportCard";
 import {
   predictReconFieldsToHighlight,
   type ReconAlterHighlight,
@@ -2508,6 +2509,16 @@ export function GstReconCockpit({
           )}
         </div>
       )}
+
+      {/* 5-Ledger GST Electronic Ledgers Import & Portal Reconciliation (Credit, Cash, Liability, Reversal, RCM) */}
+      <GstElectronicLedgersImportCard
+        tenantId={tenantId}
+        entityId={entityId}
+        activePeriod={periodFilter !== "ALL" ? periodFilter : retPeriod}
+        gstr3bSummaries={gstr3bSummaries}
+        onStatus={onStatus}
+        onError={onError}
+      />
 
       {/* GSTR-9 & GSTR-9C Annual Architecture */}
       {returnType === "GSTR9_9C" && gstr9And9c && (
