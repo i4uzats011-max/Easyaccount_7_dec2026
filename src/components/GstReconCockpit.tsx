@@ -29,6 +29,9 @@ import { formatDateDdMmYy } from "@/lib/date-format";
 
 function suggestGstSyncFix(note: string, period: string): string {
   const s = (note || "").toLowerCase();
+  if (s.includes("deactivat")) {
+    return "Your GSP API provider account (or client subscription) is DEACTIVATED at the provider (check API Key Profile / Sandbox / WhiteBooks / MasterGST billing & account status). Reactivate it, or upload official Portal JSON via 'Import JSON'.";
+  }
   if (s.includes("doesnt match with session") || s.includes("doesn't match with session")) {
     return "Active OTP session belongs to a DIFFERENT GSTIN. Click 'Connect OTP' for this exact company GSTIN, verify OTP, then retry.";
   }
@@ -585,8 +588,10 @@ export function GstReconCockpit({
           const errStatus = res && typeof res.__gspStatus === "number" ? res.__gspStatus : 0;
           if (!res || errMsg) {
             const detail = errMsg || "No response";
+            const isAccountDeactivated = /deactivat|account\s+disabled|subscription\s+expired/i.test(detail);
             const isGstinSessionMismatch = /doesn'?t match with session|gstin.*session/i.test(detail);
             const isFatalAuth =
+              isAccountDeactivated ||
               isGstinSessionMismatch ||
               errStatus === 401 ||
               errStatus === 403 ||
@@ -594,9 +599,11 @@ export function GstReconCockpit({
             skipCount += 1;
             setBulkResults((prev) => [...prev, { period: p, action: item.label, ok: false, note: detail }]);
             if (isFatalAuth) {
-              haltedReason = isGstinSessionMismatch
-                ? `Stopped at ${p} (${item.label}): Active OTP session is for a different GSTIN — click 'Connect OTP' for ${gstin || entityName} first.`
-                : `Auth/OTP needed at ${p} (${item.label}): ${detail}`;
+              haltedReason = isAccountDeactivated
+                ? `GSP Account Deactivated at ${p} (${item.label}): "${detail}" — Reactivate your GSP API account/plan in API Key Profile (or provider dashboard), or upload offline Portal JSON via 'Import JSON'.`
+                : isGstinSessionMismatch
+                  ? `Stopped at ${p} (${item.label}): Active OTP session is for a different GSTIN — click 'Connect OTP' for ${gstin || entityName} first.`
+                  : `Auth/OTP needed at ${p} (${item.label}): ${detail}`;
               break;
             }
             // Non-auth period error (e.g. old period >3y / not filed / no data) — skip cleanly and continue next month!
@@ -643,7 +650,9 @@ export function GstReconCockpit({
       await onRefreshWorkspace();
       setBulkProgressPct(100);
       if (haltedReason) {
-        onStatus(`${haltedReason} Completed ${okCount}/${totalSteps} call(s), skipped ${skipCount}, cached ${cachedCount} portal row(s).`);
+        onError(`${haltedReason} (Completed ${okCount}/${totalSteps} call(s), skipped ${skipCount}, cached ${cachedCount} portal row(s).)`);
+      } else if (okCount === 0 && skipCount > 0) {
+        onError(`Sync finished with 0/${totalSteps} successful calls (${skipCount} error/skipped). Check Sync Log CSV or use 'Import JSON'.`);
       } else {
         const labelPrefix = periodsToSync.length === 1 ? `Period ${mmYyyyToLabel(periodsToSync[0]) || periodsToSync[0]} sync done` : "Multi-period API sync done";
         onStatus(`${labelPrefix}: ${okCount}/${totalSteps} OK${skipCount > 0 ? `, ${skipCount} skipped/no data` : ""}, cached ${cachedCount} portal row(s) ✓`);
