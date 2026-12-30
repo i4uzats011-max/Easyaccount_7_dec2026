@@ -87,7 +87,7 @@ import { downloadNicEwayJsonBlob, stripBoeDescPrefix } from "@/lib/eway-period-j
 import { InvoiceLivePreview } from "./InvoiceLivePreview";
 import { MyBillBookInvoiceCanvas } from "./MyBillBookInvoiceCanvas";
 import { EwayBillPopupModal } from "./EwayBillPopupModal";
-import { MasterDocumentsModal } from "./MasterDocumentsModal";
+import { MASTER_DOC_PRESET_LABELS, MasterDocumentsModal } from "./MasterDocumentsModal";
 import { PackingListModal } from "./PackingListModal";
 import {
   ExpenseMonthlyAndSharePanel,
@@ -2592,6 +2592,8 @@ export function SalesInvoiceStudio({
   const [showNewPartyModal, setShowNewPartyModal] = useState(false);
   const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
   const [showPartyDocsModal, setShowPartyDocsModal] = useState(false);
+  const [pendingPartyDocs, setPendingPartyDocs] = useState<Array<{ docLabel: string; file: File }>>([]);
+  const [pendingPartyDocLabel, setPendingPartyDocLabel] = useState<string>("GST Certificate");
   const [newPartyName, setNewPartyName] = useState("");
   const [newPartyCode, setNewPartyCode] = useState("");
   const [newPartyCodeCustom, setNewPartyCodeCustom] = useState(false);
@@ -5051,6 +5053,21 @@ export function SalesInvoiceStudio({
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error ?? "Party save failed");
+      let attachedDocCount = 0;
+      if (json.party?.id && pendingPartyDocs.length > 0) {
+        for (const item of pendingPartyDocs) {
+          const fd = new FormData();
+          fd.append("tenantId", tenantId);
+          if (currentEntity?.id) fd.append("entityId", currentEntity.id);
+          fd.append("masterKind", "PARTY");
+          fd.append("masterId", json.party.id);
+          fd.append("docLabel", item.docLabel || "KYC Document");
+          fd.append("file", item.file);
+          const dr = await fetch("/api/accounting/master-docs", { method: "POST", body: fd }).catch(() => null);
+          if (dr?.ok) attachedDocCount += 1;
+        }
+        setPendingPartyDocs([]);
+      }
       await onReloadWorkspace();
       selectExistingParty(json.party);
       if (newPartyAddress.trim()) setBuyerAddress(newPartyAddress.trim());
@@ -5063,7 +5080,7 @@ export function SalesInvoiceStudio({
       setEditingPartyId(null);
       setShowNewPartyModal(false);
       const savedParty = json.party as PartyProfile;
-      const partyMsg = `${isEdit ? "Updated" : "Created"} Party "${savedParty.name}"`;
+      const partyMsg = `${isEdit ? "Updated" : "Created"} Party "${savedParty.name}"${attachedDocCount > 0 ? ` • ${attachedDocCount} doc(s) attached ✓` : ""}`;
       onStatus(`${partyMsg}!`);
       dispatch(setRecentSavedIds({ partyId: savedParty.id }));
       dispatch(
@@ -19863,26 +19880,82 @@ export function SalesInvoiceStudio({
             </div>
 
             {/* Party & Ledger Document Vault (Unlimited KYC, GST Cert, PAN, Aadhaar, Agreements) */}
-            <div className="mx-4 mb-4 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <div className="min-w-0">
-                <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                  <Paperclip className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
-                  Party / Ledger Document Vault (GST Certificate, KYC, PAN, Aadhaar, Agreements)
+            <div className="mx-4 mb-4 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 space-y-2 text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                    <Paperclip className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+                    Party / Ledger Document Vault (GST Certificate, KYC, PAN, Aadhaar, Agreements)
+                  </div>
+                  <div className="text-[10px] text-slate-600">
+                    {editingPartyId
+                      ? "Attach unlimited documents anytime — stored securely on VPS disk with metadata in PostgreSQL (audit-logged add/remove)."
+                      : "Attach documents right now — they upload automatically the moment you click Save Party & Create Ledger."}
+                  </div>
                 </div>
-                <div className="text-[10px] text-slate-600">
-                  {editingPartyId
-                    ? "Attach unlimited documents anytime — stored securely on VPS disk with metadata in PostgreSQL (audit-logged add/remove)."
-                    : "Save this party first to attach unlimited GST Certificate, KYC, PAN, Aadhaar & Agreements."}
-                </div>
+                {editingPartyId && (
+                  <button
+                    type="button"
+                    onClick={() => setShowPartyDocsModal(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-[11px] font-bold text-white shrink-0"
+                  >
+                    <Paperclip className="h-3.5 w-3.5" /> Manage Documents
+                  </button>
+                )}
               </div>
-              {editingPartyId && (
-                <button
-                  type="button"
-                  onClick={() => setShowPartyDocsModal(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-[11px] font-bold text-white shrink-0"
-                >
-                  <Paperclip className="h-3.5 w-3.5" /> Manage Documents
-                </button>
+              {!editingPartyId && (
+                <div className="space-y-1.5 pt-1 border-t border-emerald-200/70">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={pendingPartyDocLabel}
+                      onChange={(e) => setPendingPartyDocLabel(e.target.value)}
+                      className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold"
+                    >
+                      {MASTER_DOC_PRESET_LABELS.map((lbl) => (
+                        <option key={lbl} value={lbl}>
+                          {lbl}
+                        </option>
+                      ))}
+                      <option value="Other Document">Other Document</option>
+                    </select>
+                    <input
+                      type="file"
+                      multiple
+                      accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.doc,.docx,.xls,.xlsx,.csv,.txt,.xml,.json"
+                      onChange={(e) => {
+                        const list = Array.from(e.target.files ?? []);
+                        if (list.length > 0) {
+                          setPendingPartyDocs((prev) => [
+                            ...prev,
+                            ...list.map((file) => ({ docLabel: pendingPartyDocLabel, file })),
+                          ]);
+                          e.target.value = "";
+                        }
+                      }}
+                      className="text-[11px] max-w-[230px]"
+                    />
+                  </div>
+                  {pendingPartyDocs.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {pendingPartyDocs.map((d, idx) => (
+                        <span
+                          key={`${d.file.name}-${idx}`}
+                          className="inline-flex items-center gap-1 rounded-full bg-white border border-emerald-300 px-2 py-0.5 text-[10px] font-semibold text-emerald-900"
+                        >
+                          {d.docLabel}: {d.file.name}
+                          <button
+                            type="button"
+                            onClick={() => setPendingPartyDocs((prev) => prev.filter((_, i) => i !== idx))}
+                            className="text-rose-600 hover:text-rose-800"
+                            title="Remove queued file"
+                          >
+                            ✕
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
 

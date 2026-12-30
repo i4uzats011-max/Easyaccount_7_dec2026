@@ -1727,7 +1727,7 @@ export function BankStatementImportWizard({
                     ["CONFIRMED", `Confirmed (${stats.confirmedCount})`],
                     ["PENDING", `Pending (${stats.pendingCount})`],
                     ...(stats.newLedgerCount > 0 ? [["NEW_LEDGER", `New GL (${stats.newLedgerCount})`]] : []),
-                    ...(stats.duplicateCount > 0 ? [["DUPLICATE", `Possible Dup (${stats.duplicateCount})`]] : []),
+                    ...(stats.duplicateCount > 0 ? [["DUPLICATE", `Already Entered (${stats.duplicateCount})`]] : []),
                     ...(stats.issueRowsCount > 0 ? [["ISSUES", `Errors / Warnings (${stats.issueRowsCount})`]] : []),
                   ] as Array<[typeof filterMode, string]>
                 ).map(([key, label]) => (
@@ -1737,8 +1737,12 @@ export function BankStatementImportWizard({
                     onClick={() => setFilterMode(key)}
                     className={`rounded-full px-3 py-1 font-semibold border transition ${
                       filterMode === key
-                        ? "border-[#4c3cce] bg-[#4c3cce] text-white"
-                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                        ? key === "DUPLICATE"
+                          ? "border-rose-600 bg-rose-600 text-white"
+                          : "border-[#4c3cce] bg-[#4c3cce] text-white"
+                        : key === "DUPLICATE"
+                          ? "border-rose-400 bg-rose-50 text-rose-800 hover:bg-rose-100"
+                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                     }`}
                   >
                     {label}
@@ -1781,6 +1785,52 @@ export function BankStatementImportWizard({
               </div>
             </div>
 
+            {/* Red Overlapping Period / Duplicate Alert Banner */}
+            {stats.duplicateCount > 0 && (() => {
+              const dupDates = rows
+                .filter((r) => r.possibleDuplicate && /^\d{4}-\d{2}-\d{2}$/.test(r.date))
+                .map((r) => r.date)
+                .sort();
+              const periodText = dupDates.length > 0 ? `${dupDates[0]} → ${dupDates[dupDates.length - 1]}` : "this period";
+              return (
+                <div
+                  role="alert"
+                  className="rounded-xl border-2 border-rose-500 bg-rose-50 px-4 py-3 text-xs text-rose-950 flex flex-wrap items-center justify-between gap-2 shadow-sm"
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-extrabold text-rose-900">
+                        ERROR — Overlapping Period: {stats.duplicateCount} transaction(s) already entered! ({periodText})
+                      </div>
+                      <div className="text-[11px] text-rose-800">
+                        Is period ke ye transactions pehle se books mein maujood hain — sabhi ko <strong>RED</strong> mein highlight kar diya gaya hai. Duplicate posting se bachne ke liye inhein remove karein.
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setFilterMode("DUPLICATE")}
+                      className="rounded-lg border border-rose-400 bg-white px-3 py-1.5 text-[11px] font-bold text-rose-800 hover:bg-rose-100"
+                    >
+                      Show Only Red Duplicates ({stats.duplicateCount})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRows((prev) => prev.filter((r) => !r.possibleDuplicate));
+                        setFilterMode("ALL");
+                      }}
+                      className="rounded-lg bg-rose-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-rose-700"
+                    >
+                      Remove All Duplicates
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Editable Transaction Table: Date | Party Name (Predicted Ledger) | Amount | Type (Payment/Receipt) | Narration | Confirm */}
             <div className="rounded-xl border border-slate-200 overflow-x-auto bg-white">
               <table className="w-full min-w-[980px] text-xs border-collapse">
@@ -1820,11 +1870,13 @@ export function BankStatementImportWizard({
                       <tr
                         key={row.rowKey}
                         className={`align-top transition ${
-                          row.confirmed
-                            ? "bg-emerald-50/35"
-                            : err
-                              ? "bg-amber-50/35"
-                              : "hover:bg-slate-50/70"
+                          row.possibleDuplicate
+                            ? "bg-rose-100/85 border-l-4 border-l-rose-600 ring-1 ring-inset ring-rose-300"
+                            : row.confirmed
+                              ? "bg-emerald-50/35"
+                              : err
+                                ? "bg-amber-50/35"
+                                : "hover:bg-slate-50/70"
                         }`}
                       >
                         {/* Confirm Checkbox */}
@@ -2033,11 +2085,11 @@ export function BankStatementImportWizard({
                             )}
                             {row.possibleDuplicate && (
                               <span
-                                title={`Matches existing ${row.possibleDuplicate.voucherType} ${row.possibleDuplicate.voucherNumber} (${row.possibleDuplicate.postingDate}) ₹${fmtInr(row.possibleDuplicate.amount)}`}
-                                className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 font-bold text-amber-800"
+                                title={`Already entered: ${row.possibleDuplicate.voucherType} ${row.possibleDuplicate.voucherNumber} (${row.possibleDuplicate.postingDate}) ₹${fmtInr(row.possibleDuplicate.amount)}`}
+                                className="inline-flex items-center gap-1 rounded border border-rose-600 bg-rose-600 px-2 py-0.5 font-extrabold text-white"
                               >
-                                <AlertTriangle className="h-2.5 w-2.5" />
-                                Dup? {row.possibleDuplicate.voucherNumber}
+                                <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                                ALREADY ENTERED: {row.possibleDuplicate.voucherNumber} ({row.possibleDuplicate.postingDate})
                               </span>
                             )}
                             {(auditByRowKey.get(row.rowKey)?.issues ?? [])

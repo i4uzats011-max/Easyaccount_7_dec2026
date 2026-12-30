@@ -2200,6 +2200,7 @@ export async function GET(request: Request) {
       const pCond: SQL = partyFilter
         ? sql`COALESCE(NULLIF(TRIM(v.party_name), ''), '(No Party)') = ${partyFilter}`
         : sql`TRUE`;
+      const searchPat = search ? `%${search}%` : "";
       const sCond: SQL = search
         ? sql`(v.party_name ILIKE ${searchPat} OR v.party_gstin ILIKE ${searchPat} OR v.voucher_number ILIKE ${searchPat} OR v.supplier_invoice_no ILIKE ${searchPat} OR v.bill_of_entry_no ILIKE ${searchPat} OR v.voucher_type ILIKE ${searchPat})`
         : sql`TRUE`;

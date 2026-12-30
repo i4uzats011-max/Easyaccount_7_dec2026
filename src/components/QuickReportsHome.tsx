@@ -175,7 +175,7 @@ interface StockRow {
 
 interface ExcRow {
   id: string;
-  kind: "VOUCHER" | "ITEM" | "LEDGER";
+  kind: "VOUCHER" | "ITEM" | "LEDGER" | "PARTY";
   title: string;
   subText: string;
   entityCode: string;

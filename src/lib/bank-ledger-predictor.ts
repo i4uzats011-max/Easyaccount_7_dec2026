@@ -651,8 +651,12 @@ export function predictBankEntriesForEntity(params: {
       const vNarr = `${v.narration || ""} ${v.party_name || ""}`.toLowerCase();
       const refHit = refLow.length >= 6 && vNarr.includes(refLow);
       const partyHit = qPartyNorm.length >= 4 && norm(v.party_name).includes(qPartyNorm);
-      // Strict duplicate guard: require UTR/Ref match OR distinctive party name match (avoid false Dup? flags for unrelated same-day round amounts!)
-      if (refHit || partyHit) {
+      const stopWords = new Set(["neft", "rtgs", "imps", "upi", "bank", "transfer", "paid", "received", "from", "towards", "payment", "receipt", "pvt", "ltd", "the", "and", "for"]);
+      const qToks = norm(txn.narration).split(/\s+/).filter((t) => t.length >= 4 && !stopWords.has(t));
+      const vToks = new Set(norm(vNarr).split(/\s+/).filter((t) => t.length >= 4 && !stopWords.has(t)));
+      const narrOverlap = qToks.filter((t) => vToks.has(t)).length;
+      // Strict duplicate guard: require UTR/Ref match OR distinctive party name match OR exact same-day/same-amount + 2 narration tokens
+      if (refHit || partyHit || (daysApart === 0 && Math.abs(vAmt - Number(txn.amount || 0)) <= 0.01 && narrOverlap >= 2)) {
         possibleDuplicate = {
           voucherId: v.id,
           voucherNumber: v.voucher_number,

@@ -110,11 +110,32 @@ const bulkPostSchema = z.object({
   bankAccountId: z.string().uuid(),
   sourceFormat: z.string().max(32).optional().default("CSV_EXCEL"),
   companyConfirmed: z.literal(true),
+  allowDuplicates: z.boolean().optional().default(false),
   entries: z.array(bulkPostEntrySchema).min(1, "At least one bank entry is required").max(1000),
 });
 
-async function loadEntityPredictionContext(tenantId: string, entityId: string) {
-  const [entAccounts, entParties, entVouchers, mlLoaded] = await Promise.all([
+function dateRangeFromTxns(list: Array<{ date?: string }>): { minDate?: string; maxDate?: string } | undefined {
+  const ds = list
+    .map((x) => String(x.date || "").trim())
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort();
+  return ds.length > 0 ? { minDate: ds[0], maxDate: ds[ds.length - 1] } : undefined;
+}
+
+async function loadEntityPredictionContext(
+  tenantId: string,
+  entityId: string,
+  dateRange?: { minDate?: string; maxDate?: string }
+) {
+  const shiftIsoDate = (iso: string, days: number): string => {
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return iso;
+    return new Date(ms + days * 86400_000).toISOString().slice(0, 10);
+  };
+  const rangeMin = dateRange?.minDate && /^\d{4}-\d{2}-\d{2}$/.test(dateRange.minDate) ? shiftIsoDate(dateRange.minDate, -3) : "";
+  const rangeMax = dateRange?.maxDate && /^\d{4}-\d{2}-\d{2}$/.test(dateRange.maxDate) ? shiftIsoDate(dateRange.maxDate, 3) : "";
+
+  const [entAccounts, entParties, recentVouchers, rangeVouchers, mlLoaded] = await Promise.all([
     db
       .select()
       .from(chartOfAccounts)
@@ -129,13 +150,32 @@ async function loadEntityPredictionContext(tenantId: string, entityId: string) {
       .where(and(eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, entityId)))
       .orderBy(desc(vouchers.posting_date), desc(vouchers.created_at))
       .limit(600),
+    rangeMin && rangeMax
+      ? db
+          .select()
+          .from(vouchers)
+          .where(
+            and(
+              eq(vouchers.tenant_id, tenantId),
+              eq(vouchers.entity_id, entityId),
+              sql`${vouchers.posting_date} >= ${rangeMin}`,
+              sql`${vouchers.posting_date} <= ${rangeMax}`,
+              inArray(vouchers.voucher_type, ["PAYMENT", "RECEIPT", "CONTRA", "BANK", "JOURNAL"])
+            )
+          )
+      : Promise.resolve([]),
     loadBankMlStateForEntity(tenantId, entityId).catch(() => ({
       state: null,
       stats: null,
     })),
   ]);
 
-  const voucherIds = entVouchers.map((v) => v.id);
+  const vchMap = new Map<string, (typeof recentVouchers)[number]>();
+  for (const v of rangeVouchers) vchMap.set(v.id, v);
+  for (const v of recentVouchers) vchMap.set(v.id, v);
+  const entVouchers = Array.from(vchMap.values());
+
+  const voucherIds = recentVouchers.map((v) => v.id);
   const entLines =
     voucherIds.length > 0
       ? await db
@@ -282,7 +322,7 @@ export async function GET(request: Request) {
     };
   });
 
-  const ctx = await loadEntityPredictionContext(tenantId, targetEntId);
+  const ctx = await loadEntityPredictionContext(tenantId, targetEntId, dateRangeFromTxns(rawInputs));
   const predictedRows = predictBankEntriesForEntity({
     transactions: rawInputs,
     accounts: ctx.entAccounts,
@@ -577,7 +617,7 @@ export async function POST(request: Request) {
       (entityId && tenantEntities.some((e) => e.id === entityId) ? entityId : tenantEntities[0].id);
 
     const rawInputs = expandParsedTxnsToRawInputs(parsedStatement.transactions);
-    const ctx = await loadEntityPredictionContext(tenantId, fallbackEntId);
+    const ctx = await loadEntityPredictionContext(tenantId, fallbackEntId, dateRangeFromTxns(rawInputs));
     const predictedRows = predictBankEntriesForEntity({
       transactions: rawInputs,
       accounts: ctx.entAccounts,
@@ -775,7 +815,7 @@ export async function POST(request: Request) {
       .limit(1);
     if (!ent) return NextResponse.json({ error: "Company not found" }, { status: 404 });
 
-    const ctx = await loadEntityPredictionContext(tenantId, entityId);
+    const ctx = await loadEntityPredictionContext(tenantId, entityId, dateRangeFromTxns(transactions));
     const predictedRows = predictBankEntriesForEntity({
       transactions: transactions.map((t) => ({
         ...t,
@@ -933,6 +973,71 @@ export async function POST(request: Request) {
         amount: number;
       }>;
     };
+    // Server-side overlapping-period & duplicate bank entry guard (blocks re-importing already-entered transactions)
+    if (!parsed.data.allowDuplicates) {
+      const dr = dateRangeFromTxns(rows);
+      if (dr?.minDate && dr?.maxDate) {
+        const minPadded = new Date(Date.parse(dr.minDate) - 2 * 86400_000).toISOString().slice(0, 10);
+        const maxPadded = new Date(Date.parse(dr.maxDate) + 2 * 86400_000).toISOString().slice(0, 10);
+        const existingInPeriod = await db
+          .select({
+            id: vouchers.id,
+            voucher_number: vouchers.voucher_number,
+            voucher_type: vouchers.voucher_type,
+            posting_date: vouchers.posting_date,
+            party_name: vouchers.party_name,
+            narration: vouchers.narration,
+            total_amount: vouchers.total_amount,
+          })
+          .from(vouchers)
+          .where(
+            and(
+              eq(vouchers.tenant_id, tenantId),
+              eq(vouchers.entity_id, entityId),
+              eq(vouchers.status, "POSTED"),
+              inArray(vouchers.voucher_type, ["PAYMENT", "RECEIPT", "CONTRA", "BANK", "JOURNAL"]),
+              sql`${vouchers.posting_date} >= ${minPadded}`,
+              sql`${vouchers.posting_date} <= ${maxPadded}`
+            )
+          );
+        const dupConflicts: Array<{ rowNo: number; date: string; partyName: string; amount: number; existingVoucherNo: string; existingDate: string }> = [];
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i];
+          const rMs = Date.parse(r.date);
+          const refLow = (r.refNo || "").trim().toLowerCase();
+          const pNorm = normLedgerKey(r.partyName);
+          for (const v of existingInPeriod) {
+            if (Math.abs(Number(v.total_amount || 0) - r.amount) > 0.05) continue;
+            const dDiff = Math.abs(rMs - Date.parse(v.posting_date)) / 86400_000;
+            if (!Number.isFinite(dDiff) || dDiff > 2) continue;
+            const vNarr = `${v.narration || ""} ${v.party_name || ""}`.toLowerCase();
+            const refHit = refLow.length >= 6 && vNarr.includes(refLow);
+            const partyHit = pNorm.length >= 4 && normLedgerKey(v.party_name || "").includes(pNorm);
+            if (refHit || (dDiff === 0 && partyHit)) {
+              dupConflicts.push({
+                rowNo: i + 1,
+                date: r.date,
+                partyName: r.partyName,
+                amount: r.amount,
+                existingVoucherNo: v.voucher_number,
+                existingDate: v.posting_date,
+              });
+              break;
+            }
+          }
+        }
+        if (dupConflicts.length > 0) {
+          return NextResponse.json(
+            {
+              error: `Overlapping Period / Already Entered: ${dupConflicts.length} transaction(s) is period mein pehle se entered hain (e.g. Row #${dupConflicts[0].rowNo} ${dupConflicts[0].partyName} ₹${dupConflicts[0].amount.toFixed(2)} = ${dupConflicts[0].existingVoucherNo} on ${dupConflicts[0].existingDate}). Red rows ko remove karein ya override confirm karein.`,
+              duplicateRows: dupConflicts,
+            },
+            { status: 409 }
+          );
+        }
+      }
+    }
+
     try {
       result = await db.transaction(async (tx) => {
       const accountById = new Map(entAccounts.map((a) => [a.id, a]));
