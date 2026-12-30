@@ -147,6 +147,15 @@ export function DisplayMoreReportsPanel({
   onOpenSubCoReco?: () => void;
   onVoucherChanged?: (msg: string) => void;
 }) {
+  const handleUnifiedOpenVoucher = (vid: string, mode?: "view" | "alter") => {
+    if (mode === "alter" && onOpenInStudio) {
+      setOpenVoucherId(null);
+      onOpenInStudio(vid);
+      return;
+    }
+    setOpenVoucherMode(mode === "alter" ? "alter" : "view");
+    setOpenVoucherId(vid);
+  };
   const [activeId, setActiveId] = useState<string>(initialReportId || "reports_home");
   const [drillTarget, setDrillTarget] = useState<DrilldownTarget | null>(null);
   const [apiModeOverride, setApiModeOverride] = useState<string | null>(null);
@@ -871,10 +880,7 @@ export function DisplayMoreReportsPanel({
                 setApiModeOverride(null);
                 setVoucherTypeOverride(null);
               }}
-              onOpenVoucher={(vid, mode) => {
-                setOpenVoucherMode(mode === "alter" ? "alter" : "view");
-                setOpenVoucherId(vid);
-              }}
+              onOpenVoucher={(vid, mode) => handleUnifiedOpenVoucher(vid, mode)}
               onOpenStockQuery={(id, name) => {
                 setSelectedStockItemId(id);
                 setSelectedStockItemName(name);
@@ -1105,10 +1111,7 @@ export function DisplayMoreReportsPanel({
               onCloseColumnar={() => setRefreshTick((n) => n + 1)}
               hiddenKeys={hiddenKeys}
               onHideKey={(k) => setHiddenKeys((prev) => new Set([...prev, k]))}
-              onOpenVoucher={(id, mode?: "view" | "alter") => {
-                setOpenVoucherMode(mode === "alter" ? "alter" : "view");
-                setOpenVoucherId(id);
-              }}
+              onOpenVoucher={(id, mode?: "view" | "alter") => handleUnifiedOpenVoucher(id, mode)}
               onDrillGroup={(grp) => {
                 setDrillTarget({
                   sourceReport: activeEntry.label,
@@ -1211,10 +1214,7 @@ export function DisplayMoreReportsPanel({
                 setSelectedStockItemId(id);
                 setSelectedStockItemName(name);
               }}
-              onOpenVoucher={(id, mode?: "view" | "alter") => {
-                setOpenVoucherMode(mode === "alter" ? "alter" : "view");
-                setOpenVoucherId(id);
-              }}
+              onOpenVoucher={(id, mode?: "view" | "alter") => handleUnifiedOpenVoucher(id, mode)}
               onRefresh={() => setRefreshTick((n) => n + 1)}
               onStatus={(msg) => setStatusMsg(msg)}
               onDrillDown={(opts) =>
@@ -1243,10 +1243,7 @@ export function DisplayMoreReportsPanel({
                   ...opts,
                 })
               }
-              onOpenVoucher={(id, mode?: "view" | "alter") => {
-                setOpenVoucherMode(mode === "alter" ? "alter" : "view");
-                setOpenVoucherId(id);
-              }}
+              onOpenVoucher={(id, mode?: "view" | "alter") => handleUnifiedOpenVoucher(id, mode)}
               onRefresh={() => setRefreshTick((n) => n + 1)}
               onStatus={(msg) => setStatusMsg(msg)}
             />
@@ -1315,10 +1312,7 @@ export function DisplayMoreReportsPanel({
         tenantId={tenantId}
         target={drillTarget}
         onClose={() => setDrillTarget(null)}
-        onOpenVoucherId={(vid) => {
-          setOpenVoucherMode("alter");
-          setOpenVoucherId(vid);
-        }}
+        onOpenVoucherId={(vid) => handleUnifiedOpenVoucher(vid, "alter")}
         onVoucherMutated={(msg) => {
           setStatusMsg(msg);
           setRefreshTick((n) => n + 1);

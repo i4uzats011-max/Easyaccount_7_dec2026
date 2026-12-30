@@ -2417,6 +2417,11 @@ export function SalesInvoiceStudio({
   } | null>(null);
   const [ewbResult, setEwbResult] = useState<string | null>(null);
   const [ewbError, setEwbError] = useState<string | null>(null);
+  const [savedOfficialEwbPdf, setSavedOfficialEwbPdf] = useState<{
+    id: string;
+    url: string;
+    fileName: string;
+  } | null>(null);
   const [uploadFiles, setUploadFiles] = useState<FileList | null>(null);
   const [shareDocName, setShareDocName] = useState("");
   const [shareDocUrl, setShareDocUrl] = useState("");
@@ -9435,6 +9440,7 @@ export function SalesInvoiceStudio({
         body: JSON.stringify({
           action: "ewaybill_generate",
           entityId: currentEntity.id,
+          voucherId: savedInvoice?.id ?? alteringVoucher?.id ?? undefined,
           gstin: (currentEntity.gstin || consigneeGstin || "").trim().toUpperCase(),
           testMode: isTest,
           partAOnly: isPartAOnlySubmit,
@@ -9579,10 +9585,17 @@ export function SalesInvoiceStudio({
           `GSP portal responded without an E-Way Bill number${respHint}. Verify GSP credentials / Part-A details and retry — no fake EWB number was saved.`
         );
       }
+      if (json.officialPdfSaved && json.savedFileUrl && json.savedAttachmentId) {
+        setSavedOfficialEwbPdf({
+          id: String(json.savedAttachmentId),
+          url: String(json.savedFileUrl),
+          fileName: String(json.savedFileName || `Official_NIC_EWB_${ewbNo}.pdf`),
+        });
+      }
       setEwbResult(
         `${json.recoveredFromDuplicate ? "Recovered existing" : json.partAOnly ? "Part-A E-Way Bill Generated (Transporter ID)" : "E-Way Bill Generated"}: ${ewbNo}${
           json.resolvedDistanceKm ? ` (${json.resolvedDistanceKm} km)` : ""
-        }`
+        }${json.officialPdfSaved ? " • Original NIC PDF saved in DB ✓" : ""}`
       );
       setScannedEwayBillNo(ewbNo);
 
@@ -23797,6 +23810,13 @@ export function SalesInvoiceStudio({
         irnAckDate={savedInvoice?.irn_ack_date || (alteringVoucher as { irn_ack_date?: string } | null)?.irn_ack_date || ""}
         irnSignedQr={(savedInvoice as { irn_signed_qr?: string } | null)?.irn_signed_qr || (alteringVoucher as { irn_signed_qr?: string } | null)?.irn_signed_qr || ""}
         entityId={currentEntity?.id}
+        voucherId={savedInvoice?.id ?? alteringVoucher?.id ?? undefined}
+        savedOfficialEwbPdfUrl={savedOfficialEwbPdf?.url}
+        savedOfficialEwbPdfName={savedOfficialEwbPdf?.fileName}
+        onOfficialEwbPdfSaved={(info) => {
+          setSavedOfficialEwbPdf(info);
+          void onReloadWorkspace();
+        }}
         voucherType={alteringVoucher?.voucher_type || voucherType}
         isImportBoe={!isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))}
         boeDocNo={boeNumber || alteringVoucher?.bill_of_entry_no || savedInvoice?.bill_of_entry_no || ""}

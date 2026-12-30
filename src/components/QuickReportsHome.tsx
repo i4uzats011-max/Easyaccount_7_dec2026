@@ -40,6 +40,7 @@ interface HomeStats {
     missingGstin: number;
     missingSupplierInv: number;
     uncertainGst: number;
+    docNotLinked?: number;
     optional: number;
     cancelled: number;
     postDated: number;
@@ -184,6 +185,7 @@ interface ExcRow {
 
 const EXCEPTION_META: Array<{ key: string; label: string; desc: string; tone: "rose" | "amber" | "slate" }> = [
   { key: "negative_stock", label: "Negative Stock", desc: "Items with qty < 0", tone: "rose" },
+  { key: "doc_not_linked", label: "Document Not Linked", desc: "Non-Sales / Non-Bank entries missing attachment", tone: "rose" },
   { key: "negative_ledgers", label: "Negative Cash / Bank", desc: "Credit cash or bank balance", tone: "rose" },
   { key: "missing_eway", label: "Missing e-Way Bill", desc: "Sales/Purchase ≥ ₹50,000", tone: "amber" },
   { key: "missing_gstin", label: "Missing Party GSTIN", desc: "Taxable GST bills without GSTIN", tone: "amber" },
@@ -1071,12 +1073,13 @@ export function QuickReportsHome({
 
           {/* Live Health Breakdown Row */}
           {homeStats && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
               {[
                 { label: "Total Vouchers", val: homeStats.vouchers.totalAllTime, color: "text-slate-900" },
                 { label: "Posted in Period", val: homeStats.vouchers.postedInPeriod, color: "text-[#4c3cce]" },
                 { label: "Missing e-Way", val: homeStats.exceptions.missingEway, color: homeStats.exceptions.missingEway > 0 ? "text-amber-700" : "text-emerald-700" },
                 { label: "Missing GSTIN", val: homeStats.exceptions.missingGstin, color: homeStats.exceptions.missingGstin > 0 ? "text-amber-700" : "text-emerald-700" },
+                { label: "Doc Not Linked", val: homeStats.exceptions.docNotLinked ?? 0, color: (homeStats.exceptions.docNotLinked ?? 0) > 0 ? "text-rose-700" : "text-emerald-700" },
                 { label: "Uncertain GST", val: homeStats.exceptions.uncertainGst, color: homeStats.exceptions.uncertainGst > 0 ? "text-rose-700" : "text-emerald-700" },
                 { label: "Neg. Cash/Bank", val: homeStats.exceptions.negativeLedgers, color: homeStats.exceptions.negativeLedgers > 0 ? "text-rose-700" : "text-emerald-700" },
               ].map((k) => (

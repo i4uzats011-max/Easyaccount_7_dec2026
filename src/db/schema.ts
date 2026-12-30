@@ -717,6 +717,28 @@ export const voucherAttachments = pgTable("voucher_attachments", {
 });
 
 /**
+ * Unlimited Master Document Vault for Ledger & Party Masters (KYC, GST Cert, PAN, Aadhaar, Agreements, etc.)
+ * Metadata lives in PostgreSQL; binary files live safely on VPS disk (`VPS_STORAGE_DIR` / `storage/uploads`).
+ */
+export const masterDocuments = pgTable("master_documents", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenant_id: uuid("tenant_id")
+    .notNull()
+    .references(() => tenants.id, { onDelete: "cascade" }),
+  entity_id: uuid("entity_id").references(() => entities.id, { onDelete: "set null" }),
+  master_kind: text("master_kind").notNull(), // LEDGER | PARTY
+  master_id: uuid("master_id").notNull(),
+  doc_label: text("doc_label").notNull().default("Document"),
+  file_name: text("file_name").notNull(),
+  mime_type: text("mime_type").notNull().default("application/octet-stream"),
+  file_size: bigint("file_size", { mode: "number" }).notNull().default(0),
+  provider: text("provider").notNull().default("VPS_SERVER"),
+  storage_path: text("storage_path").notNull(),
+  uploaded_by: text("uploaded_by").notNull().default(""),
+  created_at: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
  * Reference-Only Formatted JSON Archive for ALL Imported Docs (BOE, Commercial Invoice, Packing List, Other Invoices).
  * Confirmed accounting entries live in ACID PostgreSQL tables (vouchers, journal_lines, voucher_inventory_lines).
  */
@@ -1365,6 +1387,7 @@ export type BankAllocation = typeof bankAllocations.$inferSelect;
 export type GstPortalRecord = typeof gstPortalRecords.$inferSelect;
 export type CloudStorageConnection = typeof cloudStorageConnections.$inferSelect;
 export type VoucherAttachment = typeof voucherAttachments.$inferSelect;
+export type MasterDocument = typeof masterDocuments.$inferSelect;
 export type ImportDocumentArchive = typeof importDocumentArchives.$inferSelect;
 export type TdsChallan = typeof tdsChallans.$inferSelect;
 export type Employee = typeof employees.$inferSelect;

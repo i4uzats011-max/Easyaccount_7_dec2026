@@ -135,6 +135,10 @@ export interface EwayBillPopupModalProps {
   onClose: () => void;
   // Import BOE E-Way JSON Overrides & Live Portal Actions (Official PDF / Details / Extend / Cancel)
   entityId?: string;
+  voucherId?: string;
+  savedOfficialEwbPdfUrl?: string;
+  savedOfficialEwbPdfName?: string;
+  onOfficialEwbPdfSaved?: (info: { id: string; url: string; fileName: string }) => void;
   voucherType?: string;
   isImportBoe?: boolean;
   boeDocNo?: string;
@@ -426,8 +430,15 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
     const json = await callPortalAction("ewaybill_pdf", {
       ewaybillNo: cleanEwb || "351000000123",
       printType,
+      ...(props.voucherId ? { voucherId: props.voucherId } : {}),
     });
     if (!json) return;
+    const savedUrl = String(json.savedFileUrl || "").trim();
+    const savedId = String(json.savedAttachmentId || "").trim();
+    const savedName = String(json.savedFileName || "").trim();
+    if (savedUrl && savedId) {
+      props.onOfficialEwbPdfSaved?.({ id: savedId, url: savedUrl, fileName: savedName || `Official_NIC_EWB_${cleanEwb}_${printType}.pdf` });
+    }
     const b64 = String(json.pdfBase64 || "").trim();
     if (!b64) {
       setPortalErr("Portal did not return PDF bytes. Verify credentials & E-Way Bill No.");
@@ -446,7 +457,11 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1500);
-      setPortalMsg(`Downloaded Official NIC E-Way Bill PDF (${printType}) ✓`);
+      setPortalMsg(
+        savedUrl
+          ? `Downloaded & saved original NIC E-Way Bill PDF in database (${savedName || printType}) ✓`
+          : `Downloaded Official NIC E-Way Bill PDF (${printType}) ✓`
+      );
     } catch {
       setPortalErr("Could not decode PDF bytes from portal response.");
     }
@@ -1027,6 +1042,22 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
               <div className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-950">
                 Fetch Official Original E-Way Bill PDF &amp; Live Portal Record (NIC / GSP)
               </div>
+              {props.savedOfficialEwbPdfUrl && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-400 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-950">
+                  <span className="inline-flex items-center gap-1.5 font-bold">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" />
+                    Official Portal EWB PDF Saved in DB ✓ — {props.savedOfficialEwbPdfName || "Original NIC PDF"}
+                  </span>
+                  <a
+                    href={props.savedOfficialEwbPdfUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-[10.5px] font-bold text-white hover:bg-emerald-500"
+                  >
+                    <FileDown className="h-3 w-3" /> Open / Download Original PDF
+                  </a>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
@@ -1071,7 +1102,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                 </pre>
               )}
               <div className="text-[10.5px] text-slate-600">
-                Calls official <code>POST /v1/ewaybill/pdf</code> (`format: &quot;base64&quot;`) &amp; <code>/v1/ewaybill/details</code> so you get the genuine government printout directly from NIC (with QR, validity &amp; status).
+                Calls official <code>POST /v1/ewaybill/pdf</code> (`format: &quot;base64&quot;`) &amp; <code>/v1/ewaybill/details</code> so you get the genuine government printout directly from NIC — automatically archived inside VPS storage &amp; PostgreSQL <code>voucher_attachments</code> alongside this voucher so it never mismatches system PDFs.
               </div>
             </div>
           )}

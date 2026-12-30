@@ -27,6 +27,7 @@ import {
   Menu,
   Newspaper,
   Package,
+  Paperclip,
   Plus,
   Receipt,
   RefreshCw,
@@ -72,6 +73,7 @@ import { authClient } from "@/lib/auth/client";
 import { ChangePasswordControl } from "@/components/ChangePasswordModal";
 import { VoucherAlterationModal } from "@/components/VoucherAlterationModal";
 import { UserAccessManagerCard } from "@/components/UserAccessManagerCard";
+import { MASTER_DOC_PRESET_LABELS, MasterDocumentsModal } from "@/components/MasterDocumentsModal";
 import {
   parseEntityFeatures,
   requiresMandatoryEditLog,
@@ -720,6 +722,9 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [ledgerEffectiveFrom, setLedgerEffectiveFrom] = useState("2026-04-01");
   const [ledgerGroupOfCompany, setLedgerGroupOfCompany] = useState("");
   const [groupOfCompanyTags, setGroupOfCompanyTags] = useState<Record<string, string>>({});
+  const [pendingLedgerDocs, setPendingLedgerDocs] = useState<Array<{ docLabel: string; file: File }>>([]);
+  const [pendingDocLabel, setPendingDocLabel] = useState<string>("GST Certificate");
+  const [ledgerDocModal, setLedgerDocModal] = useState<{ kind: "LEDGER" | "PARTY"; id: string; name: string } | null>(null);
 
   useEffect(() => {
     const tId = data.activeTenant?.id;
@@ -740,6 +745,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     async (v: Voucher) => {
       const tId = data.activeTenant?.id;
       setSelectedVoucher(v);
+      // Payment / Receipt / Contra / Bank vouchers use the Payment/Receipt alteration modal (not Sales/Purchase Invoice Studio)
+      if (["PAYMENT", "RECEIPT", "CONTRA", "BANK"].includes(String(v.voucher_type || "").toUpperCase())) {
+        setRecentInspectModal({ voucherId: v.id, mode: "alter" });
+        return;
+      }
+      if (activeTab !== "vouchers") {
+        prevTabForStudioRef.current = activeTab;
+      }
       setVoucherEntityId(v.entity_id);
       const mappedType: "SALES" | "PURCHASE" | "CREDIT_NOTE" | "DEBIT_NOTE" | "JOURNAL" | "MANUFACTURING" =
         v.voucher_type === "PURCHASE" || v.voucher_type === "EXPENSE"
@@ -778,7 +791,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         // fallback to cached lines
       }
     },
-    [data.activeTenant?.id, data.workspace?.voucherInventoryLines, data.workspace?.journalLines]
+    [activeTab, data.activeTenant?.id, data.workspace?.voucherInventoryLines, data.workspace?.journalLines]
   );
 
   // Server-side paginated Sales & Purchase list loader (covers all 20,000+ vouchers & Stock Item summaries)
@@ -1800,11 +1813,26 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         });
       }
       setEditingLedgerId(null);
+      let uploadedDocCount = 0;
+      if (json.account?.id && pendingLedgerDocs.length > 0) {
+        for (const item of pendingLedgerDocs) {
+          const fd = new FormData();
+          fd.append("tenantId", data.activeTenant.id);
+          fd.append("entityId", currentVoucherEntity.id);
+          fd.append("masterKind", "LEDGER");
+          fd.append("masterId", json.account.id);
+          fd.append("docLabel", item.docLabel || "KYC Document");
+          fd.append("file", item.file);
+          const docRes = await fetch("/api/accounting/master-docs", { method: "POST", body: fd }).catch(() => null);
+          if (docRes?.ok) uploadedDocCount += 1;
+        }
+        setPendingLedgerDocs([]);
+      }
       setLedgerName("");
       setLedgerCode("");
       setLedgerGroupOfCompany("");
       setLedgerEffectiveFrom(defaultBooksDate);
-      const ledgerMsg = `${isEdit ? "Updated" : "Created"} Ledger "${json.account.name}" (${json.account.gl_code}) • Effective: ${json.account.effective_from || defaultBooksDate}`;
+      const ledgerMsg = `${isEdit ? "Updated" : "Created"} Ledger "${json.account.name}" (${json.account.gl_code}) • Effective: ${json.account.effective_from || defaultBooksDate}${uploadedDocCount > 0 ? ` • ${uploadedDocCount} doc(s) attached ✓` : ""}`;
       setStatusBanner(ledgerMsg);
       dispatch(
         notifySaveSuccess({
@@ -5192,6 +5220,74 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       </button>
                     )}
                   </div>
+                  <div className="sm:col-span-6 rounded-lg border border-indigo-200/80 bg-indigo-50/40 px-3 py-2 flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="inline-flex items-center gap-1 font-bold text-[#4c3cce]">
+                      <Paperclip className="h-3.5 w-3.5" /> Attach KYC / GST / PAN / Aadhaar (Optional — Unlimited):
+                    </span>
+                    <select
+                      value={pendingDocLabel}
+                      onChange={(e) => setPendingDocLabel(e.target.value)}
+                      className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold"
+                    >
+                      {MASTER_DOC_PRESET_LABELS.map((lbl) => (
+                        <option key={lbl} value={lbl}>
+                          {lbl}
+                        </option>
+                      ))}
+                      <option value="Other Document">Other Document</option>
+                    </select>
+                    <input
+                      type="file"
+                      multiple
+                      accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.doc,.docx,.xls,.xlsx,.csv,.txt,.xml,.json"
+                      onChange={(e) => {
+                        const list = Array.from(e.target.files ?? []);
+                        if (list.length > 0) {
+                          setPendingLedgerDocs((prev) => [
+                            ...prev,
+                            ...list.map((file) => ({ docLabel: pendingDocLabel, file })),
+                          ]);
+                          e.target.value = "";
+                        }
+                      }}
+                      className="text-[11px] max-w-[210px]"
+                    />
+                    {pendingLedgerDocs.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 w-full pt-1">
+                        {pendingLedgerDocs.map((d, idx) => (
+                          <span
+                            key={`${d.file.name}-${idx}`}
+                            className="inline-flex items-center gap-1 rounded-full bg-white border border-indigo-200 px-2 py-0.5 text-[10px] font-semibold text-indigo-900"
+                          >
+                            {d.docLabel}: {d.file.name}
+                            <button
+                              type="button"
+                              onClick={() => setPendingLedgerDocs((prev) => prev.filter((_, i) => i !== idx))}
+                              className="text-rose-600 hover:text-rose-800"
+                              title="Remove queued file"
+                            >
+                              ✕
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {editingLedgerId && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLedgerDocModal({
+                            kind: "LEDGER",
+                            id: editingLedgerId,
+                            name: ledgerName || "Ledger",
+                          })
+                        }
+                        className="ml-auto inline-flex items-center gap-1 rounded border border-[#4c3cce] bg-white px-2.5 py-1 text-[10.5px] font-bold text-[#4c3cce] hover:bg-indigo-100"
+                      >
+                        <Paperclip className="h-3 w-3" /> Manage Saved Docs
+                      </button>
+                    )}
+                  </div>
                 </form>
 
                 <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -5290,6 +5386,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                                 className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-semibold text-[#4c3cce] hover:bg-indigo-100"
                               >
                                 View Ledger
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setLedgerDocModal({ kind: "LEDGER", id: a.id, name: a.name })}
+                                className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-800 hover:bg-emerald-100"
+                                title="Attach, view, or remove KYC / GST / PAN / Aadhaar documents anytime"
+                              >
+                                <Paperclip className="h-3 w-3" /> Docs
                               </button>
                               <button
                                 type="button"
@@ -8853,6 +8957,19 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         </div>
         );
       })()}
+
+      {ledgerDocModal && data.activeTenant && (
+        <MasterDocumentsModal
+          tenantId={data.activeTenant.id}
+          entityId={currentVoucherEntity?.id ?? null}
+          masterKind={ledgerDocModal.kind}
+          masterId={ledgerDocModal.id}
+          masterName={ledgerDocModal.name}
+          onClose={() => setLedgerDocModal(null)}
+          onStatus={(msg) => setStatusBanner(msg)}
+          onError={(msg) => setErrorBanner(msg)}
+        />
+      )}
 
       {recentInspectModal && data.activeTenant && (
         <VoucherAlterationModal

@@ -886,7 +886,19 @@ export function VoucherAlterationModal({
               </button>
               <button
                 type="button"
-                onClick={() => setModalMode("alter")}
+                onClick={() => {
+                  const vt = String(v?.voucher_type || "").toUpperCase();
+                  if (
+                    onOpenInStudio &&
+                    v &&
+                    ["SALES", "PURCHASE", "EXPENSE", "CREDIT_NOTE", "DEBIT_NOTE", "JOURNAL", "MANUFACTURING"].includes(vt)
+                  ) {
+                    onClose();
+                    onOpenInStudio(v.id);
+                    return;
+                  }
+                  setModalMode("alter");
+                }}
                 className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
                   !isReadOnly ? "bg-amber-400 text-slate-950" : "text-slate-300 hover:text-white"
                 }`}

@@ -279,6 +279,26 @@ export async function ensureErpSchemaReady() {
         CREATE INDEX IF NOT EXISTS idx_items_hsn_trgm ON inventory_items USING gin (hsn_code gin_trgm_ops);
         CREATE INDEX IF NOT EXISTS idx_vouchers_party_trgm ON vouchers USING gin (party_name gin_trgm_ops);
         CREATE INDEX IF NOT EXISTS idx_vouchers_vchno_trgm ON vouchers USING gin (voucher_number gin_trgm_ops);
+
+        CREATE TABLE IF NOT EXISTS master_documents (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+          entity_id uuid REFERENCES entities(id) ON DELETE SET NULL,
+          master_kind text NOT NULL,
+          master_id uuid NOT NULL,
+          doc_label text NOT NULL DEFAULT 'Document',
+          file_name text NOT NULL,
+          mime_type text NOT NULL DEFAULT 'application/octet-stream',
+          file_size bigint NOT NULL DEFAULT 0,
+          provider text NOT NULL DEFAULT 'VPS_SERVER',
+          storage_path text NOT NULL,
+          uploaded_by text NOT NULL DEFAULT '',
+          created_at timestamptz NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS idx_master_docs_tenant_target
+          ON master_documents (tenant_id, master_kind, master_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_voucher_attachments_tenant_voucher
+          ON voucher_attachments (tenant_id, voucher_id);
       `);
     } catch (rbacTrgmErr) {
       console.warn("[ensureErpSchemaReady audit/trgm optional skip]", rbacTrgmErr instanceof Error ? rbacTrgmErr.message : rbacTrgmErr);
@@ -697,6 +717,23 @@ export async function ensureErpSchemaReady() {
         created_at timestamptz NOT NULL DEFAULT now()
       );
       CREATE INDEX IF NOT EXISTS idx_sh_hist_tenant_entity ON shareholding_pattern_history (tenant_id, entity_id, created_at DESC);
+      CREATE TABLE IF NOT EXISTS master_documents (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        entity_id uuid REFERENCES entities(id) ON DELETE SET NULL,
+        master_kind text NOT NULL,
+        master_id uuid NOT NULL,
+        doc_label text NOT NULL DEFAULT 'Document',
+        file_name text NOT NULL,
+        mime_type text NOT NULL DEFAULT 'application/octet-stream',
+        file_size bigint NOT NULL DEFAULT 0,
+        provider text NOT NULL DEFAULT 'VPS_SERVER',
+        storage_path text NOT NULL,
+        uploaded_by text NOT NULL DEFAULT '',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE INDEX IF NOT EXISTS idx_master_docs_tenant_target
+        ON master_documents (tenant_id, master_kind, master_id, created_at DESC);
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS public_share_id text NOT NULL DEFAULT '';
       CREATE UNIQUE INDEX IF NOT EXISTS idx_vouchers_public_share_id ON vouchers (public_share_id) WHERE public_share_id <> '';
       ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS audit_status text NOT NULL DEFAULT 'NOT_VERIFIED';
@@ -1142,6 +1179,26 @@ export async function ensureErpSchemaReady() {
         CREATE INDEX IF NOT EXISTS idx_items_hsn_trgm ON inventory_items USING gin (hsn_code gin_trgm_ops);
         CREATE INDEX IF NOT EXISTS idx_vouchers_party_trgm ON vouchers USING gin (party_name gin_trgm_ops);
         CREATE INDEX IF NOT EXISTS idx_vouchers_vchno_trgm ON vouchers USING gin (voucher_number gin_trgm_ops);
+
+        CREATE TABLE IF NOT EXISTS master_documents (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+          entity_id uuid REFERENCES entities(id) ON DELETE SET NULL,
+          master_kind text NOT NULL,
+          master_id uuid NOT NULL,
+          doc_label text NOT NULL DEFAULT 'Document',
+          file_name text NOT NULL,
+          mime_type text NOT NULL DEFAULT 'application/octet-stream',
+          file_size bigint NOT NULL DEFAULT 0,
+          provider text NOT NULL DEFAULT 'VPS_SERVER',
+          storage_path text NOT NULL,
+          uploaded_by text NOT NULL DEFAULT '',
+          created_at timestamptz NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS idx_master_docs_tenant_target
+          ON master_documents (tenant_id, master_kind, master_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_voucher_attachments_tenant_voucher
+          ON voucher_attachments (tenant_id, voucher_id);
       `);
     } catch (rbacTrgmErr) {
       console.warn("[ensureErpSchemaReady audit/trgm optional skip]", rbacTrgmErr instanceof Error ? rbacTrgmErr.message : rbacTrgmErr);

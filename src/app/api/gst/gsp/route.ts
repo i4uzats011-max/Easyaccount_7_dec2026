@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
-import { db, entities } from "@/db";
+import crypto from "node:crypto";
+import { and, eq } from "drizzle-orm";
+import { db, entities, voucherAttachments, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
+import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { requireSessionUser } from "@/lib/auth/server";
+import { saveFileToVpsStorage } from "@/lib/byos";
 import { decryptSecret } from "@/lib/crypto";
 import {
   getCachedUdyamProfile,
@@ -47,6 +50,130 @@ function todayDmyIst(): string {
   return `${String(ist.getUTCDate()).padStart(2, "0")}/${String(ist.getUTCMonth() + 1).padStart(2, "0")}/${ist.getUTCFullYear()}`;
 }
 
+function extractGspPdfBase64(data: unknown): string {
+  if (!data || typeof data !== "object") return "";
+  const rec = data as Record<string, unknown>;
+  const inner = rec.data && typeof rec.data === "object" ? (rec.data as Record<string, unknown>) : null;
+  const raw = String(
+    rec.pdf_base64 ?? rec.pdfBase64 ?? rec.pdf ?? inner?.pdf_base64 ?? inner?.pdfBase64 ?? inner?.pdf ?? ""
+  ).trim();
+  return raw.replace(/^data:application\/pdf;base64,/i, "").trim();
+}
+
+async function persistOfficialEwbPdfToDb(params: {
+  tenantId: string;
+  entityId: string;
+  voucherId: string;
+  ewayBillNo: string;
+  printType: "regular" | "detailed";
+  pdfBase64: string;
+  actorUserId: string;
+  actorEmail: string;
+  restrictedEntityId?: string | null;
+}): Promise<{ id: string; url: string; fileName: string; fileSize: number } | null> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(params.voucherId)) {
+    return null;
+  }
+  const cleanB64 = params.pdfBase64.replace(/^data:application\/pdf;base64,/i, "").trim();
+  if (!cleanB64) return null;
+  const bytes = Buffer.from(cleanB64, "base64");
+  if (bytes.length < 64 || bytes.length > 15 * 1024 * 1024) return null;
+  // Require valid PDF header (%PDF) so we never save HTML/JSON error text as an official E-Way Bill PDF
+  if (bytes.subarray(0, 4).toString("ascii") !== "%PDF") return null;
+
+  const [vch] = await db
+    .select({
+      id: vouchers.id,
+      tenant_id: vouchers.tenant_id,
+      entity_id: vouchers.entity_id,
+      voucher_number: vouchers.voucher_number,
+      party_name: vouchers.party_name,
+    })
+    .from(vouchers)
+    .where(and(eq(vouchers.id, params.voucherId), eq(vouchers.tenant_id, params.tenantId)))
+    .limit(1);
+  if (!vch) return null;
+  if (params.restrictedEntityId && params.restrictedEntityId !== vch.entity_id) return null;
+
+  const safeEwb = params.ewayBillNo.replace(/[^0-9A-Za-z_-]/g, "") || "EWB";
+  const fileName = `Official_NIC_EWB_${safeEwb}_${params.printType}.pdf`;
+  const stored = await saveFileToVpsStorage({
+    tenantId: vch.tenant_id,
+    entityId: vch.entity_id,
+    voucherId: vch.id,
+    fileName,
+    bytes,
+  });
+
+  const [existing] = await db
+    .select({ id: voucherAttachments.id })
+    .from(voucherAttachments)
+    .where(
+      and(
+        eq(voucherAttachments.voucher_id, vch.id),
+        eq(voucherAttachments.tenant_id, vch.tenant_id),
+        eq(voucherAttachments.provider, "VPS_SERVER"),
+        eq(voucherAttachments.file_name, fileName)
+      )
+    )
+    .limit(1);
+
+  let attId = existing?.id || crypto.randomUUID();
+  const webViewLink = `/api/byos/file/${attId}`;
+  if (existing) {
+    await db
+      .update(voucherAttachments)
+      .set({
+        file_id: stored.fileId,
+        mime_type: "application/pdf",
+        file_size: bytes.length,
+        folder_path: stored.relativePath,
+        web_view_link: webViewLink,
+        verified: true,
+        created_at: new Date(),
+      })
+      .where(eq(voucherAttachments.id, attId));
+  } else {
+    await db.insert(voucherAttachments).values({
+      id: attId,
+      tenant_id: vch.tenant_id,
+      entity_id: vch.entity_id,
+      voucher_id: vch.id,
+      provider: "VPS_SERVER",
+      file_id: stored.fileId,
+      file_name: fileName,
+      mime_type: "application/pdf",
+      file_size: bytes.length,
+      folder_path: stored.relativePath,
+      web_view_link: webViewLink,
+      verified: true,
+    });
+  }
+
+  await appendTamperEvidentAuditLog({
+    tenantId: vch.tenant_id,
+    entityId: vch.entity_id,
+    actorUserId: params.actorUserId,
+    actorEmail: params.actorEmail,
+    action: "OFFICIAL_EWB_PDF_SAVED",
+    resourceType: "voucher_attachments",
+    resourceId: vch.id,
+    voucherNumber: vch.voucher_number,
+    partyName: vch.party_name,
+    summary: `Saved official NIC portal E-Way Bill PDF (${fileName}, ${bytes.length} bytes) in VPS storage & DB`,
+    after: {
+      attachmentId: attId,
+      ewayBillNo: safeEwb,
+      printType: params.printType,
+      fileName,
+      fileSize: bytes.length,
+      url: webViewLink,
+    },
+  });
+
+  return { id: attId, url: webViewLink, fileName, fileSize: bytes.length };
+}
+
 export async function POST(request: Request) {
   const user = await requireSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -75,6 +202,7 @@ export async function POST(request: Request) {
   let loadedAuthorizedEntity = false;
   let loadedEntityId = "";
   let loadedTenantId = "";
+  let loadedRestrictedEntityId: string | null = null;
   let loadedEntityFlags: Record<string, unknown> = {};
   if (typeof body.entityId === "string" && body.entityId) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.entityId)) {
@@ -104,6 +232,7 @@ export async function POST(request: Request) {
     loadedAuthorizedEntity = true;
     loadedEntityId = ent.id;
     loadedTenantId = ent.tenant_id;
+    loadedRestrictedEntityId = access.permissions.entityId || null;
     savedGstin = ent.gstin ?? "";
     savedEwayUser = ent.eway_username ?? "";
     savedEwayPass = decryptSecret(ent.eway_password_enc);
@@ -477,6 +606,49 @@ export async function POST(request: Request) {
       }
 
       const finalOk = res.ok && !gspFailedLogical;
+      let savedOfficialPdf: { id: string; url: string; fileName: string; fileSize: number } | null = null;
+      if (
+        !testMode &&
+        finalOk &&
+        extracted.ewayBillNo &&
+        loadedAuthorizedEntity &&
+        typeof body.voucherId === "string" &&
+        body.voucherId
+      ) {
+        try {
+          const pdfRes = await callGstinApi(
+            "/v1/ewaybill/pdf",
+            "POST",
+            {
+              gstin: effectiveGstin,
+              gstin_username: effectiveUser,
+              password: effectivePass,
+              ewaybill_no: extracted.ewayBillNo,
+              print_type: "detailed",
+              format: "base64",
+              test_mode: false,
+            },
+            effectiveApiKey
+          );
+          const autoB64 = extractGspPdfBase64(pdfRes.data);
+          if (pdfRes.ok && autoB64) {
+            savedOfficialPdf = await persistOfficialEwbPdfToDb({
+              tenantId: loadedTenantId,
+              entityId: loadedEntityId,
+              voucherId: body.voucherId,
+              ewayBillNo: extracted.ewayBillNo,
+              printType: "detailed",
+              pdfBase64: autoB64,
+              actorUserId: user.id,
+              actorEmail: user.email || "",
+              restrictedEntityId: loadedRestrictedEntityId,
+            });
+          }
+        } catch {
+          // Best-effort auto-archive; never fail E-Way Bill generation if portal PDF endpoint lags
+        }
+      }
+
       const responseKeysHint = !extracted.ewayBillNo ? `keys=[${Object.keys(gspRec).slice(0, 8).join(",")}]` : "";
       const fallbackMsg =
         !finalOk
@@ -495,6 +667,10 @@ export async function POST(request: Request) {
           ewayDate: extracted.ewayDate || undefined,
           ewayValidUntil: extracted.ewayValidUntil || undefined,
           ewayQrPayload: extracted.ewayQrPayload || undefined,
+          officialPdfSaved: Boolean(savedOfficialPdf),
+          savedAttachmentId: savedOfficialPdf?.id,
+          savedFileUrl: savedOfficialPdf?.url,
+          savedFileName: savedOfficialPdf?.fileName,
           partAOnly: isPartAOnlyWithTransId,
           recoveredFromDuplicate,
           preflightWarnings: preflight.warnings,
@@ -1951,6 +2127,48 @@ export async function POST(request: Request) {
       );
       const errInfo = parseNicGspError(res.data, res.status);
       const extracted = extractEwbFromResponse(res.data);
+      let savedOfficialPdf: { id: string; url: string; fileName: string; fileSize: number } | null = null;
+      if (
+        !testMode &&
+        res.ok &&
+        extracted.ewayBillNo &&
+        loadedAuthorizedEntity &&
+        typeof body.voucherId === "string" &&
+        body.voucherId
+      ) {
+        try {
+          const pdfRes = await callGstinApi(
+            "/v1/ewaybill/pdf",
+            "POST",
+            {
+              gstin: effectiveGstin,
+              gstin_username: effectiveUser,
+              password: effectivePass,
+              ewaybill_no: extracted.ewayBillNo,
+              print_type: "detailed",
+              format: "base64",
+              test_mode: false,
+            },
+            effectiveApiKey
+          );
+          const autoB64 = extractGspPdfBase64(pdfRes.data);
+          if (pdfRes.ok && autoB64) {
+            savedOfficialPdf = await persistOfficialEwbPdfToDb({
+              tenantId: loadedTenantId,
+              entityId: loadedEntityId,
+              voucherId: body.voucherId,
+              ewayBillNo: extracted.ewayBillNo,
+              printType: "detailed",
+              pdfBase64: autoB64,
+              actorUserId: user.id,
+              actorEmail: user.email || "",
+              restrictedEntityId: loadedRestrictedEntityId,
+            });
+          }
+        } catch {
+          // Best-effort auto-archive
+        }
+      }
       return NextResponse.json(
         {
           action: body.action,
@@ -1959,6 +2177,10 @@ export async function POST(request: Request) {
           ewayDate: extracted.ewayDate || undefined,
           ewayValidUntil: extracted.ewayValidUntil || undefined,
           ewayQrPayload: extracted.ewayQrPayload || undefined,
+          officialPdfSaved: Boolean(savedOfficialPdf),
+          savedAttachmentId: savedOfficialPdf?.id,
+          savedFileUrl: savedOfficialPdf?.url,
+          savedFileName: savedOfficialPdf?.fileName,
           needsCredentials: !res.ok && errInfo.needsCredentials,
           error: !res.ok ? errInfo.message : undefined,
           gspResponse: res.data,
@@ -1994,18 +2216,44 @@ export async function POST(request: Request) {
       const rec = (res.data && typeof res.data === "object" ? res.data : {}) as Record<string, unknown>;
       const logicalFail = rec.success === false;
       const errInfo = parseNicGspError(res.data, res.status);
-      const pdfBase64 = String(
-        rec.pdf_base64 ?? rec.pdfBase64 ?? rec.pdf ?? (rec.data && typeof rec.data === "object" ? (rec.data as Record<string, unknown>).pdf_base64 : "") ?? ""
-      ).trim();
+      const pdfBase64 = extractGspPdfBase64(res.data);
       const okFinal = res.ok && !logicalFail && Boolean(pdfBase64);
+      const resolvedEwbNo = String(rec.ewaybill_no ?? ewaybillNo).trim();
+      let savedOfficialPdf: { id: string; url: string; fileName: string; fileSize: number } | null = null;
+      if (
+        okFinal &&
+        loadedAuthorizedEntity &&
+        typeof body.voucherId === "string" &&
+        body.voucherId
+      ) {
+        try {
+          savedOfficialPdf = await persistOfficialEwbPdfToDb({
+            tenantId: loadedTenantId,
+            entityId: loadedEntityId,
+            voucherId: body.voucherId,
+            ewayBillNo: resolvedEwbNo,
+            printType,
+            pdfBase64,
+            actorUserId: user.id,
+            actorEmail: user.email || "",
+            restrictedEntityId: loadedRestrictedEntityId,
+          });
+        } catch {
+          // Return the PDF even if VPS disk archiving fails
+        }
+      }
       return NextResponse.json(
         {
           action: body.action,
           usedSavedCredentials,
-          ewayBillNo: String(rec.ewaybill_no ?? ewaybillNo).trim(),
+          ewayBillNo: resolvedEwbNo,
           printType,
           contentType: String(rec.content_type ?? "application/pdf"),
           pdfBase64: pdfBase64 || undefined,
+          officialPdfSaved: Boolean(savedOfficialPdf),
+          savedAttachmentId: savedOfficialPdf?.id,
+          savedFileUrl: savedOfficialPdf?.url,
+          savedFileName: savedOfficialPdf?.fileName,
           needsCredentials: !okFinal && errInfo.needsCredentials,
           error: !okFinal ? errInfo.message || "Official NIC E-Way Bill PDF unavailable from GSP portal." : undefined,
           status: okFinal ? 200 : res.status >= 400 ? res.status : 400,

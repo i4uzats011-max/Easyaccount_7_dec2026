@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { csvSafeCell } from "@/lib/csv-safe";
 import { TRADE_COUNTRIES, normalizeCountryOption } from "@/lib/countries";
-import { AlertTriangle, BookOpen, Download, ExternalLink, Factory, FileSpreadsheet, History, Lock, Package, Plus, RefreshCw, Shield, Sparkles, Trash2, Truck, Unlock, Users } from "lucide-react";
+import { AlertTriangle, BookOpen, Download, ExternalLink, Factory, FileSpreadsheet, History, Lock, Package, Paperclip, Plus, RefreshCw, Shield, Sparkles, Trash2, Truck, Unlock, Users } from "lucide-react";
+import { MasterDocumentsModal } from "@/components/MasterDocumentsModal";
 import type {
   Entity,
   Godown,
@@ -1371,6 +1372,7 @@ export function PartiesAgingPanel({
 }) {
   const dispatch = useAppDispatch();
   const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
+  const [partyDocModal, setPartyDocModal] = useState<{ id: string; name: string; entityId?: string | null } | null>(null);
   const [name, setName] = useState("");
   const [partyType, setPartyType] = useState<
     | "CUSTOMER"
@@ -2109,6 +2111,14 @@ export function PartiesAgingPanel({
                       )}
                       <button
                         type="button"
+                        onClick={() => setPartyDocModal({ id: p.id, name: p.name, entityId: p.entity_id })}
+                        className="inline-flex items-center gap-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 px-2 py-0.5 text-[10px] text-emerald-200 font-sans hover:bg-emerald-500/30"
+                        title="Attach, view, or remove GST Certificate / KYC / PAN / Aadhaar documents"
+                      >
+                        <Paperclip className="h-2.5 w-2.5" /> Docs
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => loadPartyForEdit(p)}
                         className="rounded bg-sky-500/20 border border-sky-500/40 px-2 py-0.5 text-[10px] text-sky-200 font-sans"
                       >
@@ -2130,6 +2140,18 @@ export function PartiesAgingPanel({
               );
             })}
           </div>
+          {partyDocModal && (
+            <MasterDocumentsModal
+              tenantId={tenantId}
+              entityId={partyDocModal.entityId ?? defaultEntityId ?? null}
+              masterKind="PARTY"
+              masterId={partyDocModal.id}
+              masterName={partyDocModal.name}
+              onClose={() => setPartyDocModal(null)}
+              onStatus={onNotify}
+              onError={onError}
+            />
+          )}
         </div>
 
         <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">

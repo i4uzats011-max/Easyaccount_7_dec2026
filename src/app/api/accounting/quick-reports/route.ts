@@ -243,7 +243,8 @@ export async function GET(request: Request) {
             COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type IN ('SALES','PURCHASE') AND ABS(COALESCE(v.total_amount::numeric,0)) >= 50000 AND COALESCE(v.eway_bill_no,'') = '')::int AS missing_eway_cnt,
             COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type IN ('SALES','PURCHASE') AND COALESCE(v.gst_amount::numeric,0) > 0 AND COALESCE(v.party_gstin,'') = '')::int AS missing_gstin_cnt,
             COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type = 'PURCHASE' AND COALESCE(v.supplier_invoice_no,'') = '')::int AS missing_supp_inv_cnt,
-            COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.gst_recon_status = 'UNCERTAIN')::int AS uncertain_gst_cnt
+            COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.gst_recon_status = 'UNCERTAIN')::int AS uncertain_gst_cnt,
+            COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type NOT IN ('SALES','PAYMENT','RECEIPT','CONTRA','BANK') AND NOT EXISTS (SELECT 1 FROM voucher_attachments va WHERE va.voucher_id = v.id AND va.tenant_id = ${tenantId}::uuid))::int AS doc_not_linked_cnt
           FROM vouchers v
           WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond}
         `),
@@ -274,6 +275,7 @@ export async function GET(request: Request) {
         missingGstin: Number(vx.missing_gstin_cnt || 0),
         missingSupplierInv: Number(vx.missing_supp_inv_cnt || 0),
         uncertainGst: Number(vx.uncertain_gst_cnt || 0),
+        docNotLinked: Number(vx.doc_not_linked_cnt || 0),
         optional: Number(vx.optional_cnt || 0),
         cancelled: Number(vx.cancelled_cnt || 0),
         postDated: Number(vx.post_dated_cnt || 0),
@@ -1765,6 +1767,7 @@ export async function GET(request: Request) {
             COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type IN ('SALES','PURCHASE') AND COALESCE(v.gst_amount::numeric,0) > 0 AND COALESCE(v.party_gstin,'') = '')::int AS missing_gstin,
             COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type = 'PURCHASE' AND COALESCE(v.supplier_invoice_no,'') = '')::int AS missing_supp_inv,
             COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.gst_recon_status = 'UNCERTAIN')::int AS uncertain_gst,
+            COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type NOT IN ('SALES','PAYMENT','RECEIPT','CONTRA','BANK') AND NOT EXISTS (SELECT 1 FROM voucher_attachments va WHERE va.voucher_id = v.id AND va.tenant_id = ${tenantId}::uuid))::int AS doc_not_linked,
             COUNT(*) FILTER (WHERE v.status = 'OPTIONAL')::int AS optional_vch,
             COUNT(*) FILTER (WHERE v.status = 'CANCELLED')::int AS cancelled_vch,
             COUNT(*) FILTER (WHERE v.status = 'DRAFT')::int AS draft_vch,
@@ -1819,6 +1822,7 @@ export async function GET(request: Request) {
         missing_gstin: Number(vx.missing_gstin || 0),
         missing_supplier_inv: Number(vx.missing_supp_inv || 0),
         duplicate_supplier_inv: Number(dp.duplicate_supp_inv || 0),
+        doc_not_linked: Number(vx.doc_not_linked || 0),
         uncertain_gst: Number(vx.uncertain_gst || 0),
         missing_hsn: Number(st.missing_hsn || 0),
         optional: Number(vx.optional_vch || 0),
@@ -1989,6 +1993,9 @@ export async function GET(request: Request) {
         case "uncertain_gst":
           vCond = sql`v.status = 'POSTED' AND v.gst_recon_status = 'UNCERTAIN'`;
           break;
+        case "doc_not_linked":
+          vCond = sql`v.status = 'POSTED' AND v.voucher_type NOT IN ('SALES','PAYMENT','RECEIPT','CONTRA','BANK') AND NOT EXISTS (SELECT 1 FROM voucher_attachments va WHERE va.voucher_id = v.id AND va.tenant_id = ${tenantId}::uuid)`;
+          break;
         case "optional":
           vCond = sql`v.status = 'OPTIONAL'`;
           break;
@@ -2006,7 +2013,7 @@ export async function GET(request: Request) {
       }
 
       const sCond = search
-        ? sql`(v.party_name ILIKE ${searchPat} OR v.voucher_number ILIKE ${searchPat} OR v.supplier_invoice_no ILIKE ${searchPat} OR v.party_gstin ILIKE ${searchPat})`
+        ? sql`(v.party_name ILIKE ${searchPat} OR v.voucher_number ILIKE ${searchPat} OR v.supplier_invoice_no ILIKE ${searchPat} OR v.party_gstin ILIKE ${searchPat} OR v.voucher_type ILIKE ${searchPat})`
         : sql`TRUE`;
       const [cntRes, listRes] = await Promise.all([
         db.execute(sql`SELECT COUNT(*)::int AS cnt FROM vouchers v WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND ${vCond} AND ${sCond}`),
