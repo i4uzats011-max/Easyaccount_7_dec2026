@@ -938,11 +938,21 @@ export function QuickReportsHome({
     };
   }, [histTarget, histTab, tenantId]);
 
+  const hasOtherOpenDialog = (excludeLabels: string[]) => {
+    const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+    for (let i = 0; i < dialogs.length; i++) {
+      const label = dialogs[i].getAttribute("aria-label") || "";
+      if (!excludeLabels.includes(label)) return true;
+    }
+    return false;
+  };
+
   // Alt+H shortcut on All Ledgers screen (opens Party/Voucher/Master History of hovered/focused row)
   useEffect(() => {
     if (!panStmtModal) return;
     const onPanEsc = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (hasOtherOpenDialog(["Ledger Vouchers", "Ledger History", "PAN Consolidated Ledger Statement", "Unified Same-GSTIN Ledger Breakdown", "GST Ledger A+B+C Rules"])) return;
         e.preventDefault();
         e.stopImmediatePropagation();
         setPanStmtModal(null);
@@ -957,7 +967,19 @@ export function QuickReportsHome({
     if (stmtLedgerId || histTarget || panStmtModal) return;
     const onModeEsc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (hasOtherOpenDialog(["Unified Same-GSTIN Ledger Breakdown", "GST Ledger A+B+C Rules"])) return;
+      if (unifiedBreakdownRow) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setUnifiedBreakdownRow(null);
+        return;
+      }
+      if (gstAbcOpen) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setGstAbcOpen(false);
+        return;
+      }
       const tag = (document.activeElement?.tagName || "").toUpperCase();
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       const h = modeHistoryRef.current;
@@ -971,13 +993,13 @@ export function QuickReportsHome({
     };
     window.addEventListener("keydown", onModeEsc, { capture: true });
     return () => window.removeEventListener("keydown", onModeEsc, { capture: true });
-  }, [stmtLedgerId, histTarget, panStmtModal, onChangeMode]);
+  }, [stmtLedgerId, histTarget, panStmtModal, unifiedBreakdownRow, gstAbcOpen, onChangeMode]);
 
   useEffect(() => {
     if (mode !== "all_ledgers" && !stmtLedgerId && !histTarget) return;
     const onGlobalAltH = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       if (e.key === "Escape" && histTarget) {
+        if (hasOtherOpenDialog(["Ledger Vouchers", "Ledger History", "Unified Same-GSTIN Ledger Breakdown", "GST Ledger A+B+C Rules"])) return;
         e.preventDefault();
         e.stopImmediatePropagation();
         setHistTarget(null);
@@ -1015,7 +1037,8 @@ export function QuickReportsHome({
       const targetEl = e.target as HTMLElement | null;
       const inInput = targetEl && ["INPUT", "TEXTAREA", "SELECT"].includes(targetEl.tagName);
       if (e.key === "Escape") {
-        if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+        if (histTarget || panStmtModal) return;
+        if (hasOtherOpenDialog(["Ledger Vouchers", "Unified Same-GSTIN Ledger Breakdown", "GST Ledger A+B+C Rules"])) return;
         e.preventDefault();
         e.stopImmediatePropagation();
         if (f4Open) {
@@ -1051,7 +1074,7 @@ export function QuickReportsHome({
     };
     window.addEventListener("keydown", onKey, { capture: true });
     return () => window.removeEventListener("keydown", onKey, { capture: true });
-  }, [stmtLedgerId, f4Open, stmtViewTab, stmtData, stmtRowIdx, onOpenVoucher]);
+  }, [stmtLedgerId, histTarget, panStmtModal, f4Open, stmtViewTab, stmtData, stmtRowIdx, onOpenVoucher]);
 
   const openCsv = (extra: Record<string, string | number | boolean>) => {
     window.open(`/api/accounting/quick-reports?${buildQs({ ...extra, exportCsv: true })}`, "_blank");
