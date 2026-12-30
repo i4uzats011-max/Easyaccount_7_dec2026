@@ -1378,3 +1378,6 @@ export type BankSuspenseEntry = typeof bankSuspenseEntries.$inferSelect;
 export type ManufacturingBom = typeof manufacturingBoms.$inferSelect;
 export type ManufacturingOrder = typeof manufacturingOrders.$inferSelect;
 export type DeveloperCredential = typeof developerCredentials.$inferSelect;
+export type KeyManagerialPerson = typeof keyManagerialPersons.$inferSelect;
+export type EntityShareholder = typeof entityShareholders.$inferSelect;
+export type ShareholdingPatternHistory = typeof shareholdingPatternHistory.$inferSelect;
