@@ -302,31 +302,54 @@ export async function GET(request: Request) {
       ? getGstr1ExtraTablesFromSnapshots(tenantId, scopedEntityId, returnType, gstr3bMonthsAllowed)
       : Promise.resolve(null),
     returnType === "GSTR1" || returnType === "GSTR1A"
-      ? db
-          .execute(sql`
-            SELECT
-              COALESCE(NULLIF(TRIM(vil.hsn_code), ''), COALESCE(NULLIF(TRIM(ii.hsn_code), ''), 'NA')) AS hsn,
-              COALESCE(MAX(NULLIF(TRIM(vil.qty_unit), '')), MAX(NULLIF(TRIM(ii.unit), '')), 'NOS') AS uqc,
-              COALESCE(SUM(vil.quantity::numeric), 0)::float8 AS qty,
-              COALESCE(SUM(vil.taxable_amount::numeric), 0)::float8 AS txval,
-              COALESCE(SUM(vil.igst_amount::numeric), 0)::float8 AS iamt,
-              COALESCE(SUM(vil.cgst_amount::numeric), 0)::float8 AS camt,
-              COALESCE(SUM(vil.sgst_amount::numeric), 0)::float8 AS samt,
-              COALESCE(SUM(vil.cess_amount::numeric), 0)::float8 AS csamt
-            FROM vouchers v
-            JOIN voucher_inventory_lines vil ON vil.voucher_id = v.id
-            LEFT JOIN inventory_items ii ON ii.id = vil.item_id
-            WHERE v.tenant_id = ${tenantId}::uuid
-              ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
-              AND v.status = 'POSTED'
-              AND v.voucher_type IN ('SALES', 'CREDIT_NOTE', 'DEBIT_NOTE')
-              ${from ? sql`AND v.posting_date >= ${from}` : sql``}
-              ${to ? sql`AND v.posting_date <= ${to}` : sql``}
-            GROUP BY 1
-            ORDER BY txval DESC
-            LIMIT 250
-          `)
-          .catch(() => ({ rows: [] }))
+      ? (() => {
+          const ownSt = (ownGstin || "").trim().toUpperCase().slice(0, 2);
+          return db
+            .execute(sql`
+              SELECT
+                COALESCE(NULLIF(TRIM(vil.hsn_code), ''), COALESCE(NULLIF(TRIM(ii.hsn_code), ''), 'NA')) AS hsn,
+                COALESCE(NULLIF(TRIM(vil.unit_code), ''), COALESCE(NULLIF(TRIM(ii.unit), ''), 'NOS')) AS uqc,
+                COALESCE(vil.gst_rate, ii.gst_rate, 0)::float8 AS gst_rate,
+                COALESCE(SUM(CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.qty, 0) ELSE COALESCE(vil.qty, 0) END), 0)::float8 AS qty,
+                COALESCE(SUM(CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.taxable_amount, 0) ELSE COALESCE(vil.taxable_amount, 0) END), 0)::float8 AS txval,
+                COALESCE(SUM(
+                  CASE
+                    WHEN COALESCE(v.igst_amount, 0) > 0
+                      OR (LENGTH(TRIM(COALESCE(v.party_gstin, ''))) >= 2 AND ${ownSt} <> '' AND SUBSTRING(UPPER(TRIM(v.party_gstin)), 1, 2) <> ${ownSt})
+                      OR COALESCE(UPPER(TRIM(v.gst_return_section)), '') LIKE 'EXP%'
+                    THEN (CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.taxable_amount, 0) ELSE COALESCE(vil.taxable_amount, 0) END) * COALESCE(vil.gst_rate, ii.gst_rate, 0) / 100
+                    ELSE 0
+                  END
+                ), 0)::float8 AS iamt,
+                COALESCE(SUM(
+                  CASE
+                    WHEN NOT (
+                      COALESCE(v.igst_amount, 0) > 0
+                      OR (LENGTH(TRIM(COALESCE(v.party_gstin, ''))) >= 2 AND ${ownSt} <> '' AND SUBSTRING(UPPER(TRIM(v.party_gstin)), 1, 2) <> ${ownSt})
+                      OR COALESCE(UPPER(TRIM(v.gst_return_section)), '') LIKE 'EXP%'
+                    )
+                    THEN (CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.taxable_amount, 0) ELSE COALESCE(vil.taxable_amount, 0) END) * COALESCE(vil.gst_rate, ii.gst_rate, 0) / 200
+                    ELSE 0
+                  END
+                ), 0)::float8 AS camt
+              FROM vouchers v
+              JOIN voucher_inventory_lines vil ON vil.voucher_id = v.id
+              LEFT JOIN inventory_items ii ON ii.id = vil.item_id
+              WHERE v.tenant_id = ${tenantId}::uuid
+                ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+                AND v.status = 'POSTED'
+                AND v.voucher_type IN ('SALES', 'CREDIT_NOTE', 'DEBIT_NOTE')
+                ${from ? sql`AND v.posting_date >= ${from}` : sql``}
+                ${to ? sql`AND v.posting_date <= ${to}` : sql``}
+              GROUP BY 1, 2, 3
+              ORDER BY txval DESC
+              LIMIT 300
+            `)
+            .catch((err) => {
+              console.error("[reconciliation] booksHsn query failed:", err instanceof Error ? err.message : err);
+              return { rows: [] };
+            });
+        })()
       : Promise.resolve({ rows: [] }),
   ]);
 
@@ -338,23 +361,27 @@ export async function GET(request: Request) {
   let gstr1ExtraTables: {
     returnType: "GSTR1" | "GSTR1A";
     portal: NonNullable<typeof portalGstr1Extras>;
-    booksHsn: Array<{ hsn: string; uqc: string; qty: number; txval: number; iamt: number; camt: number; samt: number; csamt: number }>;
+    booksHsn: Array<{ hsn: string; uqc: string; gstRate: number; qty: number; txval: number; iamt: number; camt: number; samt: number; csamt: number }>;
     booksDocSummary: Array<{ docType: string; fromNo: string; toNo: string; totalNum: number; cancelled: number; netIssued: number }>;
   } | null = null;
   if ((returnType === "GSTR1" || returnType === "GSTR1A") && portalGstr1Extras) {
     const rawHsnRows = Array.isArray(booksHsnRes)
       ? (booksHsnRes as Array<Record<string, unknown>>)
       : (booksHsnRes as { rows?: Array<Record<string, unknown>> })?.rows ?? [];
-    const booksHsn = rawHsnRows.map((hr) => ({
-      hsn: String(hr.hsn || "NA"),
-      uqc: String(hr.uqc || "NOS").toUpperCase(),
-      qty: Number(Number(hr.qty || 0).toFixed(2)),
-      txval: Number(Number(hr.txval || 0).toFixed(2)),
-      iamt: Number(Number(hr.iamt || 0).toFixed(2)),
-      camt: Number(Number(hr.camt || 0).toFixed(2)),
-      samt: Number(Number(hr.samt || 0).toFixed(2)),
-      csamt: Number(Number(hr.csamt || 0).toFixed(2)),
-    }));
+    const booksHsn = rawHsnRows.map((hr) => {
+      const camt = Number(Number(hr.camt || 0).toFixed(2));
+      return {
+        hsn: String(hr.hsn || "NA"),
+        uqc: String(hr.uqc || "NOS").toUpperCase(),
+        gstRate: Number(Number(hr.gst_rate || 0).toFixed(2)),
+        qty: Number(Number(hr.qty || 0).toFixed(2)),
+        txval: Number(Number(hr.txval || 0).toFixed(2)),
+        iamt: Number(Number(hr.iamt || 0).toFixed(2)),
+        camt,
+        samt: camt,
+        csamt: 0,
+      };
+    });
     const docGroups = new Map<string, { nums: string[]; total: number; cancelled: number }>();
     for (const v of vRows) {
       if (!["SALES", "CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type)) continue;
