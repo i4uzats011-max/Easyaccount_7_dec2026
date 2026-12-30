@@ -993,6 +993,9 @@ export function GstWorkspacePanel({
         setShowOtpModal(false);
         setGstOtpInput("");
         onStatus("GST Portal OTP Verified! Connected (set 30 days on gst.gov.in API Access for uninterrupted multi-period sync) ✓");
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("erp:gst-otp-verified"));
+        }
       } else if (action === "gstr2a_fetch" || action === "gstr2a_fetch_all") {
         setPortalGstr2aJson(JSON.stringify(json.gspResponse ?? json, null, 2));
         onStatus(`Fetched GSTR-2A from Portal (${retPeriod}) ✓`);

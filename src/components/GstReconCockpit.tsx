@@ -343,16 +343,19 @@ export function GstReconCockpit({
     const ist = new Date(Date.now() + 5.5 * 3600 * 1000);
     const m = ist.getUTCMonth();
     const y = ist.getUTCFullYear();
+    const d = ist.getUTCDate();
+    const todayIso = `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
     const fyStartY = m >= 3 ? y : y - 1;
     const prevIdx = y * 12 + m - 2;
     const last3StartIso = `${Math.floor(prevIdx / 12)}-${String((prevIdx % 12) + 1).padStart(2, "0")}-01`;
     return {
+      todayIso,
       currentMmYyyy: `${String(m + 1).padStart(2, "0")}${y}`,
       currentMonthStartIso: `${y}-${String(m + 1).padStart(2, "0")}-01`,
-      currentMonthEndIso: monthEndIso(y, m + 1),
+      currentMonthEndIso: todayIso,
       last3StartIso,
       currentFyStartIso: `${fyStartY}-04-01`,
-      currentFyEndIso: `${fyStartY + 1}-03-31`,
+      currentFyEndIso: `${fyStartY + 1}-03-31` > todayIso ? todayIso : `${fyStartY + 1}-03-31`,
       prevFyStartIso: `${fyStartY - 1}-04-01`,
       prevFyEndIso: `${fyStartY}-03-31`,
       currentFyStart: `04${fyStartY}`,
@@ -363,20 +366,25 @@ export function GstReconCockpit({
     };
   });
   const initFromIso = /^\d{4}-\d{2}-\d{2}$/.test(fromDate) ? fromDate : istPeriodDefaults.currentFyStartIso;
-  const initToIso = /^\d{4}-\d{2}-\d{2}$/.test(toDate) ? toDate : istPeriodDefaults.currentMonthEndIso;
+  const rawInitToIso = /^\d{4}-\d{2}-\d{2}$/.test(toDate) ? toDate : istPeriodDefaults.todayIso;
+  const initToIso = rawInitToIso > istPeriodDefaults.todayIso ? istPeriodDefaults.todayIso : rawInitToIso;
   const [exchangeFromIso, setExchangeFromIso] = useState(initFromIso);
   const [exchangeToIso, setExchangeToIso] = useState(initToIso);
   const [exchangeFromText, setExchangeFromText] = useState(() => isoToDmy(initFromIso));
   const [exchangeToText, setExchangeToText] = useState(() => isoToDmy(initToIso));
+  const [toClampNotice, setToClampNotice] = useState<string | null>(null);
   const exchangeFromPeriod = isoToMmYyyy(exchangeFromIso);
   const exchangeToPeriod = isoToMmYyyy(exchangeToIso);
   const fromTextValid = !exchangeFromText.trim() || Boolean(parseFlexibleDateToIso(exchangeFromText, "start"));
   const toTextValid = !exchangeToText.trim() || Boolean(parseFlexibleDateToIso(exchangeToText, "end"));
   const setExchangeDatePair = (fIso: string, tIso: string) => {
-    setExchangeFromIso(fIso);
-    setExchangeFromText(isoToDmy(fIso));
-    setExchangeToIso(tIso);
-    setExchangeToText(isoToDmy(tIso));
+    const cappedT = tIso > istPeriodDefaults.todayIso ? istPeriodDefaults.todayIso : tIso;
+    const finalF = fIso > cappedT ? cappedT : fIso;
+    setToClampNotice(tIso > istPeriodDefaults.todayIso ? `End date capped to Today (${formatDateDdMmYy(istPeriodDefaults.todayIso)})` : null);
+    setExchangeFromIso(finalF);
+    setExchangeFromText(isoToDmy(finalF));
+    setExchangeToIso(cappedT);
+    setExchangeToText(isoToDmy(cappedT));
   };
   const [showApiPathGuide, setShowApiPathGuide] = useState(false);
   const [showMlExceptions, setShowMlExceptions] = useState(false);
@@ -386,6 +394,8 @@ export function GstReconCockpit({
   const [bulkSubLabel, setBulkSubLabel] = useState("");
   const [bulkResults, setBulkResults] = useState<Array<{ period: string; action: string; ok: boolean; note: string }>>([]);
   const stopSyncRef = useRef(false);
+  const pendingResumeSyncRef = useRef<{ periods: string[]; scope: typeof exchangeCycle } | null>(null);
+  const [pendingResumeCount, setPendingResumeCount] = useState(0);
   // TallyPrime video view toggles: Party-wise (2-row Black/Blue) vs Voucher-wise (grouped categories)
   const [registerViewMode, setRegisterViewMode] = useState<"voucher" | "party">("voucher");
   const [uncertainSubFilter, setUncertainSubFilter] = useState<"ALL" | "GSTIN" | "POS" | "BOE" | "MASTER" | "TAX">("ALL");
@@ -401,14 +411,20 @@ export function GstReconCockpit({
     [exchangeCycle, entityRegDate]
   );
 
-  // Keep exchangeFromIso clamped >= effective GST Registration Date (and GST / GSTR-2B launch date)
+  // Keep exchangeFromIso clamped >= Reg Date and exchangeToIso strictly <= TODAY (IST)
   useEffect(() => {
     const minIso = effectiveMinMeta.minIsoDate;
+    if (exchangeToIso && exchangeToIso > istPeriodDefaults.todayIso) {
+      setExchangeToIso(istPeriodDefaults.todayIso);
+      setExchangeToText(isoToDmy(istPeriodDefaults.todayIso));
+      setToClampNotice(`End date capped to Today (${formatDateDdMmYy(istPeriodDefaults.todayIso)})`);
+    }
     if (exchangeFromIso && exchangeFromIso < minIso) {
       setExchangeFromIso(minIso);
       setExchangeFromText(isoToDmy(minIso));
       if (exchangeToIso && exchangeToIso < minIso) {
-        const endIso = monthEndIso(Number(minIso.slice(0, 4)), Number(minIso.slice(5, 7)));
+        const endIsoRaw = monthEndIso(Number(minIso.slice(0, 4)), Number(minIso.slice(5, 7)));
+        const endIso = endIsoRaw > istPeriodDefaults.todayIso ? istPeriodDefaults.todayIso : endIsoRaw;
         setExchangeToIso(endIso);
         setExchangeToText(isoToDmy(endIso));
       }
@@ -416,7 +432,7 @@ export function GstReconCockpit({
         setRegClampNotice(`Start date locked to GST Registration Date (${isoToGstDmy(minIso)})`);
       }
     }
-  }, [effectiveMinMeta.minIsoDate, effectiveMinMeta.source, exchangeFromIso, exchangeToIso]);
+  }, [effectiveMinMeta.minIsoDate, effectiveMinMeta.source, exchangeFromIso, exchangeToIso, istPeriodDefaults.todayIso]);
 
   const plannedRangeMeta = useMemo(() => {
     const raw = expandMmYyyyRange(exchangeFromPeriod, exchangeToPeriod, 120);
@@ -599,11 +615,22 @@ export function GstReconCockpit({
             skipCount += 1;
             setBulkResults((prev) => [...prev, { period: p, action: item.label, ok: false, note: detail }]);
             if (isFatalAuth) {
+              const remainingPeriods = periodsToSync.slice(periodsToSync.indexOf(p));
+              if (!isAccountDeactivated && remainingPeriods.length > 0) {
+                pendingResumeSyncRef.current = { periods: remainingPeriods, scope: effCycle };
+                setPendingResumeCount(remainingPeriods.length);
+              }
               haltedReason = isAccountDeactivated
-                ? `GSP Account Deactivated at ${p} (${item.label}): "${detail}" — Reactivate your GSP API account/plan in API Key Profile (or provider dashboard), or upload offline Portal JSON via 'Import JSON'.`
+                ? `GSP Account Deactivated at ${p} (${item.label}): "${detail}" — Reactivate your gstinapi.in account/plan in API Key Profile, or upload offline Portal JSON via 'Import JSON'.`
                 : isGstinSessionMismatch
                   ? `Stopped at ${p} (${item.label}): Active OTP session is for a different GSTIN — click 'Connect OTP' for ${gstin || entityName} first.`
                   : `Auth/OTP needed at ${p} (${item.label}): ${detail}`;
+              if (!isAccountDeactivated && onOpenOtp && typeof window !== "undefined") {
+                const openNow = window.confirm(
+                  `${haltedReason}\n\nClick OK to open OTP verification popup now — after verifying OTP, syncing will automatically resume from ${p}.`
+                );
+                if (openNow) onOpenOtp();
+              }
               break;
             }
             // Non-auth period error (e.g. old period >3y / not filed / no data) — skip cleanly and continue next month!
@@ -654,6 +681,8 @@ export function GstReconCockpit({
       } else if (okCount === 0 && skipCount > 0) {
         onError(`Sync finished with 0/${totalSteps} successful calls (${skipCount} error/skipped). Check Sync Log CSV or use 'Import JSON'.`);
       } else {
+        pendingResumeSyncRef.current = null;
+        setPendingResumeCount(0);
         const labelPrefix = periodsToSync.length === 1 ? `Period ${mmYyyyToLabel(periodsToSync[0]) || periodsToSync[0]} sync done` : "Multi-period API sync done";
         onStatus(`${labelPrefix}: ${okCount}/${totalSteps} OK${skipCount > 0 ? `, ${skipCount} skipped/no data` : ""}, cached ${cachedCount} portal row(s) ✓`);
       }
@@ -664,6 +693,19 @@ export function GstReconCockpit({
       setBulkProgressPct(0);
     }
   }
+
+  // Auto-resume pending GSP sync as soon as OTP is verified in the modal
+  useEffect(() => {
+    const onOtpVerified = () => {
+      const pending = pendingResumeSyncRef.current;
+      if (!pending || pending.periods.length === 0) return;
+      pendingResumeSyncRef.current = null;
+      setPendingResumeCount(0);
+      void runGspSyncForPeriods(pending.periods, pending.scope);
+    };
+    window.addEventListener("erp:gst-otp-verified", onOtpVerified);
+    return () => window.removeEventListener("erp:gst-otp-verified", onOtpVerified);
+  });
 
   async function runMultiPeriodApiImport() {
     await runGspSyncForPeriods(plannedPeriods, exchangeCycle);
@@ -1641,21 +1683,23 @@ export function GstReconCockpit({
             <span className="font-bold uppercase text-slate-500 mr-1">Range Presets:</span>
             {[
               { label: "Active Month", f: `${exchangeToIso.slice(0, 7)}-01`, t: monthEndIso(Number(exchangeToIso.slice(0, 4)) || istPeriodDefaults.fyStartY, Number(exchangeToIso.slice(5, 7)) || 12) },
-              { label: "Last 3M", f: istPeriodDefaults.last3StartIso, t: istPeriodDefaults.currentMonthEndIso },
+              { label: "Last 3M", f: istPeriodDefaults.last3StartIso, t: istPeriodDefaults.todayIso },
               { label: `FY ${istPeriodDefaults.fyStartY}-${String((istPeriodDefaults.fyStartY + 1) % 100).padStart(2, "0")}`, f: istPeriodDefaults.currentFyStartIso, t: istPeriodDefaults.currentFyEndIso },
               { label: `FY ${istPeriodDefaults.fyStartY - 1}-${String(istPeriodDefaults.fyStartY % 100).padStart(2, "0")}`, f: istPeriodDefaults.prevFyStartIso, t: istPeriodDefaults.prevFyEndIso },
-              { label: "All GSTR-2B", f: entityRegDate && entityRegDate > "2020-08-01" ? entityRegDate : "2020-08-01", t: istPeriodDefaults.currentMonthEndIso },
-              { label: "All Since Reg.", f: entityRegDate || "2017-07-01", t: istPeriodDefaults.currentMonthEndIso },
+              { label: "All GSTR-2B", f: entityRegDate && entityRegDate > "2020-08-01" ? entityRegDate : "2020-08-01", t: istPeriodDefaults.todayIso },
+              { label: "All Since Reg.", f: entityRegDate || "2017-07-01", t: istPeriodDefaults.todayIso },
             ].map((pr) => {
               const clampedF = pr.f < effectiveMinMeta.minIsoDate ? effectiveMinMeta.minIsoDate : pr.f;
+              const rawT = pr.t < clampedF ? monthEndIso(Number(clampedF.slice(0, 4)), Number(clampedF.slice(5, 7))) : pr.t;
+              const clampedT = rawT > istPeriodDefaults.todayIso ? istPeriodDefaults.todayIso : rawT;
               return (
               <button
                 key={pr.label}
                 type="button"
-                onClick={() => { setRegClampNotice(null); setExchangeDatePair(clampedF, pr.t < clampedF ? monthEndIso(Number(clampedF.slice(0, 4)), Number(clampedF.slice(5, 7))) : pr.t); }}
+                onClick={() => { setRegClampNotice(null); setExchangeDatePair(clampedF, clampedT); }}
                 className="rounded border border-slate-300 bg-white hover:bg-indigo-50 hover:border-indigo-300 px-2 py-0.5 font-semibold text-slate-700"
               >
-                {pr.label} ({isoToDmy(clampedF)} → {isoToDmy(pr.t < clampedF ? clampedF : pr.t)})
+                {pr.label} ({isoToDmy(clampedF)} → {isoToDmy(clampedT)})
               </button>
               );
             })}
@@ -1779,25 +1823,34 @@ export function GstReconCockpit({
                   onChange={(e) => {
                     const txt = e.target.value;
                     setExchangeToText(txt);
+                    setToClampNotice(null);
                     const iso = parseFlexibleDateToIso(txt, "end");
-                    if (iso) setExchangeToIso(iso);
+                    if (iso) {
+                      if (iso > istPeriodDefaults.todayIso) {
+                        setExchangeToIso(istPeriodDefaults.todayIso);
+                        setToClampNotice(`End date capped to Today (${formatDateDdMmYy(istPeriodDefaults.todayIso)})`);
+                      } else {
+                        setExchangeToIso(iso);
+                      }
+                    }
                   }}
                   onBlur={() => {
                     const iso = parseFlexibleDateToIso(exchangeToText, "end");
                     if (iso) {
-                      const capped = iso > istPeriodDefaults.currentMonthEndIso ? istPeriodDefaults.currentMonthEndIso : iso;
+                      const capped = iso > istPeriodDefaults.todayIso ? istPeriodDefaults.todayIso : iso;
+                      setToClampNotice(iso > istPeriodDefaults.todayIso ? `End date capped to Today (${formatDateDdMmYy(istPeriodDefaults.todayIso)})` : null);
                       setExchangeToIso(capped);
                       setExchangeToText(isoToDmy(capped));
                     }
                   }}
-                  placeholder="DD-MM-YYYY (e.g. 31-12-2026)"
+                  placeholder={`DD-MM-YYYY (max ${isoToDmy(istPeriodDefaults.todayIso)})`}
                   className="w-full min-w-0 px-2.5 py-1.5 font-mono text-xs outline-none bg-transparent"
                 />
                 <button
                   type="button"
                   onClick={() => openNativePicker(toDatePickerRef.current)}
                   className="relative inline-flex items-center gap-1 px-2 py-1.5 cursor-pointer text-[#4c3cce] hover:bg-indigo-50 border-l border-slate-200 shrink-0 text-[10px] font-bold"
-                  title="Click to pick To Date from calendar"
+                  title="Click to pick To Date from calendar (max Today)"
                 >
                   <Calendar className="h-3.5 w-3.5" />
                   <span>Pick</span>
@@ -1805,11 +1858,12 @@ export function GstReconCockpit({
                     ref={toDatePickerRef}
                     type="date"
                     min={effectiveMinMeta.minIsoDate}
-                    max={istPeriodDefaults.currentMonthEndIso}
+                    max={istPeriodDefaults.todayIso}
                     value={exchangeToIso}
                     onChange={(e) => {
                       if (e.target.value) {
-                        const capped = e.target.value > istPeriodDefaults.currentMonthEndIso ? istPeriodDefaults.currentMonthEndIso : e.target.value;
+                        const capped = e.target.value > istPeriodDefaults.todayIso ? istPeriodDefaults.todayIso : e.target.value;
+                        setToClampNotice(e.target.value > istPeriodDefaults.todayIso ? `End date capped to Today (${formatDateDdMmYy(istPeriodDefaults.todayIso)})` : null);
                         setExchangeToIso(capped);
                         setExchangeToText(isoToDmy(capped));
                       }
@@ -1820,21 +1874,22 @@ export function GstReconCockpit({
                 </button>
               </div>
               <div className="text-[10px] mt-0.5 font-mono space-y-0.5">
-                <div className={toTextValid ? "text-slate-500" : "text-rose-600 font-semibold"}>
-                  {toTextValid ? `Period: ${exchangeToPeriod} (${mmYyyyToLabel(exchangeToPeriod)})` : "Use DD-MM-YYYY, 31-12-26, Dec-26, or Pick"}
+                <div className={toClampNotice ? "text-amber-700 font-semibold" : toTextValid ? "text-slate-500" : "text-rose-600 font-semibold"}>
+                  {toClampNotice || (toTextValid ? `Period: ${exchangeToPeriod} (${mmYyyyToLabel(exchangeToPeriod)})` : "Use DD-MM-YYYY, 30-12-26, Dec-26, or Pick")}
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-1 text-[9.5px] text-emerald-800">
-                  <span>Max (Current Month): {isoToDmy(istPeriodDefaults.currentMonthEndIso)}</span>
+                  <span>Max (Today): {isoToDmy(istPeriodDefaults.todayIso)}</span>
                   <button
                     type="button"
                     onClick={() => {
-                      setExchangeToIso(istPeriodDefaults.currentMonthEndIso);
-                      setExchangeToText(isoToDmy(istPeriodDefaults.currentMonthEndIso));
+                      setToClampNotice(null);
+                      setExchangeToIso(istPeriodDefaults.todayIso);
+                      setExchangeToText(isoToDmy(istPeriodDefaults.todayIso));
                     }}
                     className="font-bold text-[#4c3cce] hover:underline"
-                    title="Auto-fill end date to latest allowed month"
+                    title="Auto-fill end date to today"
                   >
-                    Fill Latest
+                    Fill Today
                   </button>
                 </div>
               </div>
@@ -1849,14 +1904,31 @@ export function GstReconCockpit({
                 <Square className="h-3 w-3" /> Stop Sync
               </button>
             ) : (
-              <button
-                type="button"
-                disabled={plannedPeriods.length === 0 || !fromTextValid || !toTextValid}
-                onClick={() => void runMultiPeriodApiImport()}
-                className="w-full rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] disabled:opacity-40 px-3 py-1.5 font-semibold text-white"
-              >
-                Import API ({plannedPeriods.length}M)
-              </button>
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  disabled={plannedPeriods.length === 0 || !fromTextValid || !toTextValid}
+                  onClick={() => void runMultiPeriodApiImport()}
+                  className="w-full rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] disabled:opacity-40 px-3 py-1.5 font-semibold text-white"
+                >
+                  Import API ({plannedPeriods.length}M)
+                </button>
+                {pendingResumeCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pending = pendingResumeSyncRef.current;
+                      if (!pending) return;
+                      pendingResumeSyncRef.current = null;
+                      setPendingResumeCount(0);
+                      void runGspSyncForPeriods(pending.periods, pending.scope);
+                    }}
+                    className="w-full rounded-lg border border-amber-400 bg-amber-100 hover:bg-amber-200 px-2 py-1 text-[10.5px] font-bold text-amber-950"
+                  >
+                    ↻ Resume Sync ({pendingResumeCount}M left)
+                  </button>
+                )}
+              </div>
             )}
             </div>
             <div className="sm:pt-5">
@@ -2223,27 +2295,33 @@ export function GstReconCockpit({
                 className="rounded border border-indigo-300 bg-white px-2 py-0.5 font-mono text-[10.5px] font-semibold"
               />
               <span className="text-slate-400">→</span>
-              <input
-                type="date"
-                value={customToDraft}
-                onChange={(e) => { if (e.target.value) setCustomToDraft(e.target.value); }}
-                aria-label="Custom reconciliation end date"
-                className="rounded border border-indigo-300 bg-white px-2 py-0.5 font-mono text-[10.5px] font-semibold"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  if (!customFromDraft || !customToDraft) return;
-                  const f = customFromDraft <= customToDraft ? customFromDraft : customToDraft;
-                  const t = customFromDraft <= customToDraft ? customToDraft : customFromDraft;
-                  setAllPeriodsMode(false);
-                  setPeriodFilter("ALL");
-                  setCustomFrom(f);
-                  setCustomTo(t);
-                  setCustomFromDraft(f);
-                  setCustomToDraft(t);
-                  setReconStage("summary");
-                }}
+                <input
+                  type="date"
+                  max={istPeriodDefaults.todayIso}
+                  value={customToDraft}
+                  onChange={(e) => {
+                    if (!e.target.value) return;
+                    setCustomToDraft(e.target.value > istPeriodDefaults.todayIso ? istPeriodDefaults.todayIso : e.target.value);
+                  }}
+                  aria-label="Custom reconciliation end date"
+                  className="rounded border border-indigo-300 bg-white px-2 py-0.5 font-mono text-[10.5px] font-semibold"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!customFromDraft || !customToDraft) return;
+                    const rawF = customFromDraft <= customToDraft ? customFromDraft : customToDraft;
+                    const rawT = customFromDraft <= customToDraft ? customToDraft : customFromDraft;
+                    const t = rawT > istPeriodDefaults.todayIso ? istPeriodDefaults.todayIso : rawT;
+                    const f = rawF > t ? t : rawF;
+                    setAllPeriodsMode(false);
+                    setPeriodFilter("ALL");
+                    setCustomFrom(f);
+                    setCustomTo(t);
+                    setCustomFromDraft(f);
+                    setCustomToDraft(t);
+                    setReconStage("summary");
+                  }}
                 className="rounded bg-[#4c3cce] hover:bg-[#3f31b8] px-2.5 py-0.5 font-bold text-white"
               >
                 Apply
@@ -2255,16 +2333,17 @@ export function GstReconCockpit({
                 const fyStart = m >= 4 ? y : y - 1;
                 const prevM = m === 1 ? 12 : m - 1;
                 const prevMY = m === 1 ? y - 1 : y;
+                const capToday = (iso: string) => (iso > istPeriodDefaults.todayIso ? istPeriodDefaults.todayIso : iso);
                 const presets: Array<{ lbl: string; f: string; t: string }> = [
-                  { lbl: "This M", f: `${y}-${String(m).padStart(2, "0")}-01`, t: monthEndIso(y, m) },
+                  { lbl: "This M", f: `${y}-${String(m).padStart(2, "0")}-01`, t: capToday(monthEndIso(y, m)) },
                   { lbl: "Last M", f: `${prevMY}-${String(prevM).padStart(2, "0")}-01`, t: monthEndIso(prevMY, prevM) },
-                  { lbl: "Q1", f: `${fyStart}-04-01`, t: `${fyStart}-06-30` },
-                  { lbl: "Q2", f: `${fyStart}-07-01`, t: `${fyStart}-09-30` },
-                  { lbl: "Q3", f: `${fyStart}-10-01`, t: `${fyStart}-12-31` },
-                  { lbl: "Q4", f: `${fyStart + 1}-01-01`, t: `${fyStart + 1}-03-31` },
-                  { lbl: `FY ${String(fyStart).slice(2)}-${String(fyStart + 1).slice(2)}`, f: `${fyStart}-04-01`, t: `${fyStart + 1}-03-31` },
+                  { lbl: "Q1", f: `${fyStart}-04-01`, t: capToday(`${fyStart}-06-30`) },
+                  { lbl: "Q2", f: `${fyStart}-07-01`, t: capToday(`${fyStart}-09-30`) },
+                  { lbl: "Q3", f: `${fyStart}-10-01`, t: capToday(`${fyStart}-12-31`) },
+                  { lbl: "Q4", f: `${fyStart + 1}-01-01`, t: capToday(`${fyStart + 1}-03-31`) },
+                  { lbl: `FY ${String(fyStart).slice(2)}-${String(fyStart + 1).slice(2)}`, f: `${fyStart}-04-01`, t: capToday(`${fyStart + 1}-03-31`) },
                   { lbl: `FY ${String(fyStart - 1).slice(2)}-${String(fyStart).slice(2)}`, f: `${fyStart - 1}-04-01`, t: `${fyStart}-03-31` },
-                ];
+                ].filter((pr) => pr.f <= istPeriodDefaults.todayIso);
                 return presets.map((p) => {
                   const active = !allPeriodsMode && effectiveFrom === p.f && effectiveTo === p.t;
                   return (
@@ -2624,6 +2703,37 @@ export function GstReconCockpit({
 
           {reconStage === "summary" && (
             <div className="space-y-2">
+              {/* End-to-End Sync Pipeline: Billing → Ledger → Reco → Return Filing */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10.5px]">
+                <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+                  <div className="font-bold text-slate-500 uppercase text-[9.5px]">1. Billing (Books)</div>
+                  <div className="font-mono font-bold text-slate-900">{scopedSummary.booksCount} vch • ₹{fmtInr(scopedSummary.booksTax)}</div>
+                </div>
+                <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 px-2.5 py-1.5">
+                  <div className="font-bold text-indigo-700 uppercase text-[9.5px]">2. Ledger Sync</div>
+                  <div className="font-mono font-bold text-indigo-950">Taxable ₹{fmtInr(scopedSummary.booksTaxable)}</div>
+                </div>
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 px-2.5 py-1.5">
+                  <div className="font-bold text-emerald-700 uppercase text-[9.5px]">3. Portal Reco ({returnType})</div>
+                  <div className="font-mono font-bold text-emerald-900">
+                    {scopedSummary.booksCount > 0 ? Math.round((scopedSummary.matched / Math.max(1, scopedSummary.booksCount)) * 100) : 0}% matched ({scopedSummary.matched}/{scopedSummary.booksCount})
+                  </div>
+                </div>
+                <div className={`rounded-lg border px-2.5 py-1.5 ${
+                  portalLoaded && notMatchedTotal === 0 && scopedSummary.onlyBooks === 0 && scopedSummary.onlyPortal === 0
+                    ? "border-emerald-400 bg-emerald-100/70"
+                    : "border-amber-300 bg-amber-50/70"
+                }`}>
+                  <div className="font-bold text-slate-700 uppercase text-[9.5px]">4. Return Ready</div>
+                  <div className="font-mono font-bold text-slate-900">
+                    {portalLoaded && notMatchedTotal === 0 && scopedSummary.onlyBooks === 0 && scopedSummary.onlyPortal === 0
+                      ? "✓ Ready to File"
+                      : portalLoaded
+                        ? `${notMatchedTotal + scopedSummary.onlyBooks + scopedSummary.onlyPortal} Action(s)`
+                        : "Awaiting Portal Data"}
+                  </div>
+                </div>
+              </div>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-indigo-200 bg-indigo-50/50 px-3 py-1.5 text-[11px]">
                 <span className="font-bold text-slate-700">Whole Period ({activePeriodLabel}):</span>
                 <span className="font-mono text-slate-900">Books Tax <strong>₹{fmtInr(scopedSummary.booksTax)}</strong></span>
