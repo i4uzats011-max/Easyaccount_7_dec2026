@@ -55,7 +55,16 @@ export type GstSection =
 type FilingCycleMode = "MONTHLY" | "QUARTERLY" | "COMPOSITION" | "ANNUAL";
 type ReturnSubTab = "iff" | "gstr1" | "gstr2" | "ims" | "gstr3b" | "gstr9" | "gstr9c" | "return_file" | "other_returns";
 type ReconBranch = "RETURN_RECON" | "LEDGER_RECON";
-type ReconSubTab = "gstr1_recon" | "gstr1a_recon" | "gstr2a_recon" | "gstr2b_recon" | "gstr3b_recon" | "ims_recon";
+type ReconSubTab =
+  | "overview"
+  | "gstr1_recon"
+  | "gstr1a_recon"
+  | "gstr2a_recon"
+  | "gstr2b_recon"
+  | "gstr3b_recon"
+  | "gstr9_recon"
+  | "ims_recon"
+  | "cross_check";
 type R1SubField = "summary" | "invoices" | "hsn_docs";
 type ReconFilter =
   | "ALL"
@@ -2167,173 +2176,276 @@ export function GstWorkspacePanel({
           </div>
 
           {activeBranch === "RETURN_RECON" && (
-          <div className="space-y-4">
-          <AllGstReturnsUnifiedMatrix
-            vouchers={livePeriodVouchers ?? vouchers}
-            retPeriod={retPeriod}
-            taxpayerProfile={entityFeatures.gstTaxpayerProfile || "REGULAR"}
-            onOpenRecon={(code) => {
-              const map: Record<string, ReconSubTab> = {
-                "GSTR-1": "gstr1_recon",
-                "GSTR-1A": "gstr1a_recon",
-                "IFF": "gstr1_recon",
-                "GSTR-2A": "gstr2a_recon",
-                "GSTR-2B": "gstr2b_recon",
-                "IMS": "ims_recon",
-                "GSTR-3B": "gstr3b_recon",
-              };
-              if (map[code]) {
-                setReconTab(map[code]);
-              } else {
-                setSection("reconciliation");
-              }
-            }}
-            onOpenFiling={(code) => {
-              if (code === "PMT-06" || code === "DRC-03") {
-                setSection("portal_hub");
-                return;
-              }
-              setSection("returns");
-              const map: Record<string, ReturnSubTab> = {
-                "IFF": "iff",
-                "GSTR-1": "gstr1",
-                "GSTR-1A": "gstr1",
-                "GSTR-2A": "gstr2",
-                "GSTR-2B": "gstr2",
-                "IMS": "ims",
-                "GSTR-3B": "gstr3b",
-                "GSTR-9": "gstr9",
-                "GSTR-9C": "gstr9c",
-              };
-              setReturnTab(map[code] || "other_returns");
-            }}
-          />
-          <div className="rounded-xl border border-indigo-200 bg-white p-4 shadow-sm text-xs space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="font-bold text-slate-900">
-                  Portal 2A ↔ 2B &amp; 3B ↔ 2B Reconciliation + ITC Comparison Sheet ({retPeriod})
-                </div>
-                <div className="text-[11px] text-slate-500">
-                  Import Portal GSTR-2A, GSTR-2B, or ITC Comparison CSV/JSON to detect timing differences &amp; Table 4 ITC variances automatically.
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                <label className="cursor-pointer rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100">
-                  Upload 2A JSON
-                  <input type="file" accept=".json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.currentTarget.value = ""; if (f) void f.text().then(setPortalGstr2aJson).catch(() => onError("Could not read GSTR-2A file.")); }} />
-                </label>
-                <label className="cursor-pointer rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100">
-                  Upload 2B JSON
-                  <input type="file" accept=".json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.currentTarget.value = ""; if (f) void f.text().then(setPortalGstr2bJson).catch(() => onError("Could not read GSTR-2B file.")); }} />
-                </label>
-                <label className="cursor-pointer rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1 font-semibold text-[#4c3cce] hover:bg-indigo-100">
-                  Upload ITC Comp CSV
-                  <input type="file" accept=".csv,.txt" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.currentTarget.value = ""; if (f) void f.text().then((t) => { setItcCompareCsv(t); onStatus(`Loaded ITC Comparison Sheet (${t.split(/\r?\n/).filter(Boolean).length} rows)`); }).catch(() => onError("Could not read ITC Comparison CSV.")); }} />
-                </label>
-              </div>
+          <div className="space-y-3">
+            {/* Clean Return-Wise Reconciliation Tab Bar (ONE focused return at a time — zero vertical clutter!) */}
+            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100/90 p-1.5 text-xs">
+              {(
+                [
+                  ["overview", "Overview Matrix", "All Returns"],
+                  ["gstr1_recon", "GSTR-1", "Outward"],
+                  ["gstr1a_recon", "GSTR-1A", "Amend"],
+                  ["gstr2a_recon", "GSTR-2A", "Dynamic"],
+                  ["gstr2b_recon", "GSTR-2B", "Static ITC"],
+                  ["gstr3b_recon", "GSTR-3B", "Net Tax"],
+                  ["gstr9_recon", "GSTR-9 / 9C", "Annual"],
+                  ["ims_recon", "IMS", "Actions"],
+                  ["cross_check", "2A ↔ 2B ↔ 3B", "Cross-Check"],
+                ] as const
+              ).map(([id, label, hint]) => {
+                const active = reconTab === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      setReconTab(id);
+                      setReconFilter("ALL");
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition whitespace-nowrap ${
+                      active
+                        ? "bg-[#1c1f2e] text-white shadow-sm"
+                        : "bg-white/80 text-slate-700 border border-slate-200/80 hover:bg-white hover:text-[#4c3cce]"
+                    }`}
+                  >
+                    <span>{label}</span>
+                    <span className={`text-[9.5px] font-medium ${active ? "text-indigo-200" : "text-slate-400"}`}>
+                      {hint}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
-                <div className="text-[10px] font-bold text-slate-500 uppercase">2A Invoices / Tax</div>
-                <div className="font-mono font-bold text-slate-900">{portalCrossCheck.r2aCount} • ₹{fmt(portalCrossCheck.tax2a)}</div>
-              </div>
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
-                <div className="text-[10px] font-bold text-slate-500 uppercase">2B Invoices / Tax</div>
-                <div className="font-mono font-bold text-slate-900">{portalCrossCheck.r2bCount} • ₹{fmt(portalCrossCheck.tax2b)}</div>
-              </div>
-              <div className={`rounded-lg border p-2 ${portalCrossCheck.r2aCount === 0 && portalCrossCheck.r2bCount === 0 ? "border-slate-200 bg-slate-50" : portalCrossCheck.diff2a2b === 0 ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
-                <div className={`text-[10px] font-bold uppercase ${portalCrossCheck.r2aCount === 0 && portalCrossCheck.r2bCount === 0 ? "text-slate-500" : "text-emerald-700"}`}>2A ↔ 2B Match</div>
-                <div className="font-mono font-bold text-slate-900">
-                  {portalCrossCheck.r2aCount === 0 && portalCrossCheck.r2bCount === 0
-                    ? "— (Load 2A/2B)"
-                    : `${portalCrossCheck.match2a2b} matched • ${portalCrossCheck.diff2a2b} diff`}
+
+            {/* OVERVIEW TAB: Unified Matrix ONLY */}
+            {reconTab === "overview" && (
+              <AllGstReturnsUnifiedMatrix
+                vouchers={livePeriodVouchers ?? vouchers}
+                retPeriod={retPeriod}
+                taxpayerProfile={entityFeatures.gstTaxpayerProfile || "REGULAR"}
+                onOpenRecon={(code) => {
+                  const map: Record<string, ReconSubTab> = {
+                    "GSTR-1": "gstr1_recon",
+                    "GSTR-1A": "gstr1a_recon",
+                    "IFF": "gstr1_recon",
+                    "GSTR-2A": "gstr2a_recon",
+                    "GSTR-2B": "gstr2b_recon",
+                    "IMS": "ims_recon",
+                    "GSTR-3B": "gstr3b_recon",
+                    "GSTR-9": "gstr9_recon",
+                    "GSTR-9C": "gstr9_recon",
+                  };
+                  setReconTab(map[code] || "gstr2b_recon");
+                }}
+                onOpenFiling={(code) => {
+                  if (code === "PMT-06" || code === "DRC-03") {
+                    setSection("portal_hub");
+                    return;
+                  }
+                  setSection("returns");
+                  const map: Record<string, ReturnSubTab> = {
+                    "IFF": "iff",
+                    "GSTR-1": "gstr1",
+                    "GSTR-1A": "gstr1",
+                    "GSTR-2A": "gstr2",
+                    "GSTR-2B": "gstr2",
+                    "IMS": "ims",
+                    "GSTR-3B": "gstr3b",
+                    "GSTR-9": "gstr9",
+                    "GSTR-9C": "gstr9c",
+                  };
+                  setReturnTab(map[code] || "other_returns");
+                }}
+              />
+            )}
+
+            {/* CROSS-CHECK TAB: Portal 2A ↔ 2B & 3B ↔ 2B + ITC Comparison Sheet + Notice Risk */}
+            {reconTab === "cross_check" && (
+              <div className="space-y-3">
+                <div className="rounded-xl border border-indigo-200 bg-white p-4 shadow-sm text-xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-bold text-slate-900">
+                        Portal 2A ↔ 2B &amp; 3B ↔ 2B Reconciliation + ITC Comparison Sheet ({retPeriod})
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Import Portal GSTR-2A, GSTR-2B, or ITC Comparison CSV/JSON to detect timing differences &amp; Table 4 ITC variances automatically.
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <label className="cursor-pointer rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100">
+                        Upload 2A JSON
+                        <input type="file" accept=".json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.currentTarget.value = ""; if (f) void f.text().then(setPortalGstr2aJson).catch(() => onError("Could not read GSTR-2A file.")); }} />
+                      </label>
+                      <label className="cursor-pointer rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100">
+                        Upload 2B JSON
+                        <input type="file" accept=".json" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.currentTarget.value = ""; if (f) void f.text().then(setPortalGstr2bJson).catch(() => onError("Could not read GSTR-2B file.")); }} />
+                      </label>
+                      <label className="cursor-pointer rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1 font-semibold text-[#4c3cce] hover:bg-indigo-100">
+                        Upload ITC Comp CSV
+                        <input type="file" accept=".csv,.txt" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.currentTarget.value = ""; if (f) void f.text().then((t) => { setItcCompareCsv(t); onStatus(`Loaded ITC Comparison Sheet (${t.split(/\r?\n/).filter(Boolean).length} rows)`); }).catch(() => onError("Could not read ITC Comparison CSV.")); }} />
+                      </label>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                      <div className="text-[10px] font-bold text-slate-500 uppercase">2A Invoices / Tax</div>
+                      <div className="font-mono font-bold text-slate-900">{portalCrossCheck.r2aCount} • ₹{fmt(portalCrossCheck.tax2a)}</div>
+                    </div>
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                      <div className="text-[10px] font-bold text-slate-500 uppercase">2B Invoices / Tax</div>
+                      <div className="font-mono font-bold text-slate-900">{portalCrossCheck.r2bCount} • ₹{fmt(portalCrossCheck.tax2b)}</div>
+                    </div>
+                    <div className={`rounded-lg border p-2 ${portalCrossCheck.r2aCount === 0 && portalCrossCheck.r2bCount === 0 ? "border-slate-200 bg-slate-50" : portalCrossCheck.diff2a2b === 0 ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
+                      <div className={`text-[10px] font-bold uppercase ${portalCrossCheck.r2aCount === 0 && portalCrossCheck.r2bCount === 0 ? "text-slate-500" : "text-emerald-700"}`}>2A ↔ 2B Match</div>
+                      <div className="font-mono font-bold text-slate-900">
+                        {portalCrossCheck.r2aCount === 0 && portalCrossCheck.r2bCount === 0
+                          ? "— (Load 2A/2B)"
+                          : `${portalCrossCheck.match2a2b} matched • ${portalCrossCheck.diff2a2b} diff`}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 p-2">
+                      <div className="text-[10px] font-bold text-amber-700 uppercase">Only 2A / Only 2B</div>
+                      <div className="font-mono font-bold text-amber-900">{portalCrossCheck.onlyIn2a} / {portalCrossCheck.onlyIn2b}</div>
+                    </div>
+                    <div className={`rounded-lg border p-2 ${portalCrossCheck.r2bCount === 0 ? "border-slate-200 bg-slate-50" : Math.abs(portalCrossCheck.var3bVs2b) <= 1 ? "border-emerald-200 bg-emerald-50" : "border-rose-200 bg-rose-50"}`}>
+                      <div className="text-[10px] font-bold text-slate-600 uppercase">3B/Books − 2B Var</div>
+                      <div className="font-mono font-bold text-slate-900">
+                        {portalCrossCheck.r2bCount === 0 ? "— (Load 2B)" : `₹${fmt(portalCrossCheck.var3bVs2b)}`}
+                      </div>
+                    </div>
+                  </div>
+                  {itcCompareCsv && (
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-900">
+                      ITC Comparison Sheet loaded ({itcCompareCsv.split(/\r?\n/).filter(Boolean).length} lines). Open Executive Analytics → ITC Comparison for month-by-month reconciliation.
+                    </div>
+                  )}
                 </div>
-              </div>
-              <div className="rounded-lg border border-amber-200 bg-amber-50 p-2">
-                <div className="text-[10px] font-bold text-amber-700 uppercase">Only 2A / Only 2B</div>
-                <div className="font-mono font-bold text-amber-900">{portalCrossCheck.onlyIn2a} / {portalCrossCheck.onlyIn2b}</div>
-              </div>
-              <div className={`rounded-lg border p-2 ${portalCrossCheck.r2bCount === 0 ? "border-slate-200 bg-slate-50" : Math.abs(portalCrossCheck.var3bVs2b) <= 1 ? "border-emerald-200 bg-emerald-50" : "border-rose-200 bg-rose-50"}`}>
-                <div className="text-[10px] font-bold text-slate-600 uppercase">3B/Books − 2B Var</div>
-                <div className="font-mono font-bold text-slate-900">
-                  {portalCrossCheck.r2bCount === 0 ? "— (Load 2B)" : `₹${fmt(portalCrossCheck.var3bVs2b)}`}
+                <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900">Notice Risk Check (DRC-01B / DRC-01C)</h3>
+                    <button type="button" disabled={busy} onClick={() => callGsp("gstin_returns_history")} className="rounded-lg bg-[#4c3cce] px-3 py-1.5 font-semibold text-white">
+                      Verify 3B Filing Status
+                    </button>
+                  </div>
+                  <table className="w-full text-xs text-left border border-slate-200 rounded-xl overflow-hidden">
+                    <thead className="bg-slate-50 text-slate-600 uppercase text-[10px]">
+                      <tr><th className="px-4 py-2.5">Comparison Head</th><th className="px-4 py-2.5 text-right">Books ₹</th><th className="px-4 py-2.5 text-right">GSTR-1 / 2B ₹</th><th className="px-4 py-2.5 text-center">Notice Risk Check</th></tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 font-mono">
+                      <tr>
+                        <td className="px-4 py-2.5 font-sans font-semibold">Outward Liability (3.1 vs GSTR-1)</td>
+                        <td className="px-4 py-2.5 text-right">₹{fmt(compStats.outGst)}</td>
+                        <td className="px-4 py-2.5 text-right">{portalCrossCheck.r1Count > 0 ? `₹${fmt(portalCrossCheck.tax1)}` : "—"}</td>
+                        <td className="px-4 py-2.5 text-center font-sans">
+                          {portalCrossCheck.r1Count === 0 ? (
+                            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-600">LOAD GSTR-1 JSON</span>
+                          ) : Math.abs(compStats.outGst - portalCrossCheck.tax1) <= 1 ? (
+                            <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">ALIGNED (NO DRC-01B) ✓</span>
+                          ) : (
+                            <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[10px] font-bold text-rose-800">DIFF ₹{fmt(Math.abs(compStats.outGst - portalCrossCheck.tax1))}</span>
+                          )}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="px-4 py-2.5 font-sans font-semibold">Input ITC Claim (4(A) vs GSTR-2B)</td>
+                        <td className="px-4 py-2.5 text-right text-emerald-700">₹{fmt(compStats.itcGoods + compStats.itcServices + compStats.itcCapitalGoods)}</td>
+                        <td className="px-4 py-2.5 text-right">{portalCrossCheck.r2bCount > 0 ? `₹${fmt(portalCrossCheck.tax2b)}` : "—"}</td>
+                        <td className="px-4 py-2.5 text-center font-sans">
+                          {portalCrossCheck.r2bCount === 0 ? (
+                            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-600">LOAD 2B TO CHECK</span>
+                          ) : Math.abs((compStats.itcGoods + compStats.itcServices + compStats.itcCapitalGoods) - portalCrossCheck.tax2b) <= 1 ? (
+                            <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">ALIGNED (NO DRC-01C) ✓</span>
+                          ) : (
+                            <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold text-amber-900">DIFF ₹{fmt(Math.abs((compStats.itcGoods + compStats.itcServices + compStats.itcCapitalGoods) - portalCrossCheck.tax2b))}</span>
+                          )}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
                 </div>
-              </div>
-            </div>
-            {itcCompareCsv && (
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-900">
-                ITC Comparison Sheet loaded ({itcCompareCsv.split(/\r?\n/).filter(Boolean).length} lines). Open Executive Analytics → ITC Comparison for month-by-month reconciliation.
               </div>
             )}
-          </div>
-          {currentEntity && (
-            <GstReconCockpit
-              tenantId={tenantId}
-              entityId={currentEntity.id}
-              entityName={currentEntity.name}
-              gstin={currentEntity.gstin}
-              fromDate={resolvedRange.from}
-              toDate={resolvedRange.to}
-              retPeriod={retPeriod}
-              onRefreshWorkspace={onRefresh}
-              onStatus={onStatus}
-              onError={onError}
-              onCallGsp={callGsp}
-              onOpenOtp={() => {
-                setSavedUsernameNotice(null);
-                setGstPortalUsername(entityFeatures.gstPortalUsername || "");
-                setShowOtpModal(true);
-              }}
-              onOpenApiSetup={() => {
-                setNicUsername(currentEntity.eway_username ?? "");
-                setShowNicModal(true);
-              }}
-              savedGstPortalUsername={entityFeatures.gstPortalUsername || ""}
-              gstRegistrationDate={entityFeatures.gstRegistrationDate || ""}
-              testMode={testMode}
-              initialReturnType={
-                reconTab === "gstr1_recon"
-                  ? "GSTR1"
-                  : reconTab === "gstr1a_recon"
-                    ? "GSTR1A"
-                    : reconTab === "gstr2a_recon"
-                      ? "GSTR2A"
-                      : reconTab === "gstr3b_recon"
-                        ? "GSTR3B"
-                        : "GSTR2B"
-              }
-            />
-          )}
+
+            {/* RETURN-SPECIFIC RECON COCKPIT (Single Return at a Time — Zero Duplicate Tabs!) */}
+            {currentEntity &&
+              (reconTab === "gstr1_recon" ||
+                reconTab === "gstr1a_recon" ||
+                reconTab === "gstr2a_recon" ||
+                reconTab === "gstr2b_recon" ||
+                reconTab === "gstr3b_recon" ||
+                reconTab === "gstr9_recon") && (
+                <GstReconCockpit
+                  tenantId={tenantId}
+                  entityId={currentEntity.id}
+                  entityName={currentEntity.name}
+                  gstin={currentEntity.gstin}
+                  fromDate={resolvedRange.from}
+                  toDate={resolvedRange.to}
+                  retPeriod={retPeriod}
+                  onRefreshWorkspace={onRefresh}
+                  onStatus={onStatus}
+                  onError={onError}
+                  onCallGsp={callGsp}
+                  onOpenOtp={() => {
+                    setSavedUsernameNotice(null);
+                    setGstPortalUsername(entityFeatures.gstPortalUsername || "");
+                    setShowOtpModal(true);
+                  }}
+                  onOpenApiSetup={() => {
+                    setNicUsername(currentEntity.eway_username ?? "");
+                    setShowNicModal(true);
+                  }}
+                  savedGstPortalUsername={entityFeatures.gstPortalUsername || ""}
+                  gstRegistrationDate={entityFeatures.gstRegistrationDate || ""}
+                  testMode={testMode}
+                  hideReturnTabs
+                  controlledReturnType={
+                    reconTab === "gstr1_recon"
+                      ? "GSTR1"
+                      : reconTab === "gstr1a_recon"
+                        ? "GSTR1A"
+                        : reconTab === "gstr2a_recon"
+                          ? "GSTR2A"
+                          : reconTab === "gstr3b_recon"
+                            ? "GSTR3B"
+                            : reconTab === "gstr9_recon"
+                              ? "GSTR9_9C"
+                              : "GSTR2B"
+                  }
+                  onReturnTypeChange={(next) => {
+                    const m: Record<string, ReconSubTab> = {
+                      GSTR1: "gstr1_recon",
+                      GSTR1A: "gstr1a_recon",
+                      GSTR2A: "gstr2a_recon",
+                      GSTR2B: "gstr2b_recon",
+                      GSTR3B: "gstr3b_recon",
+                      GSTR9_9C: "gstr9_recon",
+                    };
+                    if (m[next]) setReconTab(m[next]);
+                  }}
+                />
+              )}
+
+            {/* IMS TAB: Dedicated Invoice Management Check */}
+            {reconTab === "ims_recon" && (
+              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3 text-xs">
+                <h3 className="text-sm font-bold text-slate-900">IMS Supplier Action Summary ({retPeriod})</h3>
+                <p className="text-slate-500">
+                  Accepted: {purchaseVouchers.filter((v) => (imsDecisions[v.id] || "ACCEPT") === "ACCEPT").length} • Pending:{" "}
+                  {purchaseVouchers.filter((v) => imsDecisions[v.id] === "PENDING").length} • Rejected:{" "}
+                  {purchaseVouchers.filter((v) => imsDecisions[v.id] === "REJECT").length}
+                </p>
+                {renderReconTable(r2bRecon, "No inward supplier bills to verify under IMS.")}
+              </div>
+            )}
+
+            {/* Compact Collapsible Direct GSP Quick Tool ONLY for the Active Return (No Duplicate 6-Tab Bar!) */}
+            {(reconTab === "gstr1_recon" || reconTab === "gstr1a_recon" || reconTab === "gstr2a_recon" || reconTab === "gstr2b_recon" || reconTab === "gstr3b_recon") && (
           <details className="rounded-xl border border-slate-200 bg-white/80 p-3 text-xs">
             <summary className="cursor-pointer font-bold text-slate-700">
-              Legacy JSON Fetch / Upload Tools &amp; 3-Way Check (GSP Direct Mode)
+              Quick Direct GSP / Offline JSON Tool ({reconTab.replace("_recon", "").toUpperCase()})
             </summary>
           <div className="space-y-4 pt-3">
-          <div className="flex flex-wrap gap-2 bg-slate-100 p-1.5 rounded-xl border border-slate-200 w-fit text-xs">
-            {(
-              [
-                ["gstr1_recon", "GSTR-1 Recon (Sales)"],
-                ["gstr1a_recon", "GSTR-1A / Amendments"],
-                ["gstr2a_recon", "GSTR-2A Recon (Live Dynamic)"],
-                ["gstr2b_recon", "GSTR-2B Recon (Static ITC)"],
-                ["gstr3b_recon", "GSTR-3B Recon (3-Way)"],
-                ["ims_recon", "IMS Check"],
-              ] as const
-            ).map(([id, lbl]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => {
-                  setReconTab(id);
-                  setReconFilter("ALL");
-                }}
-                className={`rounded-lg px-3.5 py-1.5 font-semibold transition ${reconTab === id ? "bg-white text-[#4c3cce] shadow-sm" : "text-slate-600"}`}
-              >
-                {lbl}
-              </button>
-            ))}
-          </div>
 
           {/* 3A. GSTR-1 RECON ONLY */}
           {reconTab === "gstr1_recon" && (
@@ -2554,19 +2666,9 @@ export function GstWorkspacePanel({
               </table>
             </div>
           )}
-          {reconTab === "ims_recon" && (
-            <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3 text-xs">
-              <h3 className="text-sm font-bold text-slate-900">IMS Supplier Action Summary ({retPeriod})</h3>
-              <p className="text-slate-500">
-                Accepted: {purchaseVouchers.filter((v) => (imsDecisions[v.id] || "ACCEPT") === "ACCEPT").length} • Pending:{" "}
-                {purchaseVouchers.filter((v) => imsDecisions[v.id] === "PENDING").length} • Rejected:{" "}
-                {purchaseVouchers.filter((v) => imsDecisions[v.id] === "REJECT").length}
-              </p>
-              {renderReconTable(r2bRecon, "No inward supplier bills to verify under IMS.")}
-            </div>
-          )}
           </div>
           </details>
+            )}
         </div>
           )}
 

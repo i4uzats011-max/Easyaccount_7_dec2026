@@ -94,6 +94,9 @@ interface GstReconCockpitProps {
   gstRegistrationDate?: string;
   testMode?: boolean;
   initialReturnType?: GstReturnKind;
+  controlledReturnType?: GstReturnKind | "GSTR9_9C";
+  onReturnTypeChange?: (next: GstReturnKind | "GSTR9_9C") => void;
+  hideReturnTabs?: boolean;
 }
 
 function isoToMmYyyy(iso: string): string {
@@ -257,6 +260,9 @@ export function GstReconCockpit({
   gstRegistrationDate = "",
   testMode = true,
   initialReturnType = "GSTR2B",
+  controlledReturnType,
+  onReturnTypeChange,
+  hideReturnTabs = false,
 }: GstReconCockpitProps) {
   const [entityRegDate, setEntityRegDate] = useState<string>(() => parseGstDateToIso(gstRegistrationDate) || "");
   const [editingRegDate, setEditingRegDate] = useState(false);
@@ -283,7 +289,22 @@ export function GstReconCockpit({
     const clean = parseGstDateToIso(gstRegistrationDate) || "";
     setEntityRegDate(clean);
   }, [gstRegistrationDate, entityId]);
-  const [returnType, setReturnType] = useState<GstReturnKind | "GSTR9_9C">(initialReturnType);
+  const [returnType, setReturnType] = useState<GstReturnKind | "GSTR9_9C">(
+    controlledReturnType ?? initialReturnType
+  );
+  const [showInlineFilters, setShowInlineFilters] = useState(false);
+
+  useEffect(() => {
+    if (controlledReturnType && controlledReturnType !== returnType) {
+      setReturnType(controlledReturnType);
+      setSectionFilter("ALL");
+      setCategoryFilter("ALL");
+      setBucketFilter("ALL");
+      setReconStage("periods");
+      setSearchQuery("");
+      setShowInlineFilters(false);
+    }
+  }, [controlledReturnType, returnType]);
   const [report, setReport] = useState<GstReconSummaryReport | null>(null);
   const [gstr9And9c, setGstr9And9c] = useState<Gstr9And9cSummary | null>(null);
   const [loading, setLoading] = useState(false);
@@ -1333,8 +1354,43 @@ export function GstReconCockpit({
 
   return (
     <div className="space-y-4">
-      {/* Return Selector + GST Exchange Bar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+      {/* Return Selector (or Focused Header when controlled by parent Return-Wise Tabs) + GST Exchange Bar */}
+      <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        {hideReturnTabs ? (
+          <div className="min-w-0">
+            <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+              <span className="rounded-md bg-[#4c3cce] px-2 py-0.5 text-[11px] font-bold text-white">
+                {returnType === "GSTR9_9C" ? "GSTR-9 / 9C" : returnType}
+              </span>
+              <span>
+                {returnType === "GSTR1"
+                  ? "Outward Supplies Reconciliation"
+                  : returnType === "GSTR1A"
+                    ? "Sales Amendments Reconciliation"
+                    : returnType === "GSTR2A"
+                      ? "Dynamic Supplier ITC Reconciliation"
+                      : returnType === "GSTR2B"
+                        ? "Static ITC Statement Reconciliation (Part A / B)"
+                        : returnType === "GSTR3B"
+                          ? "Net Tax Liability & 3-Way Reconciliation"
+                          : "Annual Return & Audit Reconciliation"}
+              </span>
+            </h3>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              {returnType === "GSTR1"
+                ? "Sales Books vs Portal GSTR-1 (B2B, B2CL, B2CS, CDNR, EXP, HSN & Docs)."
+                : returnType === "GSTR1A"
+                  ? "Amendments & Credit/Debit Notes added after GSTR-1 before GSTR-3B."
+                  : returnType === "GSTR2A"
+                    ? "Live auto-drafted inward supplies from suppliers (including unfiled/late bills)."
+                    : returnType === "GSTR2B"
+                      ? "Locked monthly ITC statement used for GSTR-3B Table 4 claim & vendor follow-up."
+                      : returnType === "GSTR3B"
+                        ? "Books vs GSTR-1 / 2B vs filed GSTR-3B to prevent DRC-01B / DRC-01C notices."
+                        : "Consolidated yearly outward, inward ITC & turnover summary (Table 4–14)."}
+            </p>
+          </div>
+        ) : (
         <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
           {(
             [
@@ -1351,6 +1407,7 @@ export function GstReconCockpit({
               type="button"
               onClick={() => {
                 setReturnType(id);
+                onReturnTypeChange?.(id);
                 setSectionFilter("ALL");
                 setCategoryFilter("ALL");
                 setBucketFilter("ALL");
@@ -1367,6 +1424,7 @@ export function GstReconCockpit({
             </button>
           ))}
         </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <button
@@ -2045,10 +2103,10 @@ export function GstReconCockpit({
           <div className="bg-slate-50 border-b border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <div className="flex flex-wrap items-center gap-1">
               {([
-                ["periods", `Period-Wise (${periodMatrix.length})`],
-                ["summary", "Section Summary"],
-                ["party", "Party-wise"],
-                ["voucher", `All Records (${periodScopedRows.length})`],
+                ["periods", `1. Periods (${periodMatrix.length})`],
+                ["summary", "2. Summary"],
+                ["party", "3. Party-wise"],
+                ["voucher", `4. Vouchers (${periodScopedRows.length})`],
               ] as const).map(([st, lbl]) => (
                 <button
                   key={st}
@@ -2277,9 +2335,42 @@ export function GstReconCockpit({
             </div>
           )}
 
-          {/* Schema-Wise Group Tabs (B2B / B2CL / B2CS / CDNR / CDNUR / IMPG / EXP / RCM / NIL) + Error Category Pills */}
-          {report && (
+          {/* Collapsible Schema-Wise Group Tabs (B2B / B2CL / CDNR / IMPG / ...) + Error Category Pills */}
+          {report && (() => {
+            const hasActiveFilter = sectionFilter !== "ALL" || categoryFilter !== "ALL";
+            const filtersExpanded = showInlineFilters || hasActiveFilter;
+            return (
             <div className="space-y-2 pb-2 border-b border-slate-200">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+                <button
+                  type="button"
+                  onClick={() => setShowInlineFilters((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-bold transition ${
+                    filtersExpanded
+                      ? "border-indigo-300 bg-indigo-50 text-[#4c3cce]"
+                      : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  <Filter className="h-3 w-3" />
+                  {filtersExpanded ? "Hide Group & Error Filters" : "Filter by Group (B2B / CDNR / IMPG) or Error"}
+                  {hasActiveFilter && (
+                    <span className="rounded-full bg-[#4c3cce] px-1.5 py-0 text-[9.5px] text-white">
+                      {(sectionFilter !== "ALL" ? 1 : 0) + (categoryFilter !== "ALL" ? 1 : 0)} active
+                    </span>
+                  )}
+                </button>
+                {hasActiveFilter && (
+                  <button
+                    type="button"
+                    onClick={() => { setSectionFilter("ALL"); setCategoryFilter("ALL"); }}
+                    className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 font-semibold text-rose-700 hover:bg-rose-100"
+                  >
+                    Clear Group / Error Filter
+                  </button>
+                )}
+              </div>
+              {filtersExpanded && (
+              <>
               <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
                 <span className="font-bold uppercase text-slate-500 mr-1">Group ({returnType}):</span>
                 <button
@@ -2356,8 +2447,11 @@ export function GstReconCockpit({
                   );
                 })}
               </div>
+              </>
+              )}
             </div>
-          )}
+            );
+          })()}
 
           {reconStage === "summary" && (
             <div className="overflow-x-auto border border-slate-300 rounded-lg">
