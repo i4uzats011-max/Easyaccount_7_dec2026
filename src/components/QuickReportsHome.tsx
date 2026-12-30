@@ -822,6 +822,21 @@ export function QuickReportsHome({
     const onKey = (e: KeyboardEvent) => {
       const targetEl = e.target as HTMLElement | null;
       const inInput = targetEl && ["INPUT", "TEXTAREA", "SELECT"].includes(targetEl.tagName);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (f4Open) {
+          setF4Open(false);
+        } else {
+          setStmtLedgerId(null);
+          setStmtData(null);
+          setStmtLocalFrom(null);
+          setStmtLocalTo(null);
+          setStmtVType("ALL");
+          setStmtSearch("");
+        }
+        return;
+      }
       if (e.key === "F1") {
         e.preventDefault();
         setStmtDetailed((v) => !v);
@@ -838,19 +853,6 @@ export function QuickReportsHome({
         } else if (e.key === "Enter" && stmtData.rows[stmtRowIdx]) {
           e.preventDefault();
           onOpenVoucher(stmtData.rows[stmtRowIdx].voucherId, "alter");
-        }
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        if (f4Open) {
-          setF4Open(false);
-        } else {
-          setStmtLedgerId(null);
-          setStmtData(null);
-          setStmtLocalFrom(null);
-          setStmtLocalTo(null);
-          setStmtVType("ALL");
-          setStmtSearch("");
         }
       }
     };
@@ -2013,8 +2015,8 @@ export function QuickReportsHome({
 
       {/* ── INLINE FAST SQL LEDGER VOUCHERS MODAL (F1 Detailed • F4 Switch Ledger • Period • Running Bal • Totals Footer) ── */}
       {stmtLedgerId && (
-        <div role="dialog" aria-modal="true" aria-label="Ledger Vouchers" className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/55 p-2 sm:p-4">
-          <div className="relative w-full max-w-6xl max-h-[92vh] bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden text-xs">
+        <div role="dialog" aria-modal="true" aria-label="Ledger Vouchers" className="fixed inset-0 z-[75] flex flex-col bg-white">
+          <div className="relative w-full h-full bg-white flex flex-col overflow-hidden text-xs">
             {/* Top Ribbon */}
             <div className="bg-[#1c1f2e] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
@@ -2042,7 +2044,7 @@ export function QuickReportsHome({
                       Period: {stmtData?.period?.from || stmtFrom} → {stmtData?.period?.to || stmtTo}
                     </span>
                   )}{" "}
-                  • F1: Detailed/Condensed • F4: Switch Ledger • Esc: Close
+                  • F1: Detailed/Condensed • F4: Switch Ledger • Esc: Back
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -2197,10 +2199,10 @@ export function QuickReportsHome({
                     setStmtLocalTo(null);
                     setStmtCurrencyFilter("ALL");
                   }}
-                  className="text-slate-300 hover:text-white pl-1"
-                  title="Close (Esc)"
+                  className="rounded border border-slate-500 px-2 py-0.5 text-[11px] font-semibold text-slate-100 hover:bg-white/10 inline-flex items-center gap-1"
+                  title="Back (Esc)"
                 >
-                  <X className="h-4 w-4" />
+                  ← Back (Esc)
                 </button>
               </div>
             </div>

@@ -7939,11 +7939,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           : "";
         return (
           <div
-            className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4"
+            className="fixed inset-0 z-[70] flex flex-col bg-white"
             onClick={() => setLedgerViewer(null)}
           >
             <div
-              className="w-full max-w-5xl rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden text-xs"
+              className="w-full h-full bg-white flex flex-col overflow-hidden text-xs"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="bg-slate-900 px-5 py-3.5 text-white flex flex-wrap items-center justify-between gap-3">
@@ -8075,7 +8075,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     onClick={() => setLedgerViewer(null)}
                     className="rounded border border-slate-600 px-2.5 py-1 text-[11px] font-semibold hover:bg-white/10"
                   >
-                    Close (Esc)
+                    ← Back (Esc)
                   </button>
                 </div>
               </div>
@@ -8131,7 +8131,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   </button>
                 )}
               </div>
-              <div className="max-h-[65vh] overflow-y-auto p-4 space-y-3">
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
                 {ledgerViewerActionMsg && (
                   <div
                     className={`rounded-lg border px-3 py-1.5 text-[11px] flex items-center justify-between ${

@@ -1793,7 +1793,7 @@ export function FinancialsAndRegistersPanel({
             });
             const filtered = norm.filter((r) => {
               if (auditFilter === "CREATED" && !/CREATED|ENDORSED/.test(r.action)) return false;
-              if (auditFilter === "ALTERED" && !/ALTERED|UPDATED|CANCELLED/.test(r.action)) return false;
+              if (auditFilter === "ALTERED" && !/ALTERED|UPDATED|CANCELLED|RESTORED|STATUS_CHANGED/.test(r.action)) return false;
               if (auditFilter === "DELETED" && !/DELETED/.test(r.action)) return false;
               if (auditFilter === "USERS" && !/USER_|MEMBER_/.test(r.action)) return false;
               return true;

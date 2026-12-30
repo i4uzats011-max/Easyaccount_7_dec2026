@@ -293,6 +293,9 @@ export async function POST(request: Request) {
   }
 
   if (d.action === "update_voucher_status") {
+    if (access.role !== "MASTER_ADMIN" && !access.permissions.canAlter && !access.permissions.canPost) {
+      return NextResponse.json({ error: "RBAC: Alter/Post rights required to change voucher status." }, { status: 403 });
+    }
     const [existingV] = await db
       .select({
         id: vouchers.id,
@@ -639,14 +642,17 @@ export async function POST(request: Request) {
     if (d.status !== undefined && d.status !== existingV.status) {
       await appendTamperEvidentAuditLog({
         tenantId: d.tenantId,
+        entityId: existingV.entity_id,
         actorUserId: user.id,
         actorEmail: user.email || undefined,
-        action: "VOUCHER_STATUS_CHANGED",
+        action: d.status === "CANCELLED" ? "VOUCHER_CANCELLED" : existingV.status === "CANCELLED" && d.status === "POSTED" ? "VOUCHER_RESTORED" : "VOUCHER_STATUS_CHANGED",
         resourceType: "VOUCHER",
         resourceId: existingV.id,
+        voucherNumber: existingV.voucher_number,
+        partyName: existingV.party_name || "",
         summary: `${existingV.voucher_number} status ${existingV.status} → ${d.status}`,
-        before: { status: existingV.status },
-        after: { status: d.status },
+        before: { status: existingV.status, voucherNumber: existingV.voucher_number, partyName: existingV.party_name || "" },
+        after: { status: d.status, voucherNumber: existingV.voucher_number, partyName: existingV.party_name || "" },
       });
     }
     return NextResponse.json({ ok: true });
