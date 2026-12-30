@@ -3126,7 +3126,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 const subMenus: Record<string, Array<{ key: string; label: string; run: () => void; activeSub: boolean }>> = {
                   gst: [
                     { key: "returns", label: "Return Filing (M / Q / Annual / IMS)", run: () => setGstSubSection("returns"), activeSub: gstSubSection === "returns" },
-                    { key: "reconciliation", label: "GST Reconciliation (Returns & Ledgers)", run: () => setGstSubSection("reconciliation" as const), activeSub: gstSubSection === "reconciliation" || gstSubSection === "ledgers" },
+                    { key: "reconciliation", label: "GST Return Reconciliation", run: () => setGstSubSection("reconciliation" as const), activeSub: gstSubSection === "reconciliation" },
+                    { key: "ledgers", label: "GST Ledger Reconciliation", run: () => setGstSubSection("ledgers" as const), activeSub: gstSubSection === "ledgers" },
                     { key: "portal_hub", label: "Portal API Hub (Notices / Ledgers / Challans / Refunds)", run: () => setGstSubSection("portal_hub"), activeSub: gstSubSection === "portal_hub" },
                     { key: "computation", label: "GST Computation", run: () => setGstSubSection("computation"), activeSub: gstSubSection === "computation" },
                     { key: "eway", label: "E-Way Bill", run: () => setGstSubSection("eway"), activeSub: gstSubSection === "eway" },

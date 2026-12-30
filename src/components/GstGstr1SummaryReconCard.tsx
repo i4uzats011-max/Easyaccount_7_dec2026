@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -40,6 +40,7 @@ export interface Gstr1ExtraTablesPayload {
 interface GstGstr1SummaryReconCardProps {
   returnType: "GSTR1" | "GSTR1A";
   data: Gstr1ExtraTablesPayload;
+  initialTab?: "HSN" | "DOCS" | "NIL" | "TABLES";
   onSyncPortalTables?: () => void;
   syncBusy?: boolean;
 }
@@ -74,10 +75,14 @@ const ALL_GSTR1_TABLES = ["b2b", "b2ba", "b2cl", "b2cs", "cdnr", "cdnur", "exp",
 export function GstGstr1SummaryReconCard({
   returnType,
   data,
+  initialTab = "HSN",
   onSyncPortalTables,
   syncBusy,
 }: GstGstr1SummaryReconCardProps) {
-  const [tab, setTab] = useState<"HSN" | "DOCS" | "NIL" | "TABLES">("HSN");
+  const [tab, setTab] = useState<"HSN" | "DOCS" | "NIL" | "TABLES">(initialTab);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
   const [hsnFilter, setHsnFilter] = useState<"ALL" | "RECONCILED" | "MISMATCH" | "BOOKS_ONLY" | "PORTAL_ONLY">("ALL");
   const [search, setSearch] = useState("");
   const [expandedDocKey, setExpandedDocKey] = useState<string | null>(null);

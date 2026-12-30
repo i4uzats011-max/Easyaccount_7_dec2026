@@ -37,6 +37,11 @@ import { indianPincodeToState, isValidIndianPincode, normalizePincode } from "@/
 import { hasRequiredEwayCreds, sanitizeNicDocNo, sanitizeNicVehicleNo, toDmyDateIst } from "@/lib/nic-eway-einvoice";
 import type { GstComplianceData } from "./SapEnterprisePanels";
 import { GstReconCockpit } from "./GstReconCockpit";
+import {
+  GstElectronicLedgersImportCard,
+  type Gstr3bLite,
+} from "./GstElectronicLedgersImportCard";
+import type { BooksMonthly3bSummary } from "@/lib/gst-summary-recon";
 import type { ReconAlterHighlight } from "@/lib/gst-recon-ml";
 import { GstPortalApiHub } from "./GstPortalApiHub";
 import { GstHeadwiseLedgerReconMatrix, AllGstReturnsUnifiedMatrix } from "./GstAllReturnsAndLedgersMatrix";
@@ -211,6 +216,9 @@ export function GstWorkspacePanel({
   const [reconFilter, setReconFilter] = useState<ReconFilter>("ALL");
   const [gstr2aTable, setGstr2aTable] = useState<string>("b2b");
   const [ledgerTab, setLedgerTab] = useState<LedgerSubTab>("CREDIT_LEDGER");
+  const [ledger3bSummaries, setLedger3bSummaries] = useState<Gstr3bLite[]>([]);
+  const [ledgerBooksMonthly, setLedgerBooksMonthly] = useState<BooksMonthly3bSummary[]>([]);
+  const [ledgerCached3bCount, setLedgerCached3bCount] = useState(0);
   const [ewbSubTab, setEwbSubTab] = useState<EwbSubTab>("generate");
   const [einvoiceSubTab, setEinvoiceSubTab] = useState<EinvoiceSubTab>("generate");
   const [ewbNoInput, setEwbNoInput] = useState("");
@@ -282,6 +290,32 @@ export function GstWorkspacePanel({
       retPeriod: `${String(mo).padStart(2, "0")}${yrStr}`,
     };
   }, [periodMode, selectedFyStart, selectedMonth, selectedQuarter, fromDate, toDate, currentYm, nowDate]);
+
+  useEffect(() => {
+    if (section !== "ledgers" || !tenantId || !currentEntity?.id) return;
+    let cancelled = false;
+    const todayCap = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+    const effTo = resolvedRange.to > todayCap ? todayCap : resolvedRange.to;
+    const qs = new URLSearchParams({
+      tenantId,
+      entityId: currentEntity.id,
+      returnType: "GSTR3B",
+      from: resolvedRange.from,
+      to: effTo,
+    });
+    fetch(`/api/gst/reconciliation?${qs.toString()}`)
+      .then((r) => r.json().catch(() => ({})).then((j) => ({ ok: r.ok, j })))
+      .then(({ ok, j }) => {
+        if (cancelled || !ok) return;
+        if (Array.isArray(j.gstr3bSummaries)) setLedger3bSummaries(j.gstr3bSummaries);
+        if (Array.isArray(j.booksMonthlySummary)) setLedgerBooksMonthly(j.booksMonthlySummary);
+        if (Array.isArray(j.staticCacheStatus?.GSTR3B)) setLedgerCached3bCount(j.staticCacheStatus.GSTR3B.length);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [section, tenantId, currentEntity?.id, resolvedRange.from, resolvedRange.to]);
 
   // Fetch REAL SQL vouchers for selected entity + date range (eliminates 250-row bootstrap cap!)
   useEffect(() => {
@@ -2679,9 +2713,22 @@ export function GstWorkspacePanel({
         </div>
           )}
 
-          {/* ==================== LEDGER RECONCILIATION (CREDIT | CASH | LIABILITY) ==================== */}
+          {/* ==================== LEDGER RECONCILIATION (DEDICATED MAIN-TREE PAGE: ALL 5 ELECTRONIC LEDGERS) ==================== */}
           {activeBranch === "LEDGER_RECON" && (
         <div className="space-y-4">
+        {currentEntity && (
+          <GstElectronicLedgersImportCard
+            tenantId={tenantId}
+            entityId={currentEntity.id}
+            activePeriod={retPeriod}
+            gstr3bSummaries={ledger3bSummaries}
+            booksMonthlySummary={ledgerBooksMonthly}
+            cachedGstr3bCount={ledgerCached3bCount}
+            onCallGsp={callGsp}
+            onStatus={onStatus}
+            onError={onError}
+          />
+        )}
         <GstHeadwiseLedgerReconMatrix
           tenantId={tenantId}
           entityId={currentEntity?.id}

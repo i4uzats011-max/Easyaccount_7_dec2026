@@ -24,12 +24,11 @@ import {
 import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 import { VoucherAlterationModal } from "./VoucherAlterationModal";
 import { GstMlExceptionsPanel } from "./GstMlExceptionsPanel";
-import { GstElectronicLedgersImportCard } from "./GstElectronicLedgersImportCard";
 import {
   GstGstr1SummaryReconCard,
   type Gstr1ExtraTablesPayload,
 } from "./GstGstr1SummaryReconCard";
-import type { BooksMonthly3bSummary } from "@/lib/gst-summary-recon";
+import { reconcileDocSummaries, reconcileHsnSummaries } from "@/lib/gst-summary-recon";
 import {
   predictReconFieldsToHighlight,
   type ReconAlterHighlight,
@@ -315,7 +314,9 @@ export function GstReconCockpit({
     controlledReturnType ?? initialReturnType
   );
   const [showInlineFilters, setShowInlineFilters] = useState(false);
-  const [showEmptySections, setShowEmptySections] = useState(false);
+  // Default TRUE so every official GSTN table (4A -> 4B -> 5 -> 6A -> 7 -> 8 -> 9A -> 9B -> 11 -> 12 HSN -> 13 Docs) shows in numerical order!
+  const [showEmptySections, setShowEmptySections] = useState(true);
+  const [summaryDrillTab, setSummaryDrillTab] = useState<"HSN" | "DOCS" | "NIL" | "TABLES" | null>(null);
 
   useEffect(() => {
     if (controlledReturnType && controlledReturnType !== returnType) {
@@ -341,17 +342,26 @@ export function GstReconCockpit({
   const [customFrom, setCustomFrom] = useState<string | null>(null);
   const [customTo, setCustomTo] = useState<string | null>(null);
   const [customFromDraft, setCustomFromDraft] = useState<string>(() => fromDate);
-  const [customToDraft, setCustomToDraft] = useState<string>(() => toDate);
+  const [customToDraft, setCustomToDraft] = useState<string>(() =>
+    toDate > new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10)
+      ? new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10)
+      : toDate
+  );
+  const todayIstClamp = useMemo(
+    () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10),
+    []
+  );
   const effectiveFrom = customFrom ?? fromDate;
-  const effectiveTo = customTo ?? toDate;
+  const rawEffectiveTo = customTo ?? toDate;
+  const effectiveTo = rawEffectiveTo > todayIstClamp ? todayIstClamp : rawEffectiveTo;
 
   useEffect(() => {
     if (customFrom === null && customTo === null) {
       setCustomFromDraft(fromDate);
-      setCustomToDraft(toDate);
+      setCustomToDraft(toDate > todayIstClamp ? todayIstClamp : toDate);
       setPeriodFilter("ALL");
     }
-  }, [fromDate, toDate, customFrom, customTo]);
+  }, [fromDate, toDate, customFrom, customTo, todayIstClamp]);
   const [availablePeriods, setAvailablePeriods] = useState<string[]>([]);
   const [staticCacheStatus, setStaticCacheStatus] = useState<{ GSTR1: string[]; GSTR2B: string[]; GSTR3B: string[] }>({
     GSTR1: [],
@@ -467,7 +477,6 @@ export function GstReconCockpit({
       taxPaidCashTotal: number;
     }>
   >([]);
-  const [booksMonthlySummary, setBooksMonthlySummary] = useState<BooksMonthly3bSummary[]>([]);
   const [gstr1ExtraTables, setGstr1ExtraTables] = useState<Gstr1ExtraTablesPayload | null>(null);
   const openVoucherAlterInStudio = useCallback(
     (voucherId: string, row?: GstReconItemRow) => {
@@ -1043,7 +1052,6 @@ export function GstReconCockpit({
       setGstr9And9c(json.gstr9And9c ?? null);
       if (Array.isArray(json.availablePeriods)) setAvailablePeriods(json.availablePeriods);
       if (Array.isArray(json.gstr3bSummaries)) setGstr3bSummaries(json.gstr3bSummaries);
-      if (Array.isArray(json.booksMonthlySummary)) setBooksMonthlySummary(json.booksMonthlySummary);
       setGstr1ExtraTables(json.gstr1ExtraTables ?? null);
       if (json.staticCacheStatus && typeof json.staticCacheStatus === "object") {
         setStaticCacheStatus({
@@ -1091,7 +1099,6 @@ export function GstReconCockpit({
           setGstr9And9c(json.gstr9And9c ?? null);
           if (Array.isArray(json.availablePeriods)) setAvailablePeriods(json.availablePeriods);
           if (Array.isArray(json.gstr3bSummaries)) setGstr3bSummaries(json.gstr3bSummaries);
-          if (Array.isArray(json.booksMonthlySummary)) setBooksMonthlySummary(json.booksMonthlySummary);
           setGstr1ExtraTables(json.gstr1ExtraTables ?? null);
       if (json.staticCacheStatus && typeof json.staticCacheStatus === "object") {
         setStaticCacheStatus({
@@ -2276,31 +2283,49 @@ export function GstReconCockpit({
         </div>
       )}
 
-      {/* Redesigned GSTR-1 / GSTR-1A End-to-End Summary Reconciliation (Table 12 HSN, Table 13 Docs + Serial Gaps, Table 8 Nil) */}
-      {(returnType === "GSTR1" || returnType === "GSTR1A") && gstr1ExtraTables && (
-        <GstGstr1SummaryReconCard
-          returnType={returnType}
-          data={gstr1ExtraTables}
-          syncBusy={bulkSyncing}
-          onSyncPortalTables={() => {
-            setExchangeCycle("GSTR1_EXTRAS");
-            setShowExchangeDrawer(true);
-          }}
-        />
+      {/* Return-wise GSTR-3B Filed Portal Snapshot Strip (Shown ONLY when viewing GSTR-3B Return Recon; 5-Ledger Recon lives in its own main-tree menu item!) */}
+      {returnType === "GSTR3B" && gstr3bSummaries.length > 0 && (
+        <div className="bg-white border border-indigo-200 rounded-xl p-3.5 shadow-sm space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-bold text-slate-900">
+              Filed GSTR-3B Official Portal Summary ({gstr3bSummaries.length} month{gstr3bSummaries.length === 1 ? "" : "s"} SHA-256 cached)
+            </div>
+            <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
+              3.1 Outward → 4A(1) IMPG → 4B Rev → 4C Net ITC → 6.1 Paid
+            </span>
+          </div>
+          <div className="overflow-x-auto max-h-56 rounded-lg border border-slate-200">
+            <table className="w-full text-[11px] text-left">
+              <thead className="bg-slate-50 text-[9.5px] uppercase text-slate-600 border-b border-slate-200 sticky top-0">
+                <tr>
+                  <th className="px-2.5 py-1.5">Period</th>
+                  <th className="px-2.5 py-1.5 text-right">3.1(a) Out Txbl</th>
+                  <th className="px-2.5 py-1.5 text-right">3.1 Output Tax</th>
+                  <th className="px-2.5 py-1.5 text-right">3.1(d) RCM</th>
+                  <th className="px-2.5 py-1.5 text-right">4A(1) IMPG ITC</th>
+                  <th className="px-2.5 py-1.5 text-right">4B Reversed</th>
+                  <th className="px-2.5 py-1.5 text-right">4C Net ITC</th>
+                  <th className="px-2.5 py-1.5 text-right">6.1 Paid (ITC / Cash)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {gstr3bSummaries.map((s) => (
+                  <tr key={s.retPeriod} className="hover:bg-indigo-50/40">
+                    <td className="px-2.5 py-1.5 font-mono font-bold whitespace-nowrap">{mmYyyyToLabel(s.retPeriod) || s.retPeriod}</td>
+                    <td className="px-2.5 py-1.5 text-right font-mono">₹{fmtInr(s.outwardTaxable)}</td>
+                    <td className="px-2.5 py-1.5 text-right font-mono font-semibold text-slate-900">₹{fmtInr(s.outwardTaxTotal)}</td>
+                    <td className="px-2.5 py-1.5 text-right font-mono">₹{fmtInr(s.rcmTaxTotal)}</td>
+                    <td className="px-2.5 py-1.5 text-right font-mono text-sky-800">₹{fmtInr(s.itcAvlImpgIgst)}</td>
+                    <td className="px-2.5 py-1.5 text-right font-mono text-purple-800">₹{fmtInr(s.itcRevTotal ?? 0)}</td>
+                    <td className="px-2.5 py-1.5 text-right font-mono font-semibold text-emerald-800">₹{fmtInr(s.itcNetTotal)}</td>
+                    <td className="px-2.5 py-1.5 text-right font-mono text-indigo-900">₹{fmtInr(s.taxPaidItcTotal)} / ₹{fmtInr(s.taxPaidCashTotal)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
-
-      {/* Unified GSTR-3B & 5 Electronic Ledgers Reconciliation Workbench (Credit, Cash, Liability, Reversal, RCM) */}
-      <GstElectronicLedgersImportCard
-        tenantId={tenantId}
-        entityId={entityId}
-        activePeriod={periodFilter !== "ALL" ? periodFilter : retPeriod}
-        gstr3bSummaries={gstr3bSummaries}
-        booksMonthlySummary={booksMonthlySummary}
-        cachedGstr3bCount={staticCacheStatus.GSTR3B.length}
-        onCallGsp={onCallGsp}
-        onStatus={onStatus}
-        onError={onError}
-      />
 
       {/* GSTR-9 & GSTR-9C Annual Architecture */}
       {returnType === "GSTR9_9C" && gstr9And9c && (
@@ -3028,7 +3053,22 @@ export function GstReconCockpit({
                     .map((sec) => {
                     const hasData = sec.booksCount > 0 || sec.portalCount > 0;
                     return (
-                      <tr key={sec.code} onClick={() => { setSectionFilter(sec.code); setBucketFilter("ALL"); setSearchQuery(""); setReconStage("party"); setRegisterViewMode("party"); }} className={`cursor-pointer align-top transition ${hasData ? "hover:bg-amber-50/70" : "opacity-55 hover:opacity-90 hover:bg-slate-50"}`} title="Click row for Party-wise Books vs Portal summary">
+                      <tr
+                        key={sec.code}
+                        onClick={() => {
+                          if ((returnType === "GSTR1" || returnType === "GSTR1A") && sec.code === "NIL" && gstr1ExtraTables) {
+                            setSummaryDrillTab((prev) => (prev === "NIL" ? null : "NIL"));
+                            return;
+                          }
+                          setSectionFilter(sec.code);
+                          setBucketFilter("ALL");
+                          setSearchQuery("");
+                          setReconStage("party");
+                          setRegisterViewMode("party");
+                        }}
+                        className={`cursor-pointer align-top transition ${hasData ? "hover:bg-amber-50/70" : "opacity-65 hover:opacity-100 hover:bg-slate-50"}`}
+                        title={sec.code === "NIL" && (returnType === "GSTR1" || returnType === "GSTR1A") ? "Click to open Table 8 Nil / Exempt reconciliation below" : "Click row for Party-wise Books vs Portal summary"}
+                      >
                         <td className="px-3 py-2">
                           <div className="font-bold text-slate-900 flex items-center gap-1.5"><Layers className="h-3.5 w-3.5 text-[#4c3cce] shrink-0" /><span>{sec.title}</span></div>
                           <div className="text-[10px] text-sky-700 italic pl-5">{hasData ? "Books (black) / Portal (blue) · Click for Party-wise →" : "No bills in this section"}</div>
@@ -3081,6 +3121,76 @@ export function GstReconCockpit({
                       </tr>
                     );
                   })}
+                  {/* Inline Table 12 (HSN Summary) & Table 13 (Documents Issued) rows right inside GSTR-1 / 1A official numerical sequence! */}
+                  {(returnType === "GSTR1" || returnType === "GSTR1A") && gstr1ExtraTables && (() => {
+                    const hsnSynced = gstr1ExtraTables.portal.hsnRows.length > 0 || gstr1ExtraTables.portal.rawTableKeysFound.includes("hsn");
+                    const docsSynced = gstr1ExtraTables.portal.docIssueRows.length > 0 || gstr1ExtraTables.portal.rawTableKeysFound.includes("doc_issue");
+                    const hsnR = reconcileHsnSummaries(gstr1ExtraTables.booksHsn, gstr1ExtraTables.portal.hsnRows, hsnSynced);
+                    const docR = reconcileDocSummaries(gstr1ExtraTables.booksDocSummary, gstr1ExtraTables.portal.docIssueRows, docsSynced);
+                    const bHsnI = gstr1ExtraTables.booksHsn.reduce((s, r) => s + r.iamt, 0);
+                    const bHsnC = gstr1ExtraTables.booksHsn.reduce((s, r) => s + r.camt, 0);
+                    const bHsnS = gstr1ExtraTables.booksHsn.reduce((s, r) => s + r.samt, 0);
+                    const pHsnI = gstr1ExtraTables.portal.hsnRows.reduce((s, r) => s + r.iamt, 0);
+                    const pHsnC = gstr1ExtraTables.portal.hsnRows.reduce((s, r) => s + r.camt, 0);
+                    const pHsnS = gstr1ExtraTables.portal.hsnRows.reduce((s, r) => s + r.samt, 0);
+                    const docMatched = docR.filter((d) => d.status === "RECONCILED").length;
+                    const docDiff = docR.filter((d) => ["NET_MISMATCH", "CANCEL_MISMATCH", "SEQUENCE_GAP"].includes(d.status)).length;
+                    const docBooksNet = docR.reduce((s, d) => s + d.booksNet, 0);
+                    const docPortalNet = docR.reduce((s, d) => s + d.portalNet, 0);
+                    const docGaps = docR.reduce((s, d) => s + d.missingGapsCount, 0);
+                    return (
+                      <>
+                        <tr
+                          onClick={() => setSummaryDrillTab((prev) => (prev === "HSN" ? null : "HSN"))}
+                          className={`cursor-pointer align-top transition hover:bg-indigo-50/70 ${summaryDrillTab === "HSN" ? "bg-indigo-50" : "bg-slate-50/40"}`}
+                          title="Click to open Table 12 HSN row-by-row reconciliation below"
+                        >
+                          <td className="px-3 py-2">
+                            <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                              <Layers className="h-3.5 w-3.5 text-[#4c3cce] shrink-0" />
+                              <span>12 — HSN-Wise Summary of Outward Supplies</span>
+                            </div>
+                            <div className="text-[10px] text-sky-700 italic pl-5">
+                              {hsnSynced ? "Books (black) / Portal (blue) · Click for HSN 3-pass Recon ↓" : "Portal hsnsum pending · Click to Sync or inspect Books HSN ↓"}
+                            </div>
+                          </td>
+                          <td className="px-2 py-2 text-center align-middle">{hsnR.kpis.reconciled > 0 ? <span className="rounded-full bg-emerald-100 border border-emerald-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-emerald-800">{hsnR.kpis.reconciled}</span> : <span className="text-slate-300">0</span>}</td>
+                          <td className="px-2 py-2 text-center align-middle">{hsnR.kpis.mismatched > 0 ? <span className="rounded-full bg-rose-100 border border-rose-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-rose-800">{hsnR.kpis.mismatched}</span> : <span className="text-slate-300">0</span>}</td>
+                          <td className="px-2 py-2 text-center align-middle">{(hsnR.kpis.booksOnly + hsnR.kpis.pending) > 0 ? <span className="rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-amber-900">{hsnR.kpis.booksOnly + hsnR.kpis.pending}</span> : <span className="text-slate-300">0</span>}</td>
+                          <td className="px-2 py-2 text-center align-middle">{hsnR.kpis.portalOnly > 0 ? <span className="rounded-full bg-sky-100 border border-sky-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-sky-900">{hsnR.kpis.portalOnly}</span> : <span className="text-slate-300">0</span>}</td>
+                          <td className="px-2 py-2 text-right font-mono whitespace-nowrap"><div className="font-semibold text-slate-900">{gstr1ExtraTables.booksHsn.length}</div><div className="text-sky-700 italic text-[10.5px]">{hsnSynced ? gstr1ExtraTables.portal.hsnRows.length : "—"}</div></td>
+                          <td className="px-2.5 py-2 text-right font-mono whitespace-nowrap"><div className="text-slate-900">₹{fmtInr(hsnR.kpis.booksTxval)}</div><div className="text-sky-700 italic text-[10.5px]">{hsnSynced ? `₹${fmtInr(hsnR.kpis.portalTxval)}` : "—"}</div></td>
+                          <td className="px-2 py-2 text-right font-mono whitespace-nowrap"><div className="text-slate-900">₹{fmtInr(bHsnI)}</div><div className="text-sky-700 italic text-[10.5px]">{hsnSynced ? `₹${fmtInr(pHsnI)}` : "—"}</div></td>
+                          <td className="px-2 py-2 text-right font-mono whitespace-nowrap"><div className="text-slate-900">₹{fmtInr(bHsnC)}</div><div className="text-sky-700 italic text-[10.5px]">{hsnSynced ? `₹${fmtInr(pHsnC)}` : "—"}</div></td>
+                          <td className="px-2 py-2 text-right font-mono whitespace-nowrap"><div className="text-slate-900">₹{fmtInr(bHsnS)}</div><div className="text-sky-700 italic text-[10.5px]">{hsnSynced ? `₹${fmtInr(pHsnS)}` : "—"}</div></td>
+                          <td className="px-3 py-2 text-right font-mono font-bold whitespace-nowrap"><div className="text-slate-900">₹{fmtInr(hsnR.kpis.booksTax)}</div><div className="text-sky-700 italic text-[10.5px]">{hsnSynced ? `₹${fmtInr(hsnR.kpis.portalTax)}` : "—"}</div></td>
+                        </tr>
+                        <tr
+                          onClick={() => setSummaryDrillTab((prev) => (prev === "DOCS" ? null : "DOCS"))}
+                          className={`cursor-pointer align-top transition hover:bg-indigo-50/70 ${summaryDrillTab === "DOCS" ? "bg-indigo-50" : "bg-slate-50/40"}`}
+                          title="Click to open Table 13 Documents Issued & Serial Gap Audit below"
+                        >
+                          <td className="px-3 py-2">
+                            <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                              <Layers className="h-3.5 w-3.5 text-[#4c3cce] shrink-0" />
+                              <span>13 — Documents Issued During Tax Period</span>
+                            </div>
+                            <div className="text-[10px] text-sky-700 italic pl-5">
+                              {docGaps > 0 ? `⚠ ${docGaps} serial gap(s) in Books · Click to inspect ↓` : "Click for Table 13 Docs reconciliation ↓"}
+                            </div>
+                          </td>
+                          <td className="px-2 py-2 text-center align-middle">{docMatched > 0 ? <span className="rounded-full bg-emerald-100 border border-emerald-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-emerald-800">{docMatched}</span> : <span className="text-slate-300">0</span>}</td>
+                          <td className="px-2 py-2 text-center align-middle">{docDiff > 0 ? <span className="rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-amber-900">{docDiff}</span> : <span className="text-slate-300">0</span>}</td>
+                          <td className="px-2 py-2 text-center align-middle"><span className="text-slate-300">—</span></td>
+                          <td className="px-2 py-2 text-center align-middle"><span className="text-slate-300">—</span></td>
+                          <td className="px-2 py-2 text-right font-mono whitespace-nowrap"><div className="font-semibold text-slate-900">{docBooksNet} net</div><div className="text-sky-700 italic text-[10.5px]">{docsSynced ? `${docPortalNet} net` : "—"}</div></td>
+                          <td colSpan={5} className="px-3 py-2 text-right text-[10.5px] font-semibold text-slate-600">
+                            {docsSynced ? "Compared vs Portal dociss" : "Portal dociss pending — click row to inspect Books series & Sync"}
+                          </td>
+                        </tr>
+                      </>
+                    );
+                  })()}
                 </tbody>
                 <tfoot className="bg-slate-100 border-t-2 border-slate-400 font-mono font-bold">
                   <tr>
@@ -3099,6 +3209,30 @@ export function GstReconCockpit({
                 </tfoot>
               </table>
               </div>
+              {/* Inline drilldown when user clicks Table 8 (Nil), Table 12 (HSN), or Table 13 (Docs) inside the exact sequence above */}
+              {(returnType === "GSTR1" || returnType === "GSTR1A") && gstr1ExtraTables && summaryDrillTab && (
+                <div className="mt-3 space-y-1.5">
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setSummaryDrillTab(null)}
+                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10.5px] font-bold text-slate-700 hover:bg-slate-100"
+                    >
+                      Close Table {summaryDrillTab === "HSN" ? "12 (HSN)" : summaryDrillTab === "DOCS" ? "13 (Docs)" : "8 (Nil)"} Drilldown ✕
+                    </button>
+                  </div>
+                  <GstGstr1SummaryReconCard
+                    returnType={returnType}
+                    data={gstr1ExtraTables}
+                    initialTab={summaryDrillTab}
+                    syncBusy={bulkSyncing}
+                    onSyncPortalTables={() => {
+                      setExchangeCycle("GSTR1_EXTRAS");
+                      setShowExchangeDrawer(true);
+                    }}
+                  />
+                </div>
+              )}
             </div>
           )}
 

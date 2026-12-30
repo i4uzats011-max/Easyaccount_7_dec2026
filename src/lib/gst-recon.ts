@@ -295,51 +295,52 @@ function sectionMeta(returnType: GstReturnKind, code: string): { title: string; 
   if (returnType === "GSTR1" || returnType === "GSTR1A") {
     switch (code) {
       case "B2B": return { title: "4A — B2B Invoices (Non-RCM)", part: "PART_A" };
-      case "B2BA": return { title: "9A — Amended B2B Invoices", part: "PART_A" };
       case "B2B_RCM": return { title: "4B — B2B Invoices (RCM)", part: "PART_A" };
-      case "B2CL": return { title: "5A — B2C (Large) Inter-State", part: "PART_A" };
-      case "B2CS": return { title: "7 — B2C (Small) Invoices", part: "PART_A" };
+      case "B2CL": return { title: "5 — B2C (Large) Inter-State", part: "PART_A" };
       case "EXP": return { title: "6A — Export Invoices (WP / WOP)", part: "PART_A" };
+      case "B2CS": return { title: "7 — B2C (Small) Invoices", part: "PART_A" };
+      case "NIL": return { title: "8 — Nil Rated / Exempt / Non-GST", part: "PART_A" };
+      case "B2BA": return { title: "9A — Amended B2B Invoices", part: "PART_A" };
       case "CDNR": return { title: "9B — Credit / Debit Notes (Reg. Non-RCM)", part: "PART_A" };
-      case "CDNR_RCM": return { title: "9B — Credit / Debit Notes (RCM)", part: "PART_A" };
+      case "CDNR_RCM": return { title: "9B — Credit / Debit Notes (Reg. RCM)", part: "PART_A" };
       case "CDNUR": return { title: "9B — Credit / Debit Notes (Unreg.)", part: "PART_A" };
       case "AT": return { title: "11A — Advance Received (Tax Liability)", part: "PART_A" };
       case "TXP": return { title: "11B — Advance Adjusted", part: "PART_A" };
-      case "NIL": return { title: "8 — Nil Rated / Exempt / Non-GST", part: "PART_A" };
       default: return { title: code, part: "PART_A" };
     }
   }
   if (returnType === "GSTR3B") {
     switch (code) {
-      case "B2B": return { title: "3.1(a) / 4A(5) — B2B Supplies (Regular)", part: "SUMMARY" };
-      case "B2B_RCM": return { title: "3.1(d) / 4A(3) — B2B Reverse Charge (RCM)", part: "PART_A" };
-      case "B2CL": return { title: "3.2 — B2C (Large) Inter-State", part: "SUMMARY" };
-      case "B2CS": return { title: "3.1(a) — B2C (Small) Outward", part: "SUMMARY" };
-      case "EXP": return { title: "3.1(b) — Exports (Zero-Rated)", part: "SUMMARY" };
-      case "IMPG": return { title: "4A(1) — Import of Goods (BOE)", part: "PART_A" };
-      case "IMPGSEZ": return { title: "4A(2) — Import from SEZ (BOE)", part: "PART_A" };
-      case "RCM": return { title: "3.1(d) / 4A(3) — Other / Unreg. RCM", part: "PART_A" };
-      case "ISD": return { title: "4A(4) — Inward from ISD", part: "PART_A" };
-      case "CDNR": return { title: "Credit / Debit Notes (Reg.)", part: "PART_A" };
-      case "CDNR_RCM": return { title: "Credit / Debit Notes (RCM)", part: "PART_A" };
-      case "CDNUR": return { title: "Credit / Debit Notes (Unreg.)", part: "PART_A" };
-      case "NIL": return { title: "3.1(c)/(e) — Exempt / Nil / Non-GST", part: "SUMMARY" };
-      case "PARTB_REVERSAL": return { title: "4B — ITC Reversed / Ineligible", part: "PART_B" };
+      case "B2B": return { title: "3.1(a) — Outward Taxable Supplies (B2B)", part: "SUMMARY" };
+      case "B2CS": return { title: "3.1(a) — Outward Taxable Supplies (B2C)", part: "SUMMARY" };
+      case "EXP": return { title: "3.1(b) — Zero-Rated Supplies (Exports / SEZ)", part: "SUMMARY" };
+      case "NIL": return { title: "3.1(c)/(e) — Nil Rated / Exempt / Non-GST", part: "SUMMARY" };
+      case "B2B_RCM": return { title: "3.1(d) / 4A(3) — Inward RCM (B2B)", part: "PART_A" };
+      case "RCM": return { title: "3.1(d) / 4A(3) — Inward RCM (Other / Unreg.)", part: "PART_A" };
+      case "B2CL": return { title: "3.2 — Inter-State Unregistered (B2CL)", part: "SUMMARY" };
+      case "IMPG": return { title: "4A(1) — ITC Import of Goods (BOE)", part: "PART_A" };
+      case "IMPGSEZ": return { title: "4A(2) — ITC Import from SEZ (BOE)", part: "PART_A" };
+      case "ISD": return { title: "4A(4) — ITC from ISD", part: "PART_A" };
+      case "PARTB_REVERSAL": return { title: "4B — ITC Reversed / Ineligible (Rule 42/43)", part: "PART_B" };
+      case "CDNR": return { title: "Adj. — Credit / Debit Notes (Reg. Non-RCM)", part: "PART_A" };
+      case "CDNR_RCM": return { title: "Adj. — Credit / Debit Notes (Reg. RCM)", part: "PART_A" };
+      case "CDNUR": return { title: "Adj. — Credit / Debit Notes (Unreg.)", part: "PART_A" };
       default: return { title: code, part: "SUMMARY" };
     }
   }
   switch (code) {
-    case "B2B": return { title: "Part A — B2B Supplies (Non-RCM)", part: "PART_A" };
-    case "B2B_RCM": return { title: "Part A — B2B Supplies (RCM — Sec 9(3)/9(4))", part: "PART_A" };
-    case "ISD": return { title: "Part A — Inward Supplies from ISD", part: "PART_A" };
-    case "RCM": return { title: "Part A — Other / Unreg. RCM Supplies", part: "PART_A" };
-    case "IMPG": return { title: "Part A — Import of Goods (Bill of Entry)", part: "PART_A" };
-    case "IMPGSEZ": return { title: "Part A — Import from SEZ Unit / Developer", part: "PART_A" };
-    case "CDNR": return { title: "Part A / B — Credit / Debit Notes (Non-RCM)", part: "PART_A" };
-    case "CDNR_RCM": return { title: "Part A / B — Credit / Debit Notes (RCM)", part: "PART_A" };
-    case "CDNUR": return { title: "Part A / B — Credit / Debit Notes (Unreg.)", part: "PART_A" };
-    case "TDS": return { title: "Part C — TDS Credit Received (GSTR-2A)", part: "PART_B" };
-    case "TCS": return { title: "Part C — TCS Credit Received (E-Com / GSTR-2A)", part: "PART_B" };
+    case "B2B": return { title: "Part A / 3(I) — B2B Supplies (Non-RCM)", part: "PART_A" };
+    case "B2B_RCM": return { title: "Part A / 3(I-RCM) — B2B Supplies (RCM — Sec 9(3))", part: "PART_A" };
+    case "B2BA": return { title: "Part A / 3(II) — B2B Amendments (B2BA)", part: "PART_A" };
+    case "CDNR": return { title: "Part A / 3(III) — Credit / Debit Notes (Non-RCM)", part: "PART_A" };
+    case "CDNR_RCM": return { title: "Part A / 3(III-RCM) — Credit / Debit Notes (RCM)", part: "PART_A" };
+    case "CDNUR": return { title: "Part A / 3(IV) — Credit / Debit Notes (Unreg.)", part: "PART_A" };
+    case "ISD": return { title: "Part B / 3(V) — Inward Supplies from ISD", part: "PART_A" };
+    case "IMPG": return { title: "Part C / 4(I) — Import of Goods (BOE)", part: "PART_A" };
+    case "IMPGSEZ": return { title: "Part C / 4(II) — Import from SEZ Unit / Dev.", part: "PART_A" };
+    case "TDS": return { title: "Part C — TDS Credit Received (GSTR-7)", part: "PART_B" };
+    case "TCS": return { title: "Part C — TCS Credit Received (E-Com / GSTR-8)", part: "PART_B" };
+    case "RCM": return { title: "Other — Unregistered RCM Supplies", part: "PART_A" };
     case "NIL": return { title: "Exempt / Nil Rated / Non-GST Inward", part: "PART_A" };
     case "PARTB_REVERSAL": return { title: "Part B — ITC Reversal / Ineligible ITC", part: "PART_B" };
     default: return { title: code, part: "PART_A" };
@@ -386,10 +387,10 @@ export function buildGstReconReport(input: {
   // Build section accumulator (full schema groups including separate B2B_RCM & CDNR_RCM across R1/1A/2A/2B/3B)
   const sectionOrder =
     returnType === "GSTR3B"
-      ? ["B2B", "B2B_RCM", "B2CL", "B2CS", "CDNR", "CDNR_RCM", "CDNUR", "IMPG", "IMPGSEZ", "EXP", "RCM", "ISD", "NIL", "PARTB_REVERSAL"]
+      ? ["B2B", "B2CS", "EXP", "NIL", "B2B_RCM", "RCM", "B2CL", "IMPG", "IMPGSEZ", "ISD", "PARTB_REVERSAL", "CDNR", "CDNR_RCM", "CDNUR"]
       : isOutward
-        ? ["B2B", "B2BA", "B2B_RCM", "B2CL", "B2CS", "CDNR", "CDNR_RCM", "CDNUR", "EXP", "AT", "TXP", "NIL"]
-        : ["B2B", "B2B_RCM", "CDNR", "CDNR_RCM", "CDNUR", "IMPG", "IMPGSEZ", "RCM", "ISD", "TDS", "TCS", "NIL", "PARTB_REVERSAL"];
+        ? ["B2B", "B2B_RCM", "B2CL", "EXP", "B2CS", "NIL", "B2BA", "CDNR", "CDNR_RCM", "CDNUR", "AT", "TXP"]
+        : ["B2B", "B2B_RCM", "B2BA", "CDNR", "CDNR_RCM", "CDNUR", "ISD", "IMPG", "IMPGSEZ", "TDS", "TCS", "RCM", "NIL", "PARTB_REVERSAL"];
   const sectionsMap = new Map<string, GstReconSectionRow>();
 
   const ensureSection = (code: string) => {
@@ -813,7 +814,8 @@ export function buildGstReconReport(input: {
       portalRecordId: matchedPortal?.id,
       voucherNumber: v.voucher_number,
       invoiceNumber: invNo,
-      invoiceDate: v.supplier_invoice_date || v.posting_date,
+      // For outward GSTR-1/1A, posting_date is our tax invoice date (ignore stale Tally reference date in supplier_invoice_date).
+      invoiceDate: vIsOutward ? v.posting_date : (v.supplier_invoice_date || v.posting_date),
       postingPeriod,
       portalPeriod,
       partyName: v.party_name || "Cash / Counter",
