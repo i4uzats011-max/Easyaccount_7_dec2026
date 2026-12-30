@@ -1971,7 +1971,8 @@ export async function GET(request: Request) {
 
     // ── 5. EXCEPTIONS SUMMARY (SQL counts only across ALL 57k+ vouchers & 21k+ items) ──
     if (mode === "exceptions_summary") {
-      const [vxRes, stkRes, nlRes, dupRes, msmeRes, fifo180Res] = await Promise.all([
+      const stdGstLedgerList = sql`('Liability Ledger CGST 2.5%','Liability Ledger SGST 2.5%','Liability Ledger IGST 5%','Liability Ledger CGST 6%','Liability Ledger SGST 6%','Liability Ledger IGST 12%','Liability Ledger CGST 9%','Liability Ledger SGST 9%','Liability Ledger IGST 18%','Liability Ledger CGST 14%','Liability Ledger SGST 14%','Liability Ledger IGST 28%','Liability Ledger CGST 20%','Liability Ledger SGST 20%','Liability Ledger IGST 40%','Credit Ledger CGST 2.5%','Credit Ledger SGST 2.5%','Credit Ledger IGST 5%','Credit Ledger CGST 6%','Credit Ledger SGST 6%','Credit Ledger IGST 12%','Credit Ledger CGST 9%','Credit Ledger SGST 9%','Credit Ledger IGST 18%','Credit Ledger CGST 14%','Credit Ledger SGST 14%','Credit Ledger IGST 28%','Credit Ledger CGST 20%','Credit Ledger SGST 20%','Credit Ledger IGST 40%')`;
+      const [vxRes, stkRes, nlRes, dupRes, msmeRes, fifo180Res, sameFyDupRes, badGstinRes, legGstRes, complianceRes] = await Promise.all([
         db.execute(sql`
           SELECT
             COUNT(*) FILTER (WHERE v.status = 'POSTED' AND v.voucher_type IN ('SALES','PURCHASE') AND ABS(COALESCE(v.total_amount::numeric,0)) >= 50000 AND COALESCE(v.eway_bill_no,'') = '')::int AS missing_eway,
@@ -2031,6 +2032,94 @@ export async function GET(request: Request) {
             AND LOWER(COALESCE(TRIM(p.msme_enterprise_type), 'unknown')) IN ('', 'unknown')
         `),
         computeOverdue180FifoByPan(tenantId, entityIds, vchEntCond, today),
+        db.execute(sql`
+          WITH grps AS (
+            SELECT
+              v.entity_id,
+              v.voucher_type,
+              CASE WHEN EXTRACT(MONTH FROM v.posting_date::date) >= 4
+                   THEN EXTRACT(YEAR FROM v.posting_date::date)::int
+                   ELSE EXTRACT(YEAR FROM v.posting_date::date)::int - 1 END AS fy,
+              UPPER(TRIM(v.voucher_number)) AS vno,
+              COUNT(*)::int AS cnt
+            FROM vouchers v
+            WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond}
+              AND v.status = 'POSTED'
+              AND v.voucher_type IN ('SALES','CREDIT_NOTE','DEBIT_NOTE')
+              AND v.posting_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+              AND COALESCE(TRIM(v.voucher_number), '') <> ''
+            GROUP BY 1,2,3,4
+            HAVING COUNT(*) > 1
+          )
+          SELECT COALESCE(SUM(cnt), 0)::int AS dup_same_fy_serial FROM grps
+        `),
+        db.execute(sql`
+          SELECT
+            (
+              SELECT COUNT(*)::int FROM vouchers v
+              WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond}
+                AND v.status = 'POSTED'
+                AND COALESCE(TRIM(v.party_gstin), '') <> ''
+                AND UPPER(TRIM(v.party_gstin)) !~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'
+            ) + (
+              SELECT COUNT(*)::int FROM party_profiles p
+              WHERE p.tenant_id = ${tenantId}::uuid
+                AND ${entityIds.length > 0 ? sql`(p.entity_id IS NULL OR p.entity_id = ANY(${sql.raw(`ARRAY[${entityIds.map((id) => `'${id}'::uuid`).join(",")}]`)}))` : sql`TRUE`}
+                AND COALESCE(TRIM(p.gstin), '') <> ''
+                AND UPPER(TRIM(p.gstin)) !~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'
+            ) AS invalid_gstin_format
+        `),
+        db.execute(sql`
+          SELECT COUNT(DISTINCT coa.id)::int AS legacy_gst_ledgers
+          FROM chart_of_accounts coa
+          JOIN journal_lines jl ON jl.account_id = coa.id AND jl.tenant_id = ${tenantId}::uuid
+          JOIN vouchers v ON v.id = jl.voucher_id AND v.tenant_id = ${tenantId}::uuid AND v.status = 'POSTED' AND ${vchEntCond}
+          WHERE coa.tenant_id = ${tenantId}::uuid
+            AND coa.name ~* '(cgst|sgst|igst|gst pay|output|input)'
+            AND coa.name NOT IN ${stdGstLedgerList}
+        `),
+        db.execute(sql`
+          SELECT
+            (SELECT COUNT(*)::int FROM vouchers v
+             WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND v.status = 'POSTED'
+               AND ABS(COALESCE(v.gst_amount::numeric,0) - (COALESCE(v.cgst_amount::numeric,0) + COALESCE(v.sgst_amount::numeric,0) + COALESCE(v.igst_amount::numeric,0) + COALESCE(v.cess_amount::numeric,0))) > 1.00
+               AND (COALESCE(v.gst_amount::numeric,0) > 0 OR COALESCE(v.cgst_amount::numeric,0) + COALESCE(v.sgst_amount::numeric,0) + COALESCE(v.igst_amount::numeric,0) > 0)
+            ) AS gst_tax_mismatch,
+            (SELECT COUNT(*)::int FROM vouchers v
+             WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND v.status = 'POSTED'
+               AND COALESCE(v.tds_amount::numeric,0) > 0
+               AND NOT EXISTS (
+                 SELECT 1 FROM party_profiles p
+                 WHERE p.tenant_id = ${tenantId}::uuid
+                   AND lower(trim(p.name)) = lower(trim(v.party_name))
+                   AND (UPPER(TRIM(COALESCE(p.pan,''))) ~ '^[A-Z]{5}[0-9]{4}[A-Z]$' OR UPPER(TRIM(COALESCE(p.gstin,''))) ~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]')
+               )
+               AND COALESCE(UPPER(TRIM(v.party_gstin)), '') !~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]'
+               AND COALESCE(UPPER(TRIM(v.party_gstin)), '') !~ '^[A-Z]{5}[0-9]{4}[A-Z]$'
+            ) AS tds_missing_pan,
+            (SELECT COUNT(*)::int FROM vouchers v
+             WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND v.status = 'POSTED'
+               AND v.voucher_type = 'EXPENSE'
+               AND ABS(COALESCE(v.total_amount::numeric,0)) >= 30000
+               AND COALESCE(v.tds_amount::numeric,0) = 0
+            ) AS tds_high_val_review,
+            (SELECT COUNT(DISTINCT v.id)::int FROM vouchers v
+             JOIN journal_lines jl ON jl.voucher_id = v.id AND jl.tenant_id = ${tenantId}::uuid
+             JOIN chart_of_accounts coa ON coa.id = jl.account_id
+             WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND v.status = 'POSTED'
+               AND v.voucher_type IN ('PAYMENT','EXPENSE','PURCHASE')
+               AND jl.credit::numeric > 10000
+               AND (coa.sub_group ILIKE '%cash%' OR coa.parent_group_name ILIKE '%cash%' OR UPPER(TRIM(coa.name)) = 'CASH')
+            ) AS itax_cash_over_10k,
+            (SELECT COUNT(*)::int FROM vouchers v
+             JOIN party_profiles p ON p.tenant_id = ${tenantId}::uuid AND lower(trim(p.name)) = lower(trim(v.party_name))
+             WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond} AND v.status = 'POSTED'
+               AND v.voucher_type = 'PURCHASE'
+               AND LOWER(COALESCE(TRIM(p.msme_enterprise_type),'')) IN ('micro','small')
+               AND v.posting_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+               AND (${today}::date - v.posting_date::date) > 45
+            ) AS itax_msme_45d_review
+        `),
       ]);
 
       const vx = rowsOf(vxRes)[0] ?? {};
@@ -2038,6 +2127,10 @@ export async function GET(request: Request) {
       const nl = rowsOf(nlRes)[0] ?? {};
       const dp = rowsOf(dupRes)[0] ?? {};
       const ms = rowsOf(msmeRes)[0] ?? {};
+      const sf = rowsOf(sameFyDupRes)[0] ?? {};
+      const bg = rowsOf(badGstinRes)[0] ?? {};
+      const lg = rowsOf(legGstRes)[0] ?? {};
+      const cm = rowsOf(complianceRes)[0] ?? {};
 
       const counts = {
         negative_stock: Number(st.negative_stock || 0),
@@ -2046,6 +2139,14 @@ export async function GET(request: Request) {
         missing_gstin: Number(vx.missing_gstin || 0),
         missing_supplier_inv: Number(vx.missing_supp_inv || 0),
         duplicate_supplier_inv: Number(dp.duplicate_supp_inv || 0),
+        dup_same_fy_serial: Number(sf.dup_same_fy_serial || 0),
+        invalid_gstin_format: Number(bg.invalid_gstin_format || 0),
+        legacy_gst_ledgers: Number(lg.legacy_gst_ledgers || 0),
+        gst_tax_mismatch: Number(cm.gst_tax_mismatch || 0),
+        tds_missing_pan: Number(cm.tds_missing_pan || 0),
+        tds_high_val_review: Number(cm.tds_high_val_review || 0),
+        itax_cash_over_10k: Number(cm.itax_cash_over_10k || 0),
+        itax_msme_45d_review: Number(cm.itax_msme_45d_review || 0),
         doc_not_linked: Number(vx.doc_not_linked || 0),
         msme_not_linked: Number(ms.msme_not_linked || 0),
         overdue_180_fifo: fifo180Res.overdueBills.length,
@@ -2267,6 +2368,225 @@ export async function GET(request: Request) {
         });
       }
 
+      if (category === "dup_same_fy_serial") {
+        const sCond = search
+          ? sql`(v.party_name ILIKE ${searchPat} OR v.voucher_number ILIKE ${searchPat} OR v.voucher_type ILIKE ${searchPat} OR e.company_code ILIKE ${searchPat})`
+          : sql`TRUE`;
+        const cte = sql`
+          WITH grps AS (
+            SELECT
+              v.entity_id,
+              v.voucher_type,
+              CASE WHEN EXTRACT(MONTH FROM v.posting_date::date) >= 4
+                   THEN EXTRACT(YEAR FROM v.posting_date::date)::int
+                   ELSE EXTRACT(YEAR FROM v.posting_date::date)::int - 1 END AS fy,
+              UPPER(TRIM(v.voucher_number)) AS vno,
+              COUNT(*)::int AS grp_cnt
+            FROM vouchers v
+            WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond}
+              AND v.status = 'POSTED'
+              AND v.voucher_type IN ('SALES','CREDIT_NOTE','DEBIT_NOTE')
+              AND v.posting_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+              AND COALESCE(TRIM(v.voucher_number), '') <> ''
+            GROUP BY 1,2,3,4
+            HAVING COUNT(*) > 1
+          )
+        `;
+        const [cntRes, listRes] = await Promise.all([
+          db.execute(sql`
+            ${cte}
+            SELECT COUNT(*)::int AS cnt
+            FROM vouchers v
+            JOIN grps g
+              ON g.entity_id = v.entity_id
+             AND g.voucher_type = v.voucher_type
+             AND g.vno = UPPER(TRIM(v.voucher_number))
+             AND g.fy = (CASE WHEN EXTRACT(MONTH FROM v.posting_date::date) >= 4 THEN EXTRACT(YEAR FROM v.posting_date::date)::int ELSE EXTRACT(YEAR FROM v.posting_date::date)::int - 1 END)
+            LEFT JOIN entities e ON e.id = v.entity_id
+            WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond}
+              AND v.status = 'POSTED'
+              AND v.posting_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+              AND ${sCond}
+          `),
+          db.execute(sql`
+            ${cte}
+            SELECT
+              v.id, v.voucher_number, v.voucher_type, v.posting_date, v.party_name,
+              ABS(COALESCE(v.total_amount::numeric, 0))::float8 AS total_amount,
+              COALESCE(e.company_code, '') AS entity_code,
+              g.fy, g.grp_cnt
+            FROM vouchers v
+            JOIN grps g
+              ON g.entity_id = v.entity_id
+             AND g.voucher_type = v.voucher_type
+             AND g.vno = UPPER(TRIM(v.voucher_number))
+             AND g.fy = (CASE WHEN EXTRACT(MONTH FROM v.posting_date::date) >= 4 THEN EXTRACT(YEAR FROM v.posting_date::date)::int ELSE EXTRACT(YEAR FROM v.posting_date::date)::int - 1 END)
+            LEFT JOIN entities e ON e.id = v.entity_id
+            WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond}
+              AND v.status = 'POSTED'
+              AND v.posting_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+              AND ${sCond}
+            ORDER BY g.fy DESC, e.company_code ASC, v.voucher_type ASC, UPPER(TRIM(v.voucher_number)) ASC, v.posting_date ASC
+            LIMIT ${rowLimit} OFFSET ${rowOffset}
+          `),
+        ]);
+        const items = rowsOf(listRes).map((r) => ({
+          id: String(r.id),
+          kind: "VOUCHER",
+          title: `${String(r.voucher_type)} ${String(r.voucher_number)} (${String(r.party_name || "Party")})`,
+          subText: `FY ${String(r.fy)}-${String(Number(r.fy) + 1).slice(-2)} • ${String(r.grp_cnt)} POSTED vouchers share this exact serial no. — open to verify / renumber / cancel`,
+          entityCode: String(r.entity_code || ""),
+          date: String(r.posting_date || ""),
+          metric: `₹${Number(r.total_amount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          amount: Number(r.total_amount || 0),
+        }));
+        if (exportCsv) {
+          return csvResponse(
+            `Exception_dup_same_fy_serial_${today}.csv`,
+            ["Voucher", "Details", "Entity", "Date", "Amount"],
+            items.map((x) => [x.title, x.subText, x.entityCode, x.date, x.metric])
+          );
+        }
+        return NextResponse.json({ ok: true, category, page, pageSize, totalCount: Number(rowsOf(cntRes)[0]?.cnt || 0), rows: items });
+      }
+
+      if (category === "invalid_gstin_format") {
+        const pEntCond =
+          entityIds.length > 0
+            ? sql`(p.entity_id IS NULL OR p.entity_id = ANY(${sql.raw(`ARRAY[${entityIds.map((id) => `'${id}'::uuid`).join(",")}]`)}))`
+            : sql`TRUE`;
+        const unionSql = sql`
+          WITH bad AS (
+            SELECT
+              p.id::text AS id,
+              'PARTY'::text AS kind,
+              p.name AS title,
+              UPPER(TRIM(p.gstin)) AS bad_gstin,
+              'Party Master'::text AS src_label,
+              COALESCE(e.company_code, '') AS entity_code,
+              ''::text AS dt,
+              0::float8 AS amt
+            FROM party_profiles p
+            LEFT JOIN entities e ON e.id = p.entity_id
+            WHERE p.tenant_id = ${tenantId}::uuid AND ${pEntCond}
+              AND COALESCE(TRIM(p.gstin), '') <> ''
+              AND UPPER(TRIM(p.gstin)) !~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'
+            UNION ALL
+            SELECT
+              v.id::text AS id,
+              'VOUCHER'::text AS kind,
+              COALESCE(NULLIF(TRIM(v.party_name), ''), v.voucher_number) AS title,
+              UPPER(TRIM(v.party_gstin)) AS bad_gstin,
+              (v.voucher_type || ' ' || v.voucher_number) AS src_label,
+              COALESCE(e.company_code, '') AS entity_code,
+              v.posting_date AS dt,
+              ABS(COALESCE(v.total_amount::numeric, 0))::float8 AS amt
+            FROM vouchers v
+            LEFT JOIN entities e ON e.id = v.entity_id
+            WHERE v.tenant_id = ${tenantId}::uuid AND ${vchEntCond}
+              AND v.status = 'POSTED'
+              AND COALESCE(TRIM(v.party_gstin), '') <> ''
+              AND UPPER(TRIM(v.party_gstin)) !~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'
+          )
+        `;
+        const sCond = search
+          ? sql`(title ILIKE ${searchPat} OR bad_gstin ILIKE ${searchPat} OR src_label ILIKE ${searchPat} OR entity_code ILIKE ${searchPat})`
+          : sql`TRUE`;
+        const [cntRes, listRes] = await Promise.all([
+          db.execute(sql`${unionSql} SELECT COUNT(*)::int AS cnt FROM bad WHERE ${sCond}`),
+          db.execute(sql`${unionSql} SELECT * FROM bad WHERE ${sCond} ORDER BY kind ASC, bad_gstin ASC, dt DESC LIMIT ${rowLimit} OFFSET ${rowOffset}`),
+        ]);
+        const items = rowsOf(listRes).map((r) => {
+          const g = String(r.bad_gstin || "");
+          const diag =
+            /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(g)
+              ? "10-char PAN saved in GSTIN field"
+              : g.length !== 15
+                ? `Wrong length (${g.length} chars — must be 15)`
+                : "Invalid 15-char GSTIN structure/checksum";
+          return {
+            id: String(r.id),
+            kind: String(r.kind) === "PARTY" ? "PARTY" : "VOUCHER",
+            title: String(r.title || ""),
+            subText: `${String(r.src_label)} • Invalid GSTIN: "${g}" (${diag}) — click to verify & fix`,
+            entityCode: String(r.entity_code || ""),
+            date: String(r.dt || ""),
+            metric: String(r.kind) === "PARTY" ? "Master Error" : `₹${Number(r.amt || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+            amount: Number(r.amt || 0),
+          };
+        });
+        if (exportCsv) {
+          return csvResponse(
+            `Exception_invalid_gstin_format_${today}.csv`,
+            ["Type", "Name / Party", "Issue Details", "Entity", "Date", "Amount / Tag"],
+            items.map((x) => [x.kind, x.title, x.subText, x.entityCode, x.date, x.metric])
+          );
+        }
+        return NextResponse.json({ ok: true, category, page, pageSize, totalCount: Number(rowsOf(cntRes)[0]?.cnt || 0), rows: items });
+      }
+
+      if (category === "legacy_gst_ledgers") {
+        const stdGstLedgerList = sql`('Liability Ledger CGST 2.5%','Liability Ledger SGST 2.5%','Liability Ledger IGST 5%','Liability Ledger CGST 6%','Liability Ledger SGST 6%','Liability Ledger IGST 12%','Liability Ledger CGST 9%','Liability Ledger SGST 9%','Liability Ledger IGST 18%','Liability Ledger CGST 14%','Liability Ledger SGST 14%','Liability Ledger IGST 28%','Liability Ledger CGST 20%','Liability Ledger SGST 20%','Liability Ledger IGST 40%','Credit Ledger CGST 2.5%','Credit Ledger SGST 2.5%','Credit Ledger IGST 5%','Credit Ledger CGST 6%','Credit Ledger SGST 6%','Credit Ledger IGST 12%','Credit Ledger CGST 9%','Credit Ledger SGST 9%','Credit Ledger IGST 18%','Credit Ledger CGST 14%','Credit Ledger SGST 14%','Credit Ledger IGST 28%','Credit Ledger CGST 20%','Credit Ledger SGST 20%','Credit Ledger IGST 40%')`;
+        const sCond = search
+          ? sql`(coa.name ILIKE ${searchPat} OR COALESCE(e.company_code,'') ILIKE ${searchPat})`
+          : sql`TRUE`;
+        const [cntRes, listRes] = await Promise.all([
+          db.execute(sql`
+            SELECT COUNT(DISTINCT coa.id)::int AS cnt
+            FROM chart_of_accounts coa
+            JOIN journal_lines jl ON jl.account_id = coa.id AND jl.tenant_id = ${tenantId}::uuid
+            JOIN vouchers v ON v.id = jl.voucher_id AND v.tenant_id = ${tenantId}::uuid AND v.status = 'POSTED' AND ${vchEntCond}
+            LEFT JOIN entities e ON e.id = coa.entity_id
+            WHERE coa.tenant_id = ${tenantId}::uuid
+              AND coa.name ~* '(cgst|sgst|igst|gst pay|output|input)'
+              AND coa.name NOT IN ${stdGstLedgerList}
+              AND ${sCond}
+          `),
+          db.execute(sql`
+            SELECT
+              coa.id,
+              coa.name,
+              COALESCE(coa.parent_group_name, '') AS pgrp,
+              COALESCE(e.company_code, '') AS entity_code,
+              COUNT(jl.id)::int AS line_cnt,
+              COALESCE(SUM(jl.debit::numeric - jl.credit::numeric), 0)::float8 AS net_dr,
+              MAX(v.posting_date) AS last_dt
+            FROM chart_of_accounts coa
+            JOIN journal_lines jl ON jl.account_id = coa.id AND jl.tenant_id = ${tenantId}::uuid
+            JOIN vouchers v ON v.id = jl.voucher_id AND v.tenant_id = ${tenantId}::uuid AND v.status = 'POSTED' AND ${vchEntCond}
+            LEFT JOIN entities e ON e.id = coa.entity_id
+            WHERE coa.tenant_id = ${tenantId}::uuid
+              AND coa.name ~* '(cgst|sgst|igst|gst pay|output|input)'
+              AND coa.name NOT IN ${stdGstLedgerList}
+              AND ${sCond}
+            GROUP BY coa.id, coa.name, coa.parent_group_name, e.company_code
+            ORDER BY line_cnt DESC, coa.name ASC
+            LIMIT ${rowLimit} OFFSET ${rowOffset}
+          `),
+        ]);
+        const items = rowsOf(listRes).map((r) => {
+          const net = Number(r.net_dr || 0);
+          return {
+            id: String(r.id),
+            kind: "LEDGER",
+            title: String(r.name || ""),
+            subText: `Legacy GST ledger (${String(r.pgrp || "Duties & Taxes")}) • ${Number(r.line_cnt || 0)} posted line(s) — click to inspect ledger & standardize to Liability/Credit Ledger {Head} {Rate}%`,
+            entityCode: String(r.entity_code || ""),
+            date: String(r.last_dt || ""),
+            metric: `₹${Math.abs(net).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${net >= 0 ? "Dr" : "Cr"}`,
+            amount: net,
+          };
+        });
+        if (exportCsv) {
+          return csvResponse(
+            `Exception_legacy_gst_ledgers_${today}.csv`,
+            ["Ledger Name", "Details", "Entity", "Last Posting Date", "Net Balance"],
+            items.map((x) => [x.title, x.subText, x.entityCode, x.date, x.metric])
+          );
+        }
+        return NextResponse.json({ ok: true, category, page, pageSize, totalCount: Number(rowsOf(cntRes)[0]?.cnt || 0), rows: items });
+      }
+
       if (category === "msme_not_linked") {
         const pEntCond =
           entityIds.length > 0
@@ -2359,6 +2679,21 @@ export async function GET(request: Request) {
           break;
         case "uncertain_gst":
           vCond = sql`v.status = 'POSTED' AND v.gst_recon_status = 'UNCERTAIN'`;
+          break;
+        case "gst_tax_mismatch":
+          vCond = sql`v.status = 'POSTED' AND ABS(COALESCE(v.gst_amount::numeric,0) - (COALESCE(v.cgst_amount::numeric,0) + COALESCE(v.sgst_amount::numeric,0) + COALESCE(v.igst_amount::numeric,0) + COALESCE(v.cess_amount::numeric,0))) > 1.00 AND (COALESCE(v.gst_amount::numeric,0) > 0 OR COALESCE(v.cgst_amount::numeric,0) + COALESCE(v.sgst_amount::numeric,0) + COALESCE(v.igst_amount::numeric,0) > 0)`;
+          break;
+        case "tds_missing_pan":
+          vCond = sql`v.status = 'POSTED' AND COALESCE(v.tds_amount::numeric,0) > 0 AND NOT EXISTS (SELECT 1 FROM party_profiles p WHERE p.tenant_id = ${tenantId}::uuid AND lower(trim(p.name)) = lower(trim(v.party_name)) AND (UPPER(TRIM(COALESCE(p.pan,''))) ~ '^[A-Z]{5}[0-9]{4}[A-Z]$' OR UPPER(TRIM(COALESCE(p.gstin,''))) ~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]')) AND COALESCE(UPPER(TRIM(v.party_gstin)), '') !~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]' AND COALESCE(UPPER(TRIM(v.party_gstin)), '') !~ '^[A-Z]{5}[0-9]{4}[A-Z]$'`;
+          break;
+        case "tds_high_val_review":
+          vCond = sql`v.status = 'POSTED' AND v.voucher_type = 'EXPENSE' AND ABS(COALESCE(v.total_amount::numeric,0)) >= 30000 AND COALESCE(v.tds_amount::numeric,0) = 0`;
+          break;
+        case "itax_cash_over_10k":
+          vCond = sql`v.status = 'POSTED' AND v.voucher_type IN ('PAYMENT','EXPENSE','PURCHASE') AND EXISTS (SELECT 1 FROM journal_lines jl JOIN chart_of_accounts coa ON coa.id = jl.account_id WHERE jl.voucher_id = v.id AND jl.tenant_id = ${tenantId}::uuid AND jl.credit::numeric > 10000 AND (coa.sub_group ILIKE '%cash%' OR coa.parent_group_name ILIKE '%cash%' OR UPPER(TRIM(coa.name)) = 'CASH'))`;
+          break;
+        case "itax_msme_45d_review":
+          vCond = sql`v.status = 'POSTED' AND v.voucher_type = 'PURCHASE' AND v.posting_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND (${today}::date - v.posting_date::date) > 45 AND EXISTS (SELECT 1 FROM party_profiles p WHERE p.tenant_id = ${tenantId}::uuid AND lower(trim(p.name)) = lower(trim(v.party_name)) AND LOWER(COALESCE(TRIM(p.msme_enterprise_type),'')) IN ('micro','small'))`;
           break;
         case "doc_not_linked":
           vCond = sql`v.status = 'POSTED' AND v.voucher_type NOT IN ('SALES','PAYMENT','RECEIPT','CONTRA','BANK','STOCK_JOURNAL','PHYSICAL_STOCK') AND NOT EXISTS (SELECT 1 FROM voucher_attachments va WHERE va.voucher_id = v.id AND va.tenant_id = ${tenantId}::uuid)`;

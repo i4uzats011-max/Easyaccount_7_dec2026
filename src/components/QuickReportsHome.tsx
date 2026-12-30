@@ -186,22 +186,47 @@ interface ExcRow {
   amount: number;
 }
 
-const EXCEPTION_META: Array<{ key: string; label: string; desc: string; tone: "rose" | "amber" | "slate" }> = [
-  { key: "negative_stock", label: "Negative Stock", desc: "Items with qty < 0", tone: "rose" },
-  { key: "overdue_180_fifo", label: "180d Overdue (Sec 16(2) FIFO)", desc: "PAN-level FIFO unpaid purchases >180d & Rule 37 ITC risk", tone: "rose" },
-  { key: "doc_not_linked", label: "Document Not Linked", desc: "Purchase / Exp / CN / DN / JV missing attachment (excl. Sales, Bank, Stock Jrnl)", tone: "rose" },
-  { key: "msme_not_linked", label: "MSME Not Linked", desc: "Indian vendors without Udyam / 43B(h) status", tone: "amber" },
-  { key: "negative_ledgers", label: "Negative Cash / Bank", desc: "Credit cash or bank balance", tone: "rose" },
-  { key: "missing_eway", label: "Missing e-Way Bill", desc: "Sales/Purchase ≥ ₹50,000", tone: "amber" },
-  { key: "missing_gstin", label: "Missing Party GSTIN", desc: "Taxable GST bills without GSTIN", tone: "amber" },
-  { key: "missing_supplier_inv", label: "Missing Supplier Inv#", desc: "Purchase bills without ref no.", tone: "amber" },
-  { key: "duplicate_supplier_inv", label: "Duplicate Supplier Inv#", desc: "Same party + invoice no. > 1", tone: "rose" },
-  { key: "uncertain_gst", label: "Uncertain GST Recon", desc: "Needs GST review", tone: "amber" },
-  { key: "missing_hsn", label: "Missing HSN on Tax Item", desc: "GST rate > 0, blank HSN", tone: "amber" },
-  { key: "optional", label: "Optional Vouchers", desc: "Not in financial totals", tone: "slate" },
-  { key: "cancelled", label: "Cancelled Vouchers", desc: "Voided entries", tone: "slate" },
-  { key: "post_dated", label: "Post-Dated Vouchers", desc: "Date after today", tone: "slate" },
-  { key: "draft", label: "Draft Vouchers", desc: "Unposted drafts", tone: "slate" },
+const EXCEPTION_META: Array<{ key: string; group: "DOC" | "MASTER" | "TXN" | "STOCK" | "GST" | "TDS" | "ITAX"; label: string; desc: string; tone: "rose" | "amber" | "slate" }> = [
+  // 1. Documentation Exceptions
+  { key: "doc_not_linked", group: "DOC", label: "Document Not Linked", desc: "Purchase / Exp / CN / DN / JV missing attachment", tone: "rose" },
+  { key: "msme_not_linked", group: "DOC", label: "MSME Not Linked", desc: "Indian vendors without Udyam / 43B(h) status", tone: "amber" },
+  // 2. Master Exceptions
+  { key: "invalid_gstin_format", group: "MASTER", label: "Invalid GSTIN / PAN-in-GSTIN", desc: "Bad checksum, 14-char typo, or PAN in GSTIN field", tone: "rose" },
+  { key: "legacy_gst_ledgers", group: "MASTER", label: "Legacy GST Ledgers", desc: "Non-standard GST ledger names w/ posted lines", tone: "amber" },
+  { key: "missing_hsn", group: "MASTER", label: "Missing HSN on Tax Item", desc: "GST rate > 0, blank HSN", tone: "amber" },
+  { key: "negative_ledgers", group: "MASTER", label: "Negative Cash / Bank", desc: "Credit cash or bank balance", tone: "rose" },
+  // 3. Transaction Exceptions
+  { key: "dup_same_fy_serial", group: "TXN", label: "Same-FY Duplicate Serial#", desc: "SALES / CN / DN reused within same FY", tone: "rose" },
+  { key: "duplicate_supplier_inv", group: "TXN", label: "Duplicate Supplier Inv#", desc: "Same party + invoice/BOE no. > 1", tone: "rose" },
+  { key: "missing_supplier_inv", group: "TXN", label: "Missing Supplier Inv#", desc: "Purchase bills without ref no.", tone: "amber" },
+  { key: "optional", group: "TXN", label: "Optional Vouchers", desc: "Not in financial totals", tone: "slate" },
+  { key: "cancelled", group: "TXN", label: "Cancelled Vouchers", desc: "Voided entries", tone: "slate" },
+  { key: "post_dated", group: "TXN", label: "Post-Dated Vouchers", desc: "Date after today", tone: "slate" },
+  { key: "draft", group: "TXN", label: "Draft Vouchers", desc: "Unposted drafts", tone: "slate" },
+  // 4. Negative Stock
+  { key: "negative_stock", group: "STOCK", label: "Negative Stock", desc: "Inventory items with closing qty < 0", tone: "rose" },
+  // 5. GST Compliance Mismatch
+  { key: "overdue_180_fifo", group: "GST", label: "180d Overdue (Sec 16(2) FIFO)", desc: "PAN-level FIFO unpaid purchases >180d & Rule 37 ITC risk", tone: "rose" },
+  { key: "gst_tax_mismatch", group: "GST", label: "GST Tax Split Mismatch", desc: "gst_amount ≠ CGST+SGST+IGST+Cess (>₹1)", tone: "rose" },
+  { key: "missing_eway", group: "GST", label: "Missing e-Way Bill", desc: "Sales/Purchase ≥ ₹50,000", tone: "amber" },
+  { key: "missing_gstin", group: "GST", label: "Missing Party GSTIN", desc: "Taxable GST bills without GSTIN", tone: "amber" },
+  { key: "uncertain_gst", group: "GST", label: "Uncertain GST Recon", desc: "Needs GSTR-1 / 2B review", tone: "amber" },
+  // 6. TDS Compliance Mismatch
+  { key: "tds_missing_pan", group: "TDS", label: "TDS w/o PAN (Sec 206AA)", desc: "20% higher TDS risk — PAN missing", tone: "rose" },
+  { key: "tds_high_val_review", group: "TDS", label: "Expense ≥ ₹30k No TDS", desc: "Check Sec 194C / 194J / 194I applicability", tone: "amber" },
+  // 7. Income Tax Compliance Mismatch
+  { key: "itax_cash_over_10k", group: "ITAX", label: "Cash > ₹10k (Sec 40A(3))", desc: "Disallowance risk on cash payments", tone: "rose" },
+  { key: "itax_msme_45d_review", group: "ITAX", label: "MSME >45d (Sec 43B(h))", desc: "Micro/Small bills past 45 days", tone: "amber" },
+];
+
+const EXCEPTION_GROUPS: Array<{ id: "DOC" | "MASTER" | "TXN" | "STOCK" | "GST" | "TDS" | "ITAX"; title: string; subtitle: string; badgeClass: string }> = [
+  { id: "DOC", title: "1. Documentation Exceptions", subtitle: "Missing supporting attachments & MSME vendor declarations", badgeClass: "bg-indigo-100 text-indigo-800 border-indigo-200" },
+  { id: "MASTER", title: "2. Master Incorrect Exceptions", subtitle: "Invalid GSTIN / PAN-in-GSTIN, legacy GST ledgers, missing HSN & negative cash/bank", badgeClass: "bg-amber-100 text-amber-900 border-amber-200" },
+  { id: "TXN", title: "3. Transaction Incorrect Exceptions", subtitle: "Same-FY duplicate serials, duplicate bills, missing ref# & status review", badgeClass: "bg-rose-100 text-rose-800 border-rose-200" },
+  { id: "STOCK", title: "4. Negative Stock Exceptions", subtitle: "Items where closing stock balance went below zero", badgeClass: "bg-rose-100 text-rose-900 border-rose-300" },
+  { id: "GST", title: "5. GST Compliance Mismatch", subtitle: "Sec 16(2) / Rule 37 180d FIFO, tax split mismatch, EWB, GSTIN & 2B recon", badgeClass: "bg-purple-100 text-purple-900 border-purple-200" },
+  { id: "TDS", title: "6. TDS Compliance Mismatch", subtitle: "Sec 206AA missing PAN & high-value expense review (194C/J/I)", badgeClass: "bg-cyan-100 text-cyan-900 border-cyan-200" },
+  { id: "ITAX", title: "7. Income Tax Compliance Mismatch", subtitle: "Sec 40A(3) cash payments > ₹10,000 & Sec 43B(h) Micro/Small > 45 days", badgeClass: "bg-emerald-100 text-emerald-900 border-emerald-200" },
 ];
 
 const QUICK_LAUNCH_FULL_REPORTS = [
@@ -464,7 +489,8 @@ export function QuickReportsHome({
   const [excCounts, setExcCounts] = useState<Record<string, number> | null>(null);
   const [excTotalAlerts, setExcTotalAlerts] = useState(0);
   const [excOverdue180Meta, setExcOverdue180Meta] = useState<{ totalOverdueAmount: number; totalItcAtRisk: number } | null>(null);
-  const [excCategory, setExcCategory] = useState("negative_stock");
+  const [excCategory, setExcCategory] = useState("doc_not_linked");
+  const [excGroupTab, setExcGroupTab] = useState<"DOC" | "MASTER" | "TXN" | "STOCK" | "GST" | "TDS" | "ITAX">("DOC");
   const [excSearch, setExcSearch] = useState("");
   const debExcSearch = useDebounced(excSearch);
   const [excPage, setExcPage] = useState(1);
@@ -1760,38 +1786,111 @@ export function QuickReportsHome({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-2">
-            {EXCEPTION_META.map((m) => {
-              const cnt = excCounts ? excCounts[m.key] ?? 0 : null;
-              const active = excCategory === m.key;
-              const toneClass =
-                active
-                  ? m.tone === "rose"
-                    ? "bg-rose-600 text-white border-rose-600"
-                    : m.tone === "amber"
-                      ? "bg-amber-600 text-white border-amber-600"
-                      : "bg-slate-800 text-white border-slate-800"
-                  : m.tone === "rose" && (cnt ?? 0) > 0
-                    ? "bg-rose-50/70 text-rose-900 border-rose-200 hover:border-rose-400"
-                    : m.tone === "amber" && (cnt ?? 0) > 0
-                      ? "bg-amber-50/60 text-amber-900 border-amber-200 hover:border-amber-400"
-                      : "bg-white text-slate-700 border-slate-200 hover:border-indigo-300";
+          {/* Clean 7-Tab Navigation (One Focused Domain at a Time — Zero Visual Clutter) */}
+          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100/80 p-1.5">
+            {EXCEPTION_GROUPS.map((grp) => {
+              const items = EXCEPTION_META.filter((m) => m.group === grp.id);
+              const grpTotal = excCounts ? items.reduce((s, m) => s + Number(excCounts[m.key] ?? 0), 0) : null;
+              const isTabActive = excGroupTab === grp.id;
+              const shortLabel = grp.title.replace(/^\d+\.\s*/, "").replace(/\s+Exceptions$/, "").replace(/\s+Incorrect$/, "").replace(/\s+Compliance Mismatch$/, " Compliance");
               return (
                 <button
-                  key={m.key}
+                  key={grp.id}
                   type="button"
-                  onClick={() => { setExcCategory(m.key); setExcPage(1); }}
-                  className={`rounded-xl border px-3 py-2 text-left transition ${toneClass}`}
+                  onClick={() => {
+                    setExcGroupTab(grp.id);
+                    const firstNonZero = items.find((m) => Number(excCounts?.[m.key] ?? 0) > 0) || items[0];
+                    if (firstNonZero) {
+                      setExcCategory(firstNonZero.key);
+                      setExcPage(1);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold transition whitespace-nowrap ${
+                    isTabActive
+                      ? "bg-[#1c1f2e] text-white shadow-sm"
+                      : "bg-white/70 text-slate-700 hover:bg-white border border-slate-200/80"
+                  }`}
                 >
-                  <div className="text-[10px] font-bold truncate">{m.label}</div>
-                  <div className="text-lg font-black font-mono leading-tight mt-0.5">{cnt === null ? "—" : fmtCount(cnt)}</div>
-                  <div className={`text-[9px] truncate ${active ? "text-white/80" : "text-slate-500"}`}>{m.desc}</div>
+                  <span>{shortLabel}</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none ${
+                      isTabActive
+                        ? "bg-white/20 text-white"
+                        : (grpTotal ?? 0) > 0
+                          ? "bg-rose-100 text-rose-800"
+                          : "bg-emerald-100 text-emerald-800"
+                    }`}
+                  >
+                    {grpTotal === null ? "—" : fmtCount(grpTotal)}
+                  </span>
                 </button>
               );
             })}
           </div>
 
-          {/* 3-Bucket Document Audit & Mapping Report (System Auto-Linked | User Linked | Unlinked) × (Transaction-wise | Party-wise) */}
+          {/* Active Tab Sub-Checks (Compact Single Row) */}
+          {(() => {
+            const activeGrp = EXCEPTION_GROUPS.find((g) => g.id === excGroupTab) || EXCEPTION_GROUPS[0];
+            const items = EXCEPTION_META.filter((m) => m.group === activeGrp.id);
+            const activeItem = items.find((m) => m.key === excCategory) || items[0];
+            return (
+              <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-extrabold text-slate-900">{activeGrp.title}</div>
+                    <div className="text-[11px] text-slate-500">{activeGrp.subtitle}</div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {items.map((m) => {
+                      const cnt = excCounts ? excCounts[m.key] ?? 0 : null;
+                      const active = excCategory === m.key;
+                      return (
+                        <button
+                          key={m.key}
+                          type="button"
+                          onClick={() => { setExcCategory(m.key); setExcPage(1); }}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                            active
+                              ? m.tone === "rose"
+                                ? "bg-rose-600 text-white border-rose-600 shadow-sm"
+                                : m.tone === "amber"
+                                  ? "bg-amber-600 text-white border-amber-600 shadow-sm"
+                                  : "bg-slate-800 text-white border-slate-800 shadow-sm"
+                              : "bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/40"
+                          }`}
+                        >
+                          <span>{m.label}</span>
+                          <span
+                            className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none font-bold ${
+                              active
+                                ? "bg-white/25 text-white"
+                                : (cnt ?? 0) === 0
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : m.tone === "rose"
+                                    ? "bg-rose-100 text-rose-800"
+                                    : "bg-amber-100 text-amber-900"
+                            }`}
+                          >
+                            {cnt === null ? "—" : fmtCount(cnt)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                {activeItem && (
+                  <div className="rounded-lg border border-indigo-100 bg-indigo-50/40 px-3 py-1.5 text-[11px] text-slate-700 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      <strong className="text-slate-900">{activeItem.label}:</strong> {activeItem.desc}.{" "}
+                      <span className="text-slate-500">Click any row below to open, verify, and fix it directly.</span>
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Conditional Details: Rule 37 Banner ONLY on 180d Overdue; 3-Bucket Doc Audit ONLY on Documentation Tab */}
           {excCategory === "overdue_180_fifo" && excOverdue180Meta && (
             <div className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div>
@@ -1815,12 +1914,14 @@ export function QuickReportsHome({
             </div>
           )}
 
-          <DocumentAuditPanel
-            tenantId={tenantId}
-            buildQs={buildQs}
-            onOpenVoucher={onOpenVoucher}
-            refreshTick={refreshTick}
-          />
+          {excGroupTab === "DOC" && (
+            <DocumentAuditPanel
+              tenantId={tenantId}
+              buildQs={buildQs}
+              onOpenVoucher={onOpenVoucher}
+              refreshTick={refreshTick}
+            />
+          )}
 
           <div className="relative">
             <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2" />
