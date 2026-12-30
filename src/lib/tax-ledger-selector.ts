@@ -129,7 +129,19 @@ export function pickBestTaxLedgerId<T extends TaxLedgerLike>(params: {
 
   const modePool = filterTaxLedgersForMode({ accounts, isSales, isImport });
 
-  // Priority 0: Exact canonical GST A + B + C auto-select (Liability for GSTR-1/Sales, Credit for 2A/2B/Purchase/Import)
+  // Priority 0: Exact canonical Liability/Credit Ledger match (matches ABC Company consolidated format first!)
+  const targetPrefix = isSales ? "liability ledger" : "credit ledger";
+  const exactNewCanon = modePool.find((acc) => {
+    const nm = acc.name.trim().toLowerCase().replace(/\s+/g, " ");
+    const want =
+      targetRate !== null
+        ? `${targetPrefix} ${effHead.toLowerCase()} ${String(Number(targetRate.toFixed(3))).replace(/\.0+$/, "")}%`
+        : `${targetPrefix} ${effHead.toLowerCase()}`;
+    return nm === want;
+  });
+  if (exactNewCanon) return exactNewCanon.id;
+
+  // Priority 0b: Exact canonical GST A + B + C auto-select (Liability for GSTR-1/Sales, Credit for 2A/2B/Purchase/Import)
   const abcHit = autoSelectGstLedgerABC(modePool, {
     purpose: isSales ? "GSTR1" : isImport ? "IMPORT" : "GSTR2B",
     head: effHead as GstHeadB,
@@ -148,14 +160,16 @@ export function pickBestTaxLedgerId<T extends TaxLedgerLike>(params: {
       if (isOutputGstLedger(acc)) s -= 1000;
       if (isExplicitInputCreditGstLedger(acc)) s += 200;
       if (/\bbook\b/i.test(nm)) s -= 100;
-      if (/^gst\s+credit\s+(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)/i.test(nm.trim())) s += 120;
+      if (/^credit\s+ledger\s+(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)/i.test(nm.trim())) s += 260;
+      else if (/^gst\s+credit\s+(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)/i.test(nm.trim())) s += 120;
       else if (/^input\s+(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)/i.test(nm.trim())) s += 40;
       if (/\bcredit\s+ledger\b|\bitc\b/i.test(normMeta(acc))) s += 30;
     } else {
       if (isExplicitInputCreditGstLedger(acc)) s -= 1000;
       if (isOutputGstLedger(acc)) s += 200;
       if (/\bbook\b/i.test(nm)) s -= 100;
-      if (/^gst\s+liability\s+(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)/i.test(nm.trim())) s += 120;
+      if (/^liability\s+ledger\s+(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)/i.test(nm.trim())) s += 260;
+      else if (/^gst\s+liability\s+(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)/i.test(nm.trim())) s += 120;
       else if (/^output\s+(?:i\s*gst|c\s*gst|s\s*gst|ut\s*gst|u\s*tgst)/i.test(nm.trim())) s += 40;
     }
 

@@ -408,8 +408,14 @@ export function autoSelectGstLedgerABC<T extends GstLedgerInput>(
       continue;
     }
 
+    const altCanonical = [
+      wantBucket === "GST Liability" ? "Liability Ledger" : wantBucket === "GST Credit" ? "Credit Ledger" : wantBucket,
+      opts.head,
+      wantRateC,
+    ].filter(Boolean).join(" ");
     let score = 0;
-    if (acc.name.trim().toLowerCase() === expectedCanonical.toLowerCase()) score += 1200;
+    if (acc.name.trim().toLowerCase() === altCanonical.toLowerCase()) score += 1300;
+    else if (acc.name.trim().toLowerCase() === expectedCanonical.toLowerCase()) score += 1200;
     if (exactBucket && !cls.ambiguousDirection) score += 600;
     else if (exactBucket && cls.ambiguousDirection) score += 320;
     else score += 180;

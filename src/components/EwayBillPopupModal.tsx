@@ -117,6 +117,7 @@ export interface EwayBillPopupModalProps {
   irnNo?: string;
   irnAckNo?: string;
   irnAckDate?: string;
+  irnSignedQr?: string;
   items?: Array<{
     name: string;
     desc?: string;
@@ -864,10 +865,15 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
           </div>
           {props.irnNo && (
             <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-[11px] font-mono font-semibold text-emerald-900 flex flex-wrap items-center justify-between gap-2">
-              <span className="break-all">
-                E-Invoice IRN: {props.irnNo}
-                {props.irnAckNo ? ` • Ack: ${props.irnAckNo}` : ""}
-                {props.irnAckDate ? ` (${props.irnAckDate})` : ""}
+              <span className="break-all flex flex-wrap items-center gap-1.5">
+                <span>
+                  E-Invoice IRN: {props.irnNo}
+                  {props.irnAckNo ? ` • Ack: ${props.irnAckNo}` : ""}
+                  {props.irnAckDate ? ` (${props.irnAckDate})` : ""}
+                </span>
+                <span className={`rounded border px-1.5 py-0 font-sans text-[10px] font-bold ${props.irnSignedQr ? "bg-emerald-100 border-emerald-400 text-emerald-900" : "bg-amber-100 border-amber-400 text-amber-900"}`}>
+                  {props.irnSignedQr ? "Signed QR ✓" : "QR Missing"}
+                </span>
               </span>
               <button
                 type="button"
@@ -878,7 +884,7 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
               </button>
             </div>
           )}
-          {!preflight.ok && !useSandboxMode && (
+          {!preflight.ok && !useSandboxMode ? (
             <div className="rounded-lg border border-amber-300 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-950 space-y-0.5">
               <div className="font-bold">NIC Pre-Flight Checks (Fix before Live Generation):</div>
               <ul className="list-disc pl-4 space-y-0.5">
@@ -887,7 +893,12 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                 ))}
               </ul>
             </div>
-          )}
+          ) : !useSandboxMode ? (
+            <div className="rounded-lg border border-emerald-300 bg-emerald-50/70 px-3 py-1.5 text-[11px] font-semibold text-emerald-900 flex items-center gap-1.5">
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+              NIC E-Way Bill (v1.0.0621) / IRP E-Invoice (v1.1) Ready — All mandatory fields validated.
+            </div>
+          ) : null}
 
           {/* API Credentials Drawer (Auto-opens if Generate fails or credentials missing) */}
           {credsOpen && props.onSaveCredentials && (

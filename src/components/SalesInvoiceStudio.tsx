@@ -14673,24 +14673,42 @@ export function SalesInvoiceStudio({
                           const extraSameAsName = Boolean(extraClean) && extraClean.toLowerCase() === r.description.trim().toLowerCase();
                           return (
                             <>
-                              {(isImportExportContext || rowUnitConflict || (matchedRowItem && extraClean && !extraSameAsName)) && r.description.trim() && (
-                                <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[9.5px] font-bold">
-                                  <span className="uppercase tracking-wider text-slate-500">Item Name (Books):</span>
-                                  {rowUnitConflict && matchedRowItem ? (
-                                    <span className="rounded bg-rose-100 border border-rose-300 px-1.5 py-0 text-rose-800">
-                                      ⚠ Unit Locked: Master is {matchedRowItem.unit}, line is {r.unit}
-                                    </span>
-                                  ) : matchedRowItem ? (
-                                    <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0 text-emerald-800">
-                                      ✓ Stock Master ({matchedRowItem.unit})
-                                    </span>
-                                  ) : (
-                                    <span className="rounded bg-sky-50 border border-sky-200 px-1.5 py-0 text-sky-800">
-                                      + New Item ({r.unit})
-                                    </span>
-                                  )}
-                                </div>
-                              )}
+                              {r.description.trim() && (matchedRowItem || isImportExportContext || rowUnitConflict) && (() => {
+                                const mRow = matchedRowItem ? getItemDisplayMetrics(matchedRowItem) : null;
+                                const isSibling = Boolean(currentEntity?.id && matchedRowItem?.entity_id && matchedRowItem.entity_id !== currentEntity.id);
+                                const dispQty = isSibling ? 0 : (mRow?.primaryQty ?? 0);
+                                const qtyBadgeCls =
+                                  dispQty < 0
+                                    ? "bg-rose-50 border-rose-300 text-rose-800"
+                                    : dispQty === 0
+                                      ? "bg-slate-100 border-slate-300 text-slate-600"
+                                      : "bg-emerald-50 border-emerald-200 text-emerald-800";
+                                return (
+                                  <div className="mb-1 flex flex-wrap items-center gap-1 text-[9.5px] font-bold">
+                                    {rowUnitConflict && matchedRowItem ? (
+                                      <span className="rounded bg-rose-100 border border-rose-300 px-1.5 py-0 text-rose-800">
+                                        ⚠ Unit Locked: Master {matchedRowItem.unit} ≠ line {r.unit}
+                                      </span>
+                                    ) : matchedRowItem ? (
+                                      <>
+                                        <span className={`rounded border px-1.5 py-0 font-mono ${qtyBadgeCls}`}>
+                                          Stock: {dispQty.toLocaleString("en-IN", { maximumFractionDigits: 3 })} {mRow?.primaryUnit || matchedRowItem.unit}
+                                          {isSibling ? " (Group • Endorse)" : mRow?.altQtyText ? ` • ${mRow.altQtyText}` : ""}
+                                        </span>
+                                        {isGstActive && r.hsnCode && (
+                                          <span className="rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0 font-mono text-[#4c3cce]">
+                                            HSN {r.hsnCode} • {Number(r.gstRate || 0)}%
+                                          </span>
+                                        )}
+                                      </>
+                                    ) : (
+                                      <span className="rounded bg-sky-50 border border-sky-200 px-1.5 py-0 text-sky-800">
+                                        + New Item ({r.unit})
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                               <div className="flex items-start gap-1 relative">
                                 <div className="relative flex-1 min-w-[190px]">
                                   <textarea
@@ -14829,16 +14847,32 @@ export function SalesInvoiceStudio({
                                                     <span>• {it.sku}</span>
                                                   </div>
                                                 </div>
-                                                <div className="shrink-0 text-right font-mono leading-tight">
-                                                  <div className={`font-bold text-[11px] ${isHi ? "text-emerald-200" : "text-emerald-700"}`}>
-                                                    {m.primaryQty.toLocaleString("en-IN", { maximumFractionDigits: 3 })} {m.primaryUnit}
-                                                  </div>
-                                                  {m.altQtyText && (
-                                                    <div className={`text-[9.5px] ${isHi ? "text-amber-200" : "text-indigo-700"}`}>
-                                                      {m.altQtyText}
+                                                {(() => {
+                                                  const isSib = Boolean(currentEntity?.id && it.entity_id && it.entity_id !== currentEntity.id);
+                                                  const qVal = isSib ? 0 : m.primaryQty;
+                                                  const qCls =
+                                                    qVal < 0
+                                                      ? isHi ? "text-rose-200" : "text-rose-700"
+                                                      : qVal === 0
+                                                        ? isHi ? "text-slate-200" : "text-slate-500"
+                                                        : isHi ? "text-emerald-200" : "text-emerald-700";
+                                                  return (
+                                                    <div className="shrink-0 text-right font-mono leading-tight">
+                                                      <div className={`font-bold text-[11px] ${qCls}`}>
+                                                        {qVal.toLocaleString("en-IN", { maximumFractionDigits: 3 })} {m.primaryUnit}
+                                                      </div>
+                                                      {isSib ? (
+                                                        <div className={`text-[9px] font-semibold ${isHi ? "text-slate-200" : "text-slate-500"}`}>
+                                                          Group • Endorse
+                                                        </div>
+                                                      ) : m.altQtyText ? (
+                                                        <div className={`text-[9.5px] ${isHi ? "text-amber-200" : "text-indigo-700"}`}>
+                                                          {m.altQtyText}
+                                                        </div>
+                                                      ) : null}
                                                     </div>
-                                                  )}
-                                                </div>
+                                                  );
+                                                })()}
                                               </div>
                                               <div className={`mt-1 grid grid-cols-4 gap-1 rounded px-1.5 py-0.5 text-[9.5px] font-mono ${isHi ? "bg-white/15 text-white" : "bg-slate-50 text-slate-700 border border-slate-200/80"}`}>
                                                 <span className="truncate">Avg P: <strong>{m.avgSaleRate > 0 ? `₹${m.avgSaleRate.toLocaleString("en-IN")}` : "—"}</strong></span>
@@ -16162,31 +16196,40 @@ export function SalesInvoiceStudio({
                       <div className="flex justify-between text-slate-700 text-xs">
                         <span>
                           {accounts.find((t) => t.id === (resolvedIgstLedgerId || resolvedGstLedgerId))?.name ||
-                            (taxPoolIsOutput ? "GST Liability IGST" : "GST Credit IGST")}{" "}
-                          (IGST)
+                            (taxPoolIsOutput ? "Liability Ledger IGST" : "Credit Ledger IGST")}
                         </span>
                         <span className="font-mono font-bold text-slate-900">₹{formatInr(Number((computed.igstTotal * computed.fxRate).toFixed(2)))}</span>
                       </div>
-                    ) : (
-                      <>
-                        <div className="flex justify-between text-slate-700 text-xs">
-                          <span>
-                            {accounts.find((t) => t.id === (resolvedCgstLedgerId || resolvedGstLedgerId))?.name ||
-                              (taxPoolIsOutput ? "GST Liability CGST" : "GST Credit CGST")}{" "}
-                            — CGST
-                          </span>
-                          <span className="font-mono font-bold text-slate-900">₹{formatInr(Number((computed.cgstTotal * computed.fxRate).toFixed(2)))}</span>
-                        </div>
-                        <div className="flex justify-between text-slate-700 text-xs">
-                          <span>
-                            {accounts.find((t) => t.id === (resolvedSgstLedgerId || resolvedGstLedgerId))?.name ||
-                              (taxPoolIsOutput ? "GST Liability SGST" : "GST Credit SGST")}{" "}
-                            — SGST
-                          </span>
-                          <span className="font-mono font-bold text-slate-900">₹{formatInr(Number((computed.sgstTotal * computed.fxRate).toFixed(2)))}</span>
-                        </div>
-                      </>
-                    )}
+                    ) : (() => {
+                      const cgstInr = Number((computed.cgstTotal * computed.fxRate).toFixed(2));
+                      const sgstInr = Number((computed.sgstTotal * computed.fxRate).toFixed(2));
+                      const equalSplit = Math.abs(cgstInr - sgstInr) < 0.005;
+                      return (
+                        <>
+                          {(cgstInr > 0 || sgstInr > 0) && (
+                            <div className="flex justify-end">
+                              <span className={`rounded border px-1.5 py-0 text-[9.5px] font-bold ${equalSplit ? "bg-emerald-50 border-emerald-200 text-emerald-800" : "bg-rose-50 border-rose-300 text-rose-800"}`}>
+                                {equalSplit ? "CGST = SGST ✓" : `⚠ Split Diff ₹${Math.abs(cgstInr - sgstInr).toFixed(2)}`}
+                              </span>
+                            </div>
+                          )}
+                          <div className="flex justify-between text-slate-700 text-xs">
+                            <span>
+                              {accounts.find((t) => t.id === (resolvedCgstLedgerId || resolvedGstLedgerId))?.name ||
+                                (taxPoolIsOutput ? "Liability Ledger CGST" : "Credit Ledger CGST")}
+                            </span>
+                            <span className="font-mono font-bold text-slate-900">₹{formatInr(cgstInr)}</span>
+                          </div>
+                          <div className="flex justify-between text-slate-700 text-xs">
+                            <span>
+                              {accounts.find((t) => t.id === (resolvedSgstLedgerId || resolvedGstLedgerId))?.name ||
+                                (taxPoolIsOutput ? "Liability Ledger SGST" : "Credit Ledger SGST")}
+                            </span>
+                            <span className="font-mono font-bold text-slate-900">₹{formatInr(sgstInr)}</span>
+                          </div>
+                        </>
+                      );
+                    })()}
                   </div>
                 )}
 
@@ -23715,6 +23758,7 @@ export function SalesInvoiceStudio({
         irnNo={savedInvoice?.irn_no || (alteringVoucher as { irn_no?: string } | null)?.irn_no || ""}
         irnAckNo={savedInvoice?.irn_ack_no || (alteringVoucher as { irn_ack_no?: string } | null)?.irn_ack_no || ""}
         irnAckDate={savedInvoice?.irn_ack_date || (alteringVoucher as { irn_ack_date?: string } | null)?.irn_ack_date || ""}
+        irnSignedQr={(savedInvoice as { irn_signed_qr?: string } | null)?.irn_signed_qr || (alteringVoucher as { irn_signed_qr?: string } | null)?.irn_signed_qr || ""}
         entityId={currentEntity?.id}
         voucherType={alteringVoucher?.voucher_type || voucherType}
         isImportBoe={!isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))}
