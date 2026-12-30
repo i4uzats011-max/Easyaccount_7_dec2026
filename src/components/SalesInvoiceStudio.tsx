@@ -3100,13 +3100,15 @@ export function SalesInvoiceStudio({
   }, [tenantId, selectedEntityId, activeItemQuery, safeSearchInStockOnly]);
 
   // Debounced server-side Party search across ALL tenant/entity parties (pg_trgm + dmetaphone + Levenshtein)
-  // NOTE: Never let an empty rightPanelSearch shadow partyQuery when user is typing in BILL TO / SUPPLIER / Journal Party!
+  // Prefer the field the user is actively typing in (never let a stale rightPanelSearch shadow partyQuery!)
   useEffect(() => {
-    const q = (
+    const activePartyQuery = (
+      (activeItemPickerRowId === null && partyQuery.trim() ? partyQuery : "") ||
       (rightPanelMode === "PARTIES" && rightPanelSearch.trim() ? rightPanelSearch : "") ||
       partyQuery ||
       (isJournal ? partyName : "")
     ).replace(/\s+/g, " ").trim();
+    const q = activePartyQuery;
     if (!tenantId || q.length < 1) {
       queueMicrotask(() => {
         setDidYouMeanParty(null);
@@ -4139,9 +4141,14 @@ export function SalesInvoiceStudio({
   }
 
   const filteredParties = useMemo(() => {
-    return filterAndRankFuzzy(dedupedParties, partyQuery, (p) => getPartyFuzzyFields(p));
+    const localHits = filterAndRankFuzzy(dedupedParties, partyQuery, (p) => getPartyFuzzyFields(p));
+    if (!partyQuery.trim() || remoteSearchParties.length === 0) return localHits;
+    // Never drop valid PostgreSQL pg_trgm / dmetaphone phonetic typo matches that client regex missed!
+    const seen = new Set(localHits.map((p) => p.id));
+    const extras = remoteSearchParties.filter((p) => !seen.has(p.id));
+    return [...localHits, ...extras];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dedupedParties, partyQuery]);
+  }, [dedupedParties, partyQuery, remoteSearchParties]);
 
   const ownState = (currentEntity?.gstin ?? "").slice(0, 2);
   const partyStateCode = partyGstin.trim().slice(0, 2);
@@ -11086,12 +11093,14 @@ export function SalesInvoiceStudio({
       cache.map.set(cacheKey, basePool);
       return basePool;
     }
-    // Fast pre-filter for large catalogs (>400 items) so typing stays smooth & hang-free
+    // Always include PostgreSQL remoteSearchItems alongside local catalog matches so phonetic/typo hits are never dropped
     let candidatePool = basePool;
     if (basePool.length > 400) {
       const toks = cacheKey.split(/\s+/).filter(Boolean);
+      const remoteIds = new Set(remoteSearchItems.map((ri) => ri.id));
       const fastHits = basePool.filter((it) => {
-        const hay = `${it.name} ${it.hsn_code} ${it.sku} ${it.stock_group_name}`.toLowerCase();
+        if (remoteIds.has(it.id)) return true;
+        const hay = `${it.name} ${it.hsn_code} ${it.sku} ${it.stock_group_name} ${it.description || ""}`.toLowerCase();
         return toks.every((t) => hay.includes(t));
       });
       if (fastHits.length >= 10) candidatePool = fastHits;
@@ -11129,9 +11138,14 @@ export function SalesInvoiceStudio({
         ];
       }
     ).map((x) => x.item);
+    const rankedIds = new Set(ranked.map((it) => it.id));
+    const remoteExtras = remoteSearchItems.filter(
+      (it) => !rankedIds.has(it.id) && (!safeSearchInStockOnly || Number(it.qty_on_hand || 0) > 0)
+    );
+    const finalList = [...ranked, ...remoteExtras];
     if (cache.map.size > 40) cache.map.clear();
-    cache.map.set(cacheKey, ranked);
-    return ranked;
+    cache.map.set(cacheKey, finalList);
+    return finalList;
   }
 
   // Viewport-visible stock item enrichment: ensure any currently displayed ITEMS rows beyond index 150
@@ -11399,168 +11413,177 @@ export function SalesInvoiceStudio({
           </button>
 
           {!isJournal && !isStockJournal && (
-            <>
-              <label
-                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
-                  scanDocBusy
-                    ? "border-amber-300 bg-amber-50 text-amber-800"
-                    : "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
-                }`}
-                title="Upload PDF, Excel (.xlsx/.csv), or handwritten/printed bill photo(s) — auto-splits multi-invoice PDFs!"
-              >
-                <ScanLine className="h-3.5 w-3.5" />
-                {scanDocBusy ? "Scanning..." : "Upload PDF / Img / Excel"}
-                <input
-                  type="file"
-                  multiple
-                  accept=".pdf,.png,.jpg,.jpeg,.webp,.xlsx,.xlsm,.xls,.csv,.tsv,.txt"
-                  className="hidden"
-                  disabled={scanDocBusy}
-                  onChange={(e) => {
-                    const list = Array.from(e.target.files ?? []);
-                    if (list.length > 1) void handleMultiBatchUpload(list);
-                    else if (list[0]) void handleScanBillUpload(list[0]);
-                    e.currentTarget.value = "";
-                  }}
-                />
-              </label>
-              {voucherType === "PURCHASE" && (
-                <div className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5 text-[11px] font-bold">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setServiceJvMode(false);
-                      setServiceDetectionReason("");
+            <div className="flex flex-wrap items-center gap-1.5">
+              {/* Group 1: Import & Mode */}
+              <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-50/80 p-1">
+                <label
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-[11.5px] font-semibold transition ${
+                    scanDocBusy
+                      ? "border-amber-300 bg-amber-50 text-amber-800"
+                      : "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                  }`}
+                  title="Upload PDF, Excel (.xlsx/.csv), or handwritten/printed bill photo(s) — auto-splits multi-invoice PDFs!"
+                >
+                  <ScanLine className="h-3.5 w-3.5" />
+                  {scanDocBusy ? "Scanning..." : "Upload PDF / Img / Excel"}
+                  <input
+                    type="file"
+                    multiple
+                    accept=".pdf,.png,.jpg,.jpeg,.webp,.xlsx,.xlsm,.xls,.csv,.tsv,.txt"
+                    className="hidden"
+                    disabled={scanDocBusy}
+                    onChange={(e) => {
+                      const list = Array.from(e.target.files ?? []);
+                      if (list.length > 1) void handleMultiBatchUpload(list);
+                      else if (list[0]) void handleScanBillUpload(list[0]);
+                      e.currentTarget.value = "";
                     }}
-                    className={`rounded-md px-2.5 py-1 transition ${
-                      !serviceJvMode ? "bg-white text-slate-900 shadow-xs" : "text-slate-600 hover:text-slate-900"
-                    }`}
-                    title="Post as Purchase Bill with Stock Movement"
-                  >
-                    Goods Purchase
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setServiceJvMode(true);
-                      if (!serviceDetectionReason) {
-                        setServiceDetectionReason("Service Bill JV mode — posts JOURNAL (no stock impact) with ITC & TDS");
-                      }
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowSheetImportModal(true)}
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[11.5px] font-semibold text-amber-900 hover:bg-amber-100"
+                  title="Import Container PDF Bundle (BOE + Invoice + Packing List + Folder) or Excel/CSV/E-Way JSON"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  BOE / Excel
+                </button>
+                <label
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-emerald-300 bg-white px-2 py-1 text-[11.5px] font-semibold text-emerald-800 hover:bg-emerald-50"
+                  title="Upload an Invoice PDF/PNG/JPG exported by MyAccount to auto-fill party & items via Smart QR (Zero OCR)"
+                >
+                  <ScanLine className="h-3.5 w-3.5" /> Smart QR
+                  <input
+                    type="file"
+                    accept="application/pdf,image/png,image/jpeg,image/webp,text/plain"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleSmartQrFileUpload(f);
+                      e.currentTarget.value = "";
                     }}
-                    className={`rounded-md px-2.5 py-1 transition ${
-                      serviceJvMode ? "bg-violet-700 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
-                    }`}
-                    title="Pass Service JV (JOURNAL, no stock impact) — GST ITC & PDF attachment still mapped!"
-                  >
-                    Service Bill (Pass JV)
-                  </button>
-                </div>
-              )}
-              <button
-                type="button"
-                onClick={() => setShowSheetImportModal(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
-                title="Import Container PDF Bundle (BOE + Invoice + Packing List + Folder) or Excel/CSV/E-Way JSON"
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5" />
-                Import Container PDF / BOE Sheet
-              </button>
-              <select
-                value={invoiceFormat}
-                onChange={(e) => setInvoiceFormat(e.target.value as InvoiceFormatId)}
-                aria-label="Invoice PDF Theme"
-                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 max-w-[210px]"
-              >
-                {invoiceTemplateIndustries.map(([industry, list]) => (
-                  <optgroup key={industry} label={`${industry} (${list.length})`}>
-                    {list.map((tpl) => (
-                      <option key={tpl.id} value={tpl.id}>
-                        {tpl.name} [{tpl.badge}]
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => setShowFormatSigModal(true)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
-                  sigDataUrl
-                    ? "border-indigo-300 bg-indigo-50 text-[#4c3cce]"
-                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                }`}
-                title="Browse 45+ Industry Bill Templates, Design Custom Bill Format & Upload Signature"
-              >
-                <PenTool className="h-3.5 w-3.5" />
-                {sigDataUrl ? "Bill Designer + Sig ✓" : "Bill Designer (45+)"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setInvoiceUiMode((m) => (m === "VISUAL" ? "CLASSIC" : "VISUAL"))}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${
-                  invoiceUiMode === "VISUAL"
-                    ? "border-[#4c3cce] bg-[#4c3cce] text-white shadow-sm"
-                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                }`}
-                title="Toggle between Detailed Voucher Entry (Default) and Visual Invoice Preview"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                {invoiceUiMode === "VISUAL" ? "← Switch to Detailed Entry" : "Visual Invoice Preview"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowEwayPopup(true)}
-                className="inline-flex items-center gap-1 rounded-lg border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-950 hover:bg-amber-100"
-                title="Open E-Way Bill Part-A & Part-B Popup (Dispatch From, Ship To, Vehicle No., Transporter ID & Verify)"
-              >
-                <Truck className="h-3.5 w-3.5" /> E-Way (Part-A/B)
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowPackingModal(true)}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${
-                  packingList.enabled
-                    ? "border-emerald-400 bg-emerald-50 text-emerald-900"
-                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                }`}
-                title="Optional Nested n × n × n Packing List (Carton → Packet → Pouch → Pcs)"
-              >
-                <Boxes className="h-3.5 w-3.5" />
-                {packingList.enabled
-                  ? `Packing ON (${packingList.entries.length})`
-                  : "Packing List"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowPreviewModal(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <Eye className="h-3.5 w-3.5 text-[#4c3cce]" /> Preview
-              </button>
-              <label
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
-                title="Upload an Invoice PDF/PNG/JPG exported by MyAccount to auto-fill party & items via Smart QR (Zero OCR)"
-              >
-                <ScanLine className="h-3.5 w-3.5" /> Import Smart QR
-                <input
-                  type="file"
-                  accept="application/pdf,image/png,image/jpeg,image/webp,text/plain"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void handleSmartQrFileUpload(f);
-                    e.currentTarget.value = "";
-                  }}
-                />
-              </label>
-              <button
-                type="button"
-                onClick={handleDirectPdfDownload}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#4c3cce]/30 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-100"
-              >
-                <FileDown className="h-3.5 w-3.5" /> Download PDF
-              </button>
-            </>
+                  />
+                </label>
+                {voucherType === "PURCHASE" && (
+                  <div className="inline-flex rounded-md border border-slate-300 bg-slate-100 p-0.5 text-[10.5px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setServiceJvMode(false);
+                        setServiceDetectionReason("");
+                      }}
+                      className={`rounded px-2 py-0.5 transition ${
+                        !serviceJvMode ? "bg-white text-slate-900 shadow-xs" : "text-slate-600 hover:text-slate-900"
+                      }`}
+                      title="Post as Purchase Bill with Stock Movement"
+                    >
+                      Goods
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setServiceJvMode(true);
+                        if (!serviceDetectionReason) {
+                          setServiceDetectionReason("Service Bill JV mode — posts JOURNAL (no stock impact) with ITC & TDS");
+                        }
+                      }}
+                      className={`rounded px-2 py-0.5 transition ${
+                        serviceJvMode ? "bg-violet-700 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"
+                      }`}
+                      title="Pass Service JV (JOURNAL, no stock impact) — GST ITC & PDF attachment still mapped!"
+                    >
+                      Service JV
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Group 2: Compliance & Dispatch (Zero fields removed!) */}
+              <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-50/80 p-1">
+                <button
+                  type="button"
+                  onClick={() => setShowEwayPopup(true)}
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-amber-50 px-2 py-1 text-[11.5px] font-bold text-amber-950 hover:bg-amber-100"
+                  title="Open E-Way Bill Part-A & Part-B Popup (Dispatch From, Ship To, Vehicle No., Transporter ID & Verify)"
+                >
+                  <Truck className="h-3.5 w-3.5" /> {savedInvoice?.eway_bill_no ? `EWB: ${savedInvoice.eway_bill_no}` : "E-Way (Part-A/B)"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPackingModal(true)}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11.5px] font-semibold transition ${
+                    packingList.enabled
+                      ? "border-emerald-400 bg-emerald-50 text-emerald-900"
+                      : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                  title="Optional Nested n × n × n Packing List (Carton → Packet → Pouch → Pcs)"
+                >
+                  <Boxes className="h-3.5 w-3.5" />
+                  {packingList.enabled ? `Packing (${packingList.entries.length})` : "Packing"}
+                </button>
+              </div>
+
+              {/* Group 3: Design & Output */}
+              <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-50/80 p-1">
+                <select
+                  value={invoiceFormat}
+                  onChange={(e) => setInvoiceFormat(e.target.value as InvoiceFormatId)}
+                  aria-label="Invoice PDF Theme"
+                  className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11.5px] font-medium text-slate-700 max-w-[175px]"
+                >
+                  {invoiceTemplateIndustries.map(([industry, list]) => (
+                    <optgroup key={industry} label={`${industry} (${list.length})`}>
+                      {list.map((tpl) => (
+                        <option key={tpl.id} value={tpl.id}>
+                          {tpl.name} [{tpl.badge}]
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setShowFormatSigModal(true)}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11.5px] font-semibold ${
+                    sigDataUrl
+                      ? "border-indigo-300 bg-indigo-50 text-[#4c3cce]"
+                      : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                  title="Browse 45+ Industry Bill Templates, Design Custom Bill Format & Upload Signature"
+                >
+                  <PenTool className="h-3.5 w-3.5" />
+                  {sigDataUrl ? "Designer ✓" : "Designer"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInvoiceUiMode((m) => (m === "VISUAL" ? "CLASSIC" : "VISUAL"))}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11.5px] font-bold transition ${
+                    invoiceUiMode === "VISUAL"
+                      ? "border-[#4c3cce] bg-[#4c3cce] text-white shadow-sm"
+                      : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                  title="Toggle between Detailed Voucher Entry (Default) and Visual Invoice Preview"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {invoiceUiMode === "VISUAL" ? "Detailed Entry" : "Visual"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPreviewModal(true)}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11.5px] font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Eye className="h-3.5 w-3.5 text-[#4c3cce]" /> Preview
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDirectPdfDownload}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#4c3cce]/30 bg-indigo-50 px-2.5 py-1 text-[11.5px] font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                >
+                  <FileDown className="h-3.5 w-3.5" /> PDF
+                </button>
+              </div>
+            </div>
           )}
         </div>
       </div>
@@ -14194,7 +14217,7 @@ export function SalesInvoiceStudio({
                       onClick={() => setShowTransportBox(true)}
                       className="text-[10px] underline text-[#4c3cce]"
                     >
-                      Edit All Dispatch
+                      Expand Full Dispatch
                     </button>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
@@ -16951,22 +16974,21 @@ export function SalesInvoiceStudio({
                   Terms &amp; Conditions
                 </button>
                 {isGstActive && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setShowTransportBox((v) => !v)}
-                      className="inline-flex items-center gap-1 font-medium text-[#4c3cce] hover:underline"
-                    >
-                      <Truck className="h-3.5 w-3.5" /> E-Way Bill / Transport
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowEwayPopup(true)}
-                      className="inline-flex items-center gap-1 rounded border border-amber-400 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-950 hover:bg-amber-100"
-                    >
-                      <Truck className="h-3 w-3" /> {savedInvoice?.eway_bill_no ? `E-Way: ${savedInvoice.eway_bill_no}` : "+ E-Way Bill Details"}
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    onClick={() => setShowTransportBox((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold transition ${
+                      showTransportBox || scannedEwayBillNo || ewbVehicleNo
+                        ? "border-amber-400 bg-amber-50 text-amber-950"
+                        : "border-slate-200 bg-white text-[#4c3cce] hover:bg-indigo-50"
+                    }`}
+                  >
+                    <Truck className="h-3.5 w-3.5" />
+                    {scannedEwayBillNo || savedInvoice?.eway_bill_no
+                      ? `Transport & EWB: ${scannedEwayBillNo || savedInvoice?.eway_bill_no}`
+                      : "Transport & E-Way Bill Details"}
+                    {showTransportBox ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                  </button>
                 )}
                 <button
                   type="button"

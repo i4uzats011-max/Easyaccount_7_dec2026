@@ -1559,13 +1559,15 @@ export function AccountingReportsRenderer({
       </div>
 
       {selLedger?.name && (
-        <div className="rounded-xl border border-indigo-200 overflow-hidden">
-          <div className="px-3 py-2 bg-indigo-50 flex flex-wrap justify-between items-center text-xs">
-            <span className="font-bold text-slate-900">Ledger Vouchers — {selLedger.name}</span>
-            <span className="font-mono">
-              Open: ₹{fmtInr(selLedger.openingBalance)} | Dr: ₹{fmtInr(selLedger.currentDr)} | Cr: ₹{fmtInr(selLedger.currentCr)} | Close:{" "}
-              <strong>₹{fmtInr(selLedger.closingBalance)} {selLedger.closingBalance >= 0 ? "Dr" : "Cr"}</strong>
-            </span>
+        <div className="rounded-xl border border-indigo-200 overflow-hidden bg-white shadow-xs">
+          <div className="px-3.5 py-2.5 bg-indigo-50/80 border-b border-indigo-100 flex flex-wrap justify-between items-center gap-2 text-xs">
+            <span className="font-bold text-slate-900 text-[13px]">Ledger Vouchers — {selLedger.name}</span>
+            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+              <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-slate-700">Open: <strong>₹{fmtInr(selLedger.openingBalance)}</strong></span>
+              <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-emerald-900">Dr: <strong>₹{fmtInr(selLedger.currentDr)}</strong></span>
+              <span className="rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-rose-900">Cr: <strong>₹{fmtInr(selLedger.currentCr)}</strong></span>
+              <span className="rounded-md border border-indigo-300 bg-indigo-100 px-2 py-0.5 text-indigo-950">Close: <strong>₹{fmtInr(selLedger.closingBalance)} {selLedger.closingBalance >= 0 ? "Dr" : "Cr"}</strong></span>
+            </div>
           </div>
           {rowActionErr && (
             <div className="px-3 py-1.5 bg-rose-50 border-b border-rose-200 text-[11px] text-rose-800 flex items-center justify-between">
@@ -1573,8 +1575,9 @@ export function AccountingReportsRenderer({
               <button type="button" onClick={() => setRowActionErr(null)} className="font-bold">×</button>
             </div>
           )}
+          <div className="overflow-x-auto">
           <table className="w-full text-xs">
-            <thead className="bg-slate-50 border-b border-slate-200">
+            <thead className="bg-slate-50 border-b border-slate-200 sticky top-0">
               <tr>
                 <th className="py-1.5 px-3 text-left">Date</th>
                 <th className="py-1.5 px-3 text-left">Particulars</th>
@@ -1627,6 +1630,7 @@ export function AccountingReportsRenderer({
               })}
             </tbody>
           </table>
+          </div>
         </div>
       )}
     </div>

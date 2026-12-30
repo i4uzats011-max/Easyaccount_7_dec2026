@@ -630,7 +630,21 @@ function quickExtractInvoiceNo(text: string): string {
           return plainNumTok.split(/\s+/)[0].trim();
         }
       }
-      // Tally wrapped address + Invoice No. + Dated on same line (e.g. "... JJ COLONY 106     3-Oct-23")
+      // Tally wrapped address + Invoice No. + [optional 12-digit E-Way Bill No.] + Dated on same line
+      // e.g. "17TH floor, Flat 1716 ... sec A1-A4, 374 731703270893 28-Dec-26"
+      //   or "GROUND FLOOR, KH. NO. 76 BACK 34 26-Nov-25"
+      //   or "... JJ COLONY 106     3-Oct-23"
+      const tallyAddrEwbDateM = wl.match(
+        /\s+([A-Z0-9][A-Z0-9/\-_]{0,24})(?:\s+\d{12})?\s+\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{2,4}\s*$/i
+      );
+      if (
+        tallyAddrEwbDateM &&
+        !/^(?:19|20)\d{2}$/.test(tallyAddrEwbDateM[1]) &&
+        !/^\d{6}$/.test(tallyAddrEwbDateM[1]) &&
+        isPlausibleInvoiceNo(tallyAddrEwbDateM[1])
+      ) {
+        return tallyAddrEwbDateM[1].trim();
+      }
       if (cols.length >= 2 && /\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{2,4}/.test(rightCols[rightCols.length - 1] || "")) {
         const leftTailM = (cols[0] || "").match(/\s+([A-Z0-9][A-Z0-9/\-_]{0,18})$/i);
         if (leftTailM && /\d/.test(leftTailM[1]) && !/^(?:19|20)\d{2}$/.test(leftTailM[1]) && !/^\d{6}$/.test(leftTailM[1]) && isPlausibleInvoiceNo(leftTailM[1])) {
