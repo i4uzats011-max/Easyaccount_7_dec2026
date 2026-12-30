@@ -285,6 +285,40 @@ export function VoucherAlterationModal({
   const [expandStockItems, setExpandStockItems] = useState(false);
   const [showAllOptional, setShowAllOptional] = useState(false);
   const [showIcMirrorModal, setShowIcMirrorModal] = useState(false);
+  const [attUploadBusy, setAttUploadBusy] = useState(false);
+
+  async function handleUploadMoreAttachments(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0 || !data?.voucher) return;
+    setAttUploadBusy(true);
+    setError(null);
+    try {
+      const fd = new FormData();
+      fd.set("tenantId", tenantId);
+      fd.set("entityId", data.voucher.entity_id);
+      fd.set("voucherId", data.voucher.id);
+      fd.set("provider", "VPS_SERVER");
+      Array.from(fileList).forEach((f) => fd.append("files", f));
+      const res = await fetch("/api/byos/attach", { method: "POST", body: fd });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(String(j.error || `Upload failed (HTTP ${res.status})`));
+      const added = Array.isArray(j.attachments)
+        ? (j.attachments as Array<{ id: string; file_name: string; web_view_link: string }>)
+        : [];
+      setData((prev) => {
+        if (!prev) return prev;
+        const existingIds = new Set((prev.attachments ?? []).map((a) => a.id));
+        const merged = [...(prev.attachments ?? []), ...added.filter((a) => !existingIds.has(a.id))];
+        return { ...prev, attachments: merged };
+      });
+      const msg = `Attached ${added.length} document(s) to ${data.voucher.voucher_number} ✓`;
+      setInfoMsg(msg);
+      onMutated?.(msg);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to attach documents");
+    } finally {
+      setAttUploadBusy(false);
+    }
+  }
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1881,13 +1915,13 @@ export function VoucherAlterationModal({
 
         {/* Bottom Action Bar */}
         <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 space-y-2">
-          {(data?.attachments?.length ?? 0) > 0 && (
+          {v && (
             <div className="flex flex-wrap items-center gap-1.5 pb-1.5 border-b border-slate-200 text-[10.5px]">
-              <span className="inline-flex items-center gap-1 font-bold text-emerald-800 whitespace-nowrap">
+              <span className={`inline-flex items-center gap-1 font-bold whitespace-nowrap ${(data?.attachments?.length ?? 0) > 0 ? "text-emerald-800" : "text-slate-500"}`}>
                 <Paperclip className="h-3 w-3 shrink-0" />
-                Attached Docs ({data!.attachments!.length}):
+                Attached Docs ({data?.attachments?.length ?? 0}):
               </span>
-              {data!.attachments!.map((att) => (
+              {(data?.attachments ?? []).map((att) => (
                 <a
                   key={att.id}
                   href={att.web_view_link}
@@ -1901,6 +1935,24 @@ export function VoucherAlterationModal({
                   <span className="shrink-0 text-emerald-700">↗</span>
                 </a>
               ))}
+              <label
+                className="inline-flex items-center gap-1 rounded-full border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-0.5 font-bold text-[#4c3cce] cursor-pointer whitespace-nowrap"
+                title="Attach one or more PDF, Image, Excel, or CSV documents to this voucher"
+              >
+                <Plus className="h-2.5 w-2.5 shrink-0" />
+                {attUploadBusy ? "Uploading..." : "Attach Doc(s)"}
+                <input
+                  type="file"
+                  multiple
+                  disabled={attUploadBusy}
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv,.doc,.docx,.txt,.xml"
+                  className="hidden"
+                  onChange={(e) => {
+                    void handleUploadMoreAttachments(e.target.files);
+                    e.currentTarget.value = "";
+                  }}
+                />
+              </label>
             </div>
           )}
           <div className="flex flex-wrap items-center justify-between gap-2">

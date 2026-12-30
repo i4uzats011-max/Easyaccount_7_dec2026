@@ -98,7 +98,7 @@ export async function POST(request: Request) {
     }
 
     const access = await ensureTenantAccess(tenantId, user.id, user.email);
-    if (!access || !access.permissions.canCreate) {
+    if (!access || (access.role !== "MASTER_ADMIN" && !access.permissions.canCreate && !access.permissions.canAlter)) {
       return NextResponse.json({ error: "RBAC: attachment upload permission denied" }, { status: 403 });
     }
     if (access.permissions.entityId && access.permissions.entityId !== entityId) {

@@ -1958,6 +1958,54 @@ export function SalesInvoiceStudio({
     mode: "save_prompt" | "manual";
   } | null>(null);
   const [icMirrorBanner, setIcMirrorBanner] = useState<string | null>(null);
+  const [liveAttachBusy, setLiveAttachBusy] = useState(false);
+
+  function appendStagedAttachmentFiles(fileList: FileList | null): File[] {
+    if (!fileList || fileList.length === 0) return [];
+    const incoming = Array.from(fileList);
+    setContainerStagedFiles((prev) => {
+      const seen = new Set(prev.map((f) => `${f.name}|${f.size}`));
+      const next = [...prev];
+      for (const f of incoming) {
+        const k = `${f.name}|${f.size}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          next.push(f);
+        }
+      }
+      return next;
+    });
+    return incoming;
+  }
+
+  async function handleAttachDocsToOpenedVoucher(fileList: FileList | null) {
+    const activeVchId = alteringVoucher?.id || savedInvoice?.id || "";
+    if (!fileList || fileList.length === 0 || !activeVchId || !currentEntity) return;
+    setLiveAttachBusy(true);
+    try {
+      const fd = new FormData();
+      fd.set("tenantId", tenantId);
+      fd.set("entityId", currentEntity.id);
+      fd.set("voucherId", activeVchId);
+      fd.set("provider", attachDestination === "SHARE_URL" ? "VPS_SERVER" : attachDestination);
+      Array.from(fileList).forEach((f) => fd.append("files", f));
+      const res = await fetch("/api/byos/attach", { method: "POST", body: fd });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(String(j.error || `Upload failed (HTTP ${res.status})`));
+      const added = Array.isArray(j.attachments)
+        ? (j.attachments as Array<{ id: string; file_name: string; web_view_link: string }>)
+        : [];
+      setAlterLinkedAttachments((prev) => {
+        const existingIds = new Set(prev.map((a) => a.id));
+        return [...prev, ...added.filter((a) => !existingIds.has(a.id))];
+      });
+      onStatus(`Attached ${added.length} document(s) to voucher ✓`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Failed to attach documents");
+    } finally {
+      setLiveAttachBusy(false);
+    }
+  }
 
   function findMatchingSiblingEntity(gstinRaw: string, partyNameRaw: string, accountNames: string[] = []) {
     if (!entities || entities.length <= 1) return null;
@@ -5658,7 +5706,16 @@ export function SalesInvoiceStudio({
           entityId: currentEntity.id,
           postingDate,
           effectiveDate: (gstMeta && jvGstConfig?.effectiveDate) || (effectiveDateCustomized ? effectiveDate : postingDate),
+          ewayBillNo: savedInvoice?.eway_bill_no || alteringVoucher?.eway_bill_no || scannedEwayBillNo.trim(),
+          ewayDate: savedInvoice?.eway_date || (alteringVoucher as { eway_date?: string } | null)?.eway_date || "",
+          ewayValidUntil: savedInvoice?.eway_valid_until || (alteringVoucher as { eway_valid_until?: string } | null)?.eway_valid_until || "",
+          fromPincode: normalizePincode(fromPincode),
+          toPincode: normalizePincode(toPincode),
+          distanceKm: Number(ewbDistanceKm) > 0 ? Math.round(Number(ewbDistanceKm)) : null,
           vehicleNo: ((gstMeta && jvGstConfig?.vehicleNo) || ewbVehicleNo || "").replace(/\s+/g, "").toUpperCase(),
+          transporterName: ewbTransporterName.trim(),
+          transporterId: ewbTransporterId.trim().toUpperCase(),
+          ewayPartBUpdated: Boolean(((gstMeta && jvGstConfig?.vehicleNo) || ewbVehicleNo || "").trim()),
           dueDate: resolvedDueDate || "",
           narration: (() => {
             const base = narration || gstMeta?.autoNarration || (referenceNo ? `PO/Ref: ${referenceNo}` : "Journal Voucher");
@@ -5773,6 +5830,12 @@ export function SalesInvoiceStudio({
       setJvMode("NON_GST");
       setServiceFromDate("");
       setServiceToDate("");
+      setScannedEwayBillNo("");
+      setEwbVehicleNo("");
+      setEwbTransporterId("");
+      setEwbTransporterName("");
+      setEwbDistanceKm("");
+      setJvAttachFile(null);
       if (isAlter) onCancelAlter?.();
       const ppSuffix = json.prepaidSchedule?.prepaidTotal
         ? ` + Prepaid Asset ₹${Number(json.prepaidSchedule.prepaidTotal).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`
@@ -6216,6 +6279,8 @@ export function SalesInvoiceStudio({
           transporterName: ewbTransporterName.trim(),
           transporterId: ewbTransporterId.trim().toUpperCase(),
           ewayBillNo: savedInvoice?.eway_bill_no || alteringVoucher?.eway_bill_no || scannedEwayBillNo.trim(),
+          ewayDate: savedInvoice?.eway_date || (alteringVoucher as { eway_date?: string } | null)?.eway_date || "",
+          ewayValidUntil: savedInvoice?.eway_valid_until || (alteringVoucher as { eway_valid_until?: string } | null)?.eway_valid_until || "",
           ewayPartBUpdated: Boolean(ewbVehicleNo.trim()),
           taxableAmount: taxableBaseForHeader,
           gstAmount: gstTotalBase,
@@ -11318,16 +11383,16 @@ export function SalesInvoiceStudio({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {isGstActive && (
+            {(isGstActive || INTERCOMPANY_MIRROR_TYPES.has(String(alteringVoucher.voucher_type || "").toUpperCase())) && (
               <button
                 type="button"
                 onClick={() => setShowEwayPopup(true)}
                 className="rounded border border-amber-400 bg-white px-2.5 py-1 text-[10.5px] font-bold text-amber-950 hover:bg-amber-100"
               >
-                {savedInvoice?.eway_bill_no || alteringVoucher.eway_bill_no ? "View / Manage EWB" : "+ E-Way Bill"}
+                {savedInvoice?.eway_bill_no || alteringVoucher.eway_bill_no || scannedEwayBillNo ? "View / Manage EWB" : "+ E-Way Bill"}
               </button>
             )}
-            {isGstActive && (savedInvoice?.eway_bill_no || alteringVoucher.eway_bill_no) && (
+            {(savedInvoice?.eway_bill_no || alteringVoucher.eway_bill_no) && (
               <button
                 type="button"
                 onClick={() => handleDirectEwayPdfDownload("nic_portal")}
@@ -11901,30 +11966,43 @@ export function SalesInvoiceStudio({
             );
           })()}
 
-          {/* Journal PDF / Attachment Self-Learning & Validator */}
+          {/* Journal PDF / Multi-Document Attachment Self-Learning & E-Way Bill Details */}
           <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               <label className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-2.5 py-1 font-semibold text-[#4c3cce] cursor-pointer hover:bg-indigo-50 shrink-0">
-                <span>📎 Attach PDF / Bill (Auto-Learn)</span>
+                <span>📎 Attach Doc(s) ({containerStagedFiles.length})</span>
                 <input
                   type="file"
-                  accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.csv"
+                  multiple
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv,.doc,.docx,.txt,.xml"
                   className="hidden"
                   onChange={(e) => {
-                    const f = e.target.files?.[0] ?? null;
-                    setJvAttachFile(f);
-                    if (f) {
-                      setContainerStagedFiles((prev) => [...prev, f]);
-                      void checkJournalAttachmentMl(f);
+                    const added = appendStagedAttachmentFiles(e.target.files);
+                    if (added[0]) {
+                      setJvAttachFile(added[0]);
+                      void checkJournalAttachmentMl(added[0]);
                     }
+                    e.currentTarget.value = "";
                   }}
                 />
               </label>
-              {jvAttachFile && (
-                <span className="font-mono text-[10px] text-slate-700 truncate max-w-[200px]">
-                  {jvAttachFile.name}
-                </span>
-              )}
+              <button
+                type="button"
+                onClick={() => setShowEwayPopup(true)}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-bold shrink-0 ${
+                  scannedEwayBillNo || ewbVehicleNo || alteringVoucher?.eway_bill_no
+                    ? "border-emerald-400 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+                    : "border-amber-400 bg-amber-50 text-amber-950 hover:bg-amber-100"
+                }`}
+                title="Enter E-Way Bill No, Part-A/B, Vehicle No., Transporter & Pincodes for this Journal entry"
+              >
+                <Truck className="h-3.5 w-3.5" />
+                {scannedEwayBillNo || alteringVoucher?.eway_bill_no
+                  ? `EWB: ${scannedEwayBillNo || alteringVoucher?.eway_bill_no}`
+                  : ewbVehicleNo
+                    ? `E-Way • ${ewbVehicleNo}`
+                    : "+ E-Way Details"}
+              </button>
               <button
                 type="button"
                 disabled={jvAttachBusy}
@@ -11933,6 +12011,22 @@ export function SalesInvoiceStudio({
               >
                 {jvAttachBusy ? "Checking..." : "Validate vs Learned PDFs"}
               </button>
+              {containerStagedFiles.map((f, idx) => (
+                <span
+                  key={`${f.name}-${f.size}-${idx}`}
+                  className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-900 max-w-[200px]"
+                >
+                  <span className="truncate">{f.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => setContainerStagedFiles((prev) => prev.filter((_, i) => i !== idx))}
+                    className="text-rose-600 hover:text-rose-800 font-bold"
+                    aria-label={`Remove ${f.name}`}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
             </div>
             {jvAttachHint && (
               <div className="flex flex-wrap items-center gap-2 text-[11px]">
@@ -12279,15 +12373,59 @@ export function SalesInvoiceStudio({
             })()}
           </div>
 
-          <div className="flex justify-end">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleSaveInvoice(false)}
-              className="rounded-lg bg-[#4c3cce] px-5 py-2 text-sm font-semibold text-white hover:bg-[#3f31b8] disabled:opacity-50"
-            >
-              {busy ? "Saving..." : jvMode === "GST" ? "Save GST Journal Voucher" : "Save Journal Voucher"}
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+              {(alteringVoucher || savedInvoice) && (
+                <>
+                  <span className="inline-flex items-center gap-1 font-bold text-emerald-800">
+                    <Paperclip className="h-3 w-3" /> Saved Docs ({alterLinkedAttachments.length}):
+                  </span>
+                  {alterLinkedAttachments.map((att) => (
+                    <a
+                      key={att.id}
+                      href={att.web_view_link}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 max-w-[200px] truncate rounded-full border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-900"
+                    >
+                      <span className="truncate">{att.file_name}</span>↗
+                    </a>
+                  ))}
+                  <label className="inline-flex items-center gap-1 rounded-full border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-0.5 font-bold text-[#4c3cce] cursor-pointer">
+                    <Plus className="h-2.5 w-2.5" />
+                    {liveAttachBusy ? "Uploading..." : "Attach More"}
+                    <input
+                      type="file"
+                      multiple
+                      disabled={liveAttachBusy}
+                      accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv,.doc,.docx,.txt,.xml"
+                      className="hidden"
+                      onChange={(e) => {
+                        void handleAttachDocsToOpenedVoucher(e.target.files);
+                        e.currentTarget.value = "";
+                      }}
+                    />
+                  </label>
+                </>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowEwayPopup(true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-950 hover:bg-amber-100"
+              >
+                <Truck className="h-3.5 w-3.5" /> E-Way Details
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleSaveInvoice(false)}
+                className="rounded-lg bg-[#4c3cce] px-5 py-2 text-sm font-semibold text-white hover:bg-[#3f31b8] disabled:opacity-50"
+              >
+                {busy ? "Saving..." : jvMode === "GST" ? "Save GST Journal Voucher" : "Save Journal Voucher"}
+              </button>
+            </div>
           </div>
 
           {jvGstConfig && (
@@ -16362,38 +16500,59 @@ export function SalesInvoiceStudio({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     {containerStagedFiles.length > 0 && (
                       <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-950">
-                        <span className="flex flex-wrap items-center gap-2">
-                          <strong>✓ {containerStagedFiles.length} Source Doc(s) Attached on Save:</strong>
-                          {stagedFilePreviewUrls.length > 0
-                            ? stagedFilePreviewUrls.map((sf, idx) => (
-                                <a
-                                  key={`${sf.name}_${idx}`}
-                                  href={sf.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="underline font-bold text-indigo-700 hover:text-indigo-900"
+                        <span className="flex flex-wrap items-center gap-1.5">
+                          <strong>✓ {containerStagedFiles.length} Document(s) Attached on Save:</strong>
+                          {containerStagedFiles.map((f, idx) => {
+                            const prevUrl = stagedFilePreviewUrls.find((sf) => sf.name === f.name)?.url;
+                            return (
+                              <span
+                                key={`${f.name}_${f.size}_${idx}`}
+                                className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-white px-2 py-0.5 text-[10.5px] font-semibold text-indigo-900"
+                              >
+                                {prevUrl ? (
+                                  <a href={prevUrl} target="_blank" rel="noopener noreferrer" className="underline text-indigo-700 hover:text-indigo-900">
+                                    {f.name} ↗
+                                  </a>
+                                ) : (
+                                  <span>{f.name}</span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setContainerStagedFiles((prev) => prev.filter((_, i) => i !== idx))}
+                                  className="text-rose-600 hover:text-rose-800 font-bold leading-none"
+                                  aria-label={`Remove ${f.name}`}
                                 >
-                                  {sf.name} ↗
-                                </a>
-                              ))
-                            : containerStagedFiles.map((f) => f.name).join(", ")}
+                                  ×
+                                </button>
+                              </span>
+                            );
+                          })}
                         </span>
                         <button
                           type="button"
                           onClick={() => setContainerStagedFiles([])}
                           className="text-red-700 font-semibold hover:underline"
                         >
-                          Clear Staged
+                          Clear All
                         </button>
                       </div>
                     )}
                     {attachDestination !== "SHARE_URL" && (
-                      <input
-                        type="file"
-                        multiple
-                        onChange={(e) => setUploadFiles(e.target.files)}
-                        className="sm:col-span-3 text-xs bg-white rounded border border-slate-200 p-1.5"
-                      />
+                      <div className="sm:col-span-3 flex flex-wrap items-center gap-2 bg-white rounded border border-slate-200 p-1.5">
+                        <input
+                          type="file"
+                          multiple
+                          accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv,.doc,.docx,.txt,.xml"
+                          onChange={(e) => {
+                            appendStagedAttachmentFiles(e.target.files);
+                            e.currentTarget.value = "";
+                          }}
+                          className="flex-1 min-w-[180px] text-xs"
+                        />
+                        <span className="text-[10.5px] text-slate-500">
+                          Select 1 or multiple files — selecting again <strong>adds</strong> to list (never overwrites).
+                        </span>
+                      </div>
                     )}
                     <input
                       value={shareDocName}
@@ -16815,6 +16974,26 @@ export function SalesInvoiceStudio({
                       </a>
                     )}
                   </>
+                )}
+                {(alteringVoucher?.id || savedInvoice?.id) && (
+                  <label
+                    className="inline-flex items-center gap-1 rounded-full border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-0.5 font-bold text-[#4c3cce] cursor-pointer whitespace-nowrap"
+                    title="Attach one or more additional documents directly to this saved entry"
+                  >
+                    <Plus className="h-2.5 w-2.5 shrink-0" />
+                    {liveAttachBusy ? "Uploading..." : "Attach More Doc(s)"}
+                    <input
+                      type="file"
+                      multiple
+                      disabled={liveAttachBusy}
+                      accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv,.doc,.docx,.txt,.xml"
+                      className="hidden"
+                      onChange={(e) => {
+                        void handleAttachDocsToOpenedVoucher(e.target.files);
+                        e.currentTarget.value = "";
+                      }}
+                    />
+                  </label>
                 )}
               </div>
             )}
@@ -24273,11 +24452,17 @@ export function SalesInvoiceStudio({
         }
         invoiceDate={!isSales ? supplierInvoiceDate || postingDate : postingDate}
         grandTotal={
-          !isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))
-            ? Number((computed.goodsTaxableTotalInr + (computed.boeIgstItcAmt || 0) + (computed.fineAmt || 0)).toFixed(2))
-            : Number((computed.grandTotal * computed.fxRate).toFixed(2))
+          isJournal
+            ? Number((jvGstApplied ? jvGstApplied.taxableAmount + jvGstApplied.gstAmount : jvTotals.dr).toFixed(2))
+            : !isSales && (isImportExportContext || activeSeries.id === "pur_import" || Boolean(boeNumber.trim()))
+              ? Number((computed.goodsTaxableTotalInr + (computed.boeIgstItcAmt || 0) + (computed.fineAmt || 0)).toFixed(2))
+              : Number((computed.grandTotal * computed.fxRate).toFixed(2))
         }
-        taxableTotal={Number((computed.goodsTaxableTotalInr + computed.additionalTaxableNetInr).toFixed(2))}
+        taxableTotal={
+          isJournal
+            ? Number((jvGstApplied?.taxableAmount || jvTotals.dr).toFixed(2))
+            : Number((computed.goodsTaxableTotalInr + computed.additionalTaxableNetInr).toFixed(2))
+        }
         hasSavedVoucher={Boolean(savedInvoice?.id || alteringVoucher?.id)}
         busy={busy}
         distanceBusy={distanceBusy}
