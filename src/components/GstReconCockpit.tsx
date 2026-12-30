@@ -449,6 +449,18 @@ export function GstReconCockpit({
       taxPaidCashTotal: number;
     }>
   >([]);
+  const [gstr1ExtraTables, setGstr1ExtraTables] = useState<{
+    returnType: "GSTR1" | "GSTR1A";
+    portal: {
+      periodsFound: string[];
+      rawTableKeysFound: string[];
+      hsnRows: Array<{ hsn: string; desc: string; uqc: string; qty: number; rate: number; txval: number; iamt: number; camt: number; samt: number; csamt: number; bucket: string }>;
+      docIssueRows: Array<{ docNum: number; docType: string; fromNo: string; toNo: string; totalNum: number; cancelled: number; netIssued: number }>;
+      nilRows: Array<{ splyType: string; nilAmt: number; exemptAmt: number; nonGstAmt: number }>;
+    };
+    booksHsn: Array<{ hsn: string; uqc: string; qty: number; txval: number; iamt: number; camt: number; samt: number; csamt: number }>;
+    booksDocSummary: Array<{ docType: string; fromNo: string; toNo: string; totalNum: number; cancelled: number; netIssued: number }>;
+  } | null>(null);
   const openVoucherAlterInStudio = useCallback(
     (voucherId: string, row?: GstReconItemRow) => {
       const reconHighlight = row ? predictReconFieldsToHighlight(row) : null;
@@ -860,7 +872,20 @@ export function GstReconCockpit({
 
   async function fetchSinglePeriodData(periodMmYyyy: string) {
     if (returnType === "GSTR1A" && periodSyncScope === "ACTIVE") {
-      onStatus("GSTR-1A amendment JSON is not exposed by live GSTN GSP API — upload Portal JSON via 'Import GSTR1A JSON', or switch Period Sync Scope to 'All (1, 2A, 2B, 3B)'.");
+      setLoading(true);
+      onError(null);
+      try {
+        const res = (await onCallGsp("gstr1a_fetch_all", { retPeriod: periodMmYyyy, _wantErrorDetail: true })) as Record<string, unknown> | null | undefined;
+        if (!res || typeof res.__gspError === "string") {
+          onError(String(res?.__gspError || "GSTR-1A fetch failed — try 'Import JSON' with official GSTR-1A JSON."));
+          return;
+        }
+        onStatus(`GSTR-1A ${periodMmYyyy} fetched (all sections) ✓`);
+        await fetchReport();
+        await onRefreshWorkspace();
+      } finally {
+        setLoading(false);
+      }
       return;
     }
     const targetCycle: "ALL" | "GSTR1" | "GSTR2A" | "GSTR2B" | "GSTR3B" =
@@ -1002,6 +1027,7 @@ export function GstReconCockpit({
       setGstr9And9c(json.gstr9And9c ?? null);
       if (Array.isArray(json.availablePeriods)) setAvailablePeriods(json.availablePeriods);
       if (Array.isArray(json.gstr3bSummaries)) setGstr3bSummaries(json.gstr3bSummaries);
+      setGstr1ExtraTables(json.gstr1ExtraTables ?? null);
       if (json.staticCacheStatus && typeof json.staticCacheStatus === "object") {
         setStaticCacheStatus({
           GSTR1: Array.isArray(json.staticCacheStatus.GSTR1) ? json.staticCacheStatus.GSTR1 : [],
@@ -1048,6 +1074,7 @@ export function GstReconCockpit({
           setGstr9And9c(json.gstr9And9c ?? null);
           if (Array.isArray(json.availablePeriods)) setAvailablePeriods(json.availablePeriods);
           if (Array.isArray(json.gstr3bSummaries)) setGstr3bSummaries(json.gstr3bSummaries);
+          setGstr1ExtraTables(json.gstr1ExtraTables ?? null);
       if (json.staticCacheStatus && typeof json.staticCacheStatus === "object") {
         setStaticCacheStatus({
           GSTR1: Array.isArray(json.staticCacheStatus.GSTR1) ? json.staticCacheStatus.GSTR1 : [],
@@ -1519,16 +1546,20 @@ export function GstReconCockpit({
           action: "import_portal_json",
           tenantId,
           entityId,
-          returnType: activeApiReturnType,
+          returnType: returnType === "GSTR9_9C" ? "GSTR9" : activeApiReturnType,
           retPeriod: periodFilter !== "ALL" ? periodFilter : (exchangeToPeriod || retPeriod),
           portalJson: text,
         }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "Portal JSON import failed");
-      onStatus(
-        `Synced ${json.insertedCount} ${activeApiReturnType} portal rows (${json.matchedCount} matched, ${json.portalOnlyCount} portal-only) ✓`
-      );
+      if (json.summarySaved) {
+        onStatus(`Saved ${String(json.returnType || returnType)} official JSON snapshot (${String(json.retPeriod || "")}) in DB & locked SHA-256 ✓`);
+      } else {
+        onStatus(
+          `Synced ${json.insertedCount} ${String(json.returnType || activeApiReturnType)} portal row(s) (${json.matchedCount} matched, ${json.portalOnlyCount} portal-only)${json.snapshotSaved ? " + raw summary tables (HSN/Doc/Nil) saved ✓" : " ✓"}`
+        );
+      }
       await fetchReport();
       await onRefreshWorkspace();
     } catch (err) {
@@ -2220,6 +2251,149 @@ export function GstReconCockpit({
               </div>
             );
           })()}
+        </div>
+      )}
+
+      {/* Official GSTR-1 / GSTR-1A Extra Tables: Table 12 (HSN Summary), Table 13 (Doc Summary), Table 8 (Nil/Exempt) */}
+      {(returnType === "GSTR1" || returnType === "GSTR1A") && gstr1ExtraTables && (
+        <div className="bg-white border border-indigo-200 rounded-xl p-4 shadow-sm space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                {returnType === "GSTR1A" ? "GSTR-1A" : "GSTR-1"} Official Tables — Table 12 (HSN Summary), Table 13 (Docs Issued) &amp; Table 8 (Nil/Exempt)
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Books side computed live from posted vouchers &amp; inventory lines; Portal side loaded from official API / uploaded JSON snapshots.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {(["b2b", "b2ba", "b2cl", "b2cs", "cdnr", "cdnur", "exp", "nil", "hsn", "doc_issue", "at", "txp"] as const).map((t) => {
+                const ok = gstr1ExtraTables.portal.rawTableKeysFound.includes(t);
+                return (
+                  <span
+                    key={t}
+                    className={`rounded-full border px-2 py-0 text-[9.5px] font-mono font-bold uppercase ${
+                      ok ? "bg-emerald-100 border-emerald-300 text-emerald-900" : "bg-slate-100 border-slate-200 text-slate-400"
+                    }`}
+                    title={ok ? `${t.toUpperCase()} snapshot present in DB` : `${t.toUpperCase()} not fetched yet — click Sync API or Import JSON`}
+                  >
+                    {ok ? "✓ " : ""}{t}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+            {/* Table 12 — HSN Summary */}
+            <div className="rounded-lg border border-slate-200 overflow-x-auto max-h-64">
+              <div className="bg-slate-50 px-2.5 py-1.5 font-bold text-slate-800 border-b border-slate-200 flex items-center justify-between sticky top-0">
+                <span>Table 12 — HSN Summary (Books: {gstr1ExtraTables.booksHsn.length} • Portal: {gstr1ExtraTables.portal.hsnRows.length})</span>
+              </div>
+              <table className="w-full text-[10.5px] text-left">
+                <thead className="bg-slate-50/80 text-[9.5px] uppercase text-slate-500 border-b border-slate-200">
+                  <tr>
+                    <th className="px-2 py-1">Source</th>
+                    <th className="px-2 py-1">HSN</th>
+                    <th className="px-2 py-1">UQC</th>
+                    <th className="px-2 py-1 text-right">Qty</th>
+                    <th className="px-2 py-1 text-right">Taxable ₹</th>
+                    <th className="px-2 py-1 text-right">IGST ₹</th>
+                    <th className="px-2 py-1 text-right">CGST+SGST ₹</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {gstr1ExtraTables.booksHsn.slice(0, 60).map((h, i) => (
+                    <tr key={`bh-${i}`} className="hover:bg-slate-50">
+                      <td className="px-2 py-1 font-bold text-slate-800">Books</td>
+                      <td className="px-2 py-1 font-mono">{h.hsn}</td>
+                      <td className="px-2 py-1 font-mono">{h.uqc}</td>
+                      <td className="px-2 py-1 text-right font-mono">{h.qty}</td>
+                      <td className="px-2 py-1 text-right font-mono">₹{fmtInr(h.txval)}</td>
+                      <td className="px-2 py-1 text-right font-mono">₹{fmtInr(h.iamt)}</td>
+                      <td className="px-2 py-1 text-right font-mono">₹{fmtInr(h.camt + h.samt)}</td>
+                    </tr>
+                  ))}
+                  {gstr1ExtraTables.portal.hsnRows.slice(0, 60).map((h, i) => (
+                    <tr key={`ph-${i}`} className="bg-sky-50/40 hover:bg-sky-50">
+                      <td className="px-2 py-1 font-bold text-sky-800">Portal ({h.bucket})</td>
+                      <td className="px-2 py-1 font-mono text-sky-900">{h.hsn}</td>
+                      <td className="px-2 py-1 font-mono text-sky-900">{h.uqc}</td>
+                      <td className="px-2 py-1 text-right font-mono text-sky-900">{h.qty}</td>
+                      <td className="px-2 py-1 text-right font-mono text-sky-900">₹{fmtInr(h.txval)}</td>
+                      <td className="px-2 py-1 text-right font-mono text-sky-900">₹{fmtInr(h.iamt)}</td>
+                      <td className="px-2 py-1 text-right font-mono text-sky-900">₹{fmtInr(h.camt + h.samt)}</td>
+                    </tr>
+                  ))}
+                  {gstr1ExtraTables.booksHsn.length === 0 && gstr1ExtraTables.portal.hsnRows.length === 0 && (
+                    <tr><td colSpan={7} className="px-2 py-3 text-center text-slate-500">No HSN summary rows yet — Sync API (with Force Re-fetch) or Import official {returnType} JSON.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Table 13 — Documents Issued Summary */}
+            <div className="rounded-lg border border-slate-200 overflow-x-auto max-h-64">
+              <div className="bg-slate-50 px-2.5 py-1.5 font-bold text-slate-800 border-b border-slate-200 sticky top-0">
+                Table 13 — Documents Issued (Books: {gstr1ExtraTables.booksDocSummary.length} • Portal: {gstr1ExtraTables.portal.docIssueRows.length})
+              </div>
+              <table className="w-full text-[10.5px] text-left">
+                <thead className="bg-slate-50/80 text-[9.5px] uppercase text-slate-500 border-b border-slate-200">
+                  <tr>
+                    <th className="px-2 py-1">Source</th>
+                    <th className="px-2 py-1">Document Nature</th>
+                    <th className="px-2 py-1">Sr. From</th>
+                    <th className="px-2 py-1">Sr. To</th>
+                    <th className="px-2 py-1 text-right">Total</th>
+                    <th className="px-2 py-1 text-right">Cancel</th>
+                    <th className="px-2 py-1 text-right">Net</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {gstr1ExtraTables.booksDocSummary.map((d, i) => (
+                    <tr key={`bd-${i}`} className="hover:bg-slate-50">
+                      <td className="px-2 py-1 font-bold text-slate-800">Books</td>
+                      <td className="px-2 py-1">{d.docType}</td>
+                      <td className="px-2 py-1 font-mono">{d.fromNo}</td>
+                      <td className="px-2 py-1 font-mono">{d.toNo}</td>
+                      <td className="px-2 py-1 text-right font-mono">{d.totalNum}</td>
+                      <td className="px-2 py-1 text-right font-mono text-rose-700">{d.cancelled}</td>
+                      <td className="px-2 py-1 text-right font-mono font-bold text-emerald-800">{d.netIssued}</td>
+                    </tr>
+                  ))}
+                  {gstr1ExtraTables.portal.docIssueRows.map((d, i) => (
+                    <tr key={`pd-${i}`} className="bg-sky-50/40 hover:bg-sky-50">
+                      <td className="px-2 py-1 font-bold text-sky-800">Portal</td>
+                      <td className="px-2 py-1 text-sky-900">{d.docType}</td>
+                      <td className="px-2 py-1 font-mono text-sky-900">{d.fromNo}</td>
+                      <td className="px-2 py-1 font-mono text-sky-900">{d.toNo}</td>
+                      <td className="px-2 py-1 text-right font-mono text-sky-900">{d.totalNum}</td>
+                      <td className="px-2 py-1 text-right font-mono text-rose-700">{d.cancelled}</td>
+                      <td className="px-2 py-1 text-right font-mono font-bold text-sky-900">{d.netIssued}</td>
+                    </tr>
+                  ))}
+                  {gstr1ExtraTables.booksDocSummary.length === 0 && gstr1ExtraTables.portal.docIssueRows.length === 0 && (
+                    <tr><td colSpan={7} className="px-2 py-3 text-center text-slate-500">No Document Summary rows yet — Sync API or Import official {returnType} JSON.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {gstr1ExtraTables.portal.nilRows.length > 0 && (
+            <div className="rounded-lg border border-slate-200 overflow-x-auto">
+              <div className="bg-slate-50 px-2.5 py-1.5 font-bold text-slate-800 border-b border-slate-200">
+                Table 8 — Portal Nil Rated / Exempted / Non-GST Outward Supplies
+              </div>
+              <div className="flex flex-wrap gap-3 px-3 py-2 text-[11px] font-mono">
+                {gstr1ExtraTables.portal.nilRows.map((nr, i) => (
+                  <span key={i} className="rounded bg-slate-100 px-2 py-0.5 border border-slate-200">
+                    <strong>{nr.splyType}</strong>: Nil ₹{fmtInr(nr.nilAmt)} • Exempt ₹{fmtInr(nr.exemptAmt)} • Non-GST ₹{fmtInr(nr.nonGstAmt)}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

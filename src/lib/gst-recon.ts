@@ -294,15 +294,18 @@ function classifyPortalSection(p: GstPortalRecord): string {
 function sectionMeta(returnType: GstReturnKind, code: string): { title: string; part: "PART_A" | "PART_B" | "SUMMARY" } {
   if (returnType === "GSTR1" || returnType === "GSTR1A") {
     switch (code) {
-      case "B2B": return { title: "B2B Invoices (Regular) — 4A", part: "PART_A" };
-      case "B2B_RCM": return { title: "B2B Invoices (RCM) — 4B", part: "PART_A" };
-      case "B2CL": return { title: "B2C (Large) Invoices — 5A", part: "PART_A" };
-      case "B2CS": return { title: "B2C (Small) Invoices — 7", part: "PART_A" };
-      case "EXP": return { title: "Exports Invoices — 6A", part: "PART_A" };
-      case "CDNR": return { title: "Credit / Debit Notes (Reg.) — 9B", part: "PART_A" };
-      case "CDNR_RCM": return { title: "Credit / Debit Notes (RCM) — 9B", part: "PART_A" };
-      case "CDNUR": return { title: "Credit / Debit Notes (Unreg.) — 9B", part: "PART_A" };
-      case "NIL": return { title: "Nil Rated / Exempt / Non-GST — 8", part: "PART_A" };
+      case "B2B": return { title: "4A — B2B Invoices (Non-RCM)", part: "PART_A" };
+      case "B2BA": return { title: "9A — Amended B2B Invoices", part: "PART_A" };
+      case "B2B_RCM": return { title: "4B — B2B Invoices (RCM)", part: "PART_A" };
+      case "B2CL": return { title: "5A — B2C (Large) Inter-State", part: "PART_A" };
+      case "B2CS": return { title: "7 — B2C (Small) Invoices", part: "PART_A" };
+      case "EXP": return { title: "6A — Export Invoices (WP / WOP)", part: "PART_A" };
+      case "CDNR": return { title: "9B — Credit / Debit Notes (Reg. Non-RCM)", part: "PART_A" };
+      case "CDNR_RCM": return { title: "9B — Credit / Debit Notes (RCM)", part: "PART_A" };
+      case "CDNUR": return { title: "9B — Credit / Debit Notes (Unreg.)", part: "PART_A" };
+      case "AT": return { title: "11A — Advance Received (Tax Liability)", part: "PART_A" };
+      case "TXP": return { title: "11B — Advance Adjusted", part: "PART_A" };
+      case "NIL": return { title: "8 — Nil Rated / Exempt / Non-GST", part: "PART_A" };
       default: return { title: code, part: "PART_A" };
     }
   }
@@ -326,15 +329,17 @@ function sectionMeta(returnType: GstReturnKind, code: string): { title: string; 
     }
   }
   switch (code) {
-    case "B2B": return { title: "Part A — All Other ITC (B2B Regular)", part: "PART_A" };
-    case "B2B_RCM": return { title: "Part A — B2B Supplies (RCM)", part: "PART_A" };
+    case "B2B": return { title: "Part A — B2B Supplies (Non-RCM)", part: "PART_A" };
+    case "B2B_RCM": return { title: "Part A — B2B Supplies (RCM — Sec 9(3)/9(4))", part: "PART_A" };
     case "ISD": return { title: "Part A — Inward Supplies from ISD", part: "PART_A" };
     case "RCM": return { title: "Part A — Other / Unreg. RCM Supplies", part: "PART_A" };
     case "IMPG": return { title: "Part A — Import of Goods (Bill of Entry)", part: "PART_A" };
     case "IMPGSEZ": return { title: "Part A — Import from SEZ Unit / Developer", part: "PART_A" };
-    case "CDNR": return { title: "Part A / B — Credit / Debit Notes (Reg. Regular)", part: "PART_A" };
+    case "CDNR": return { title: "Part A / B — Credit / Debit Notes (Non-RCM)", part: "PART_A" };
     case "CDNR_RCM": return { title: "Part A / B — Credit / Debit Notes (RCM)", part: "PART_A" };
     case "CDNUR": return { title: "Part A / B — Credit / Debit Notes (Unreg.)", part: "PART_A" };
+    case "TDS": return { title: "Part C — TDS Credit Received (GSTR-2A)", part: "PART_B" };
+    case "TCS": return { title: "Part C — TCS Credit Received (E-Com / GSTR-2A)", part: "PART_B" };
     case "NIL": return { title: "Exempt / Nil Rated / Non-GST Inward", part: "PART_A" };
     case "PARTB_REVERSAL": return { title: "Part B — ITC Reversal / Ineligible ITC", part: "PART_B" };
     default: return { title: code, part: "PART_A" };
@@ -383,8 +388,8 @@ export function buildGstReconReport(input: {
     returnType === "GSTR3B"
       ? ["B2B", "B2B_RCM", "B2CL", "B2CS", "CDNR", "CDNR_RCM", "CDNUR", "IMPG", "IMPGSEZ", "EXP", "RCM", "ISD", "NIL", "PARTB_REVERSAL"]
       : isOutward
-        ? ["B2B", "B2B_RCM", "B2CL", "B2CS", "CDNR", "CDNR_RCM", "CDNUR", "EXP", "NIL"]
-        : ["B2B", "B2B_RCM", "CDNR", "CDNR_RCM", "CDNUR", "IMPG", "IMPGSEZ", "RCM", "ISD", "NIL", "PARTB_REVERSAL"];
+        ? ["B2B", "B2BA", "B2B_RCM", "B2CL", "B2CS", "CDNR", "CDNR_RCM", "CDNUR", "EXP", "AT", "TXP", "NIL"]
+        : ["B2B", "B2B_RCM", "CDNR", "CDNR_RCM", "CDNUR", "IMPG", "IMPGSEZ", "RCM", "ISD", "TDS", "TCS", "NIL", "PARTB_REVERSAL"];
   const sectionsMap = new Map<string, GstReconSectionRow>();
 
   const ensureSection = (code: string) => {

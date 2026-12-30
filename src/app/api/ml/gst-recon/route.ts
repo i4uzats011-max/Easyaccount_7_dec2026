@@ -343,6 +343,60 @@ async function buildSchemaAndCrossReturnAudit(tenantId: string, scopedEntityId: 
     };
   });
 
+  const dupRes = await db
+    .execute(sql`
+      SELECT
+        'BOE' AS dup_kind,
+        v.entity_id::text AS entity_id,
+        UPPER(TRIM(v.bill_of_entry_no)) AS ref_key,
+        COUNT(*)::int AS dup_count,
+        ARRAY_AGG(v.voucher_number ORDER BY v.posting_date, v.created_at) AS voucher_numbers,
+        ARRAY_AGG(v.party_name ORDER BY v.posting_date, v.created_at) AS party_names,
+        ARRAY_AGG(v.posting_date ORDER BY v.posting_date, v.created_at) AS posting_dates,
+        ARRAY_AGG(COALESCE(v.gst_recon_status, 'PENDING') ORDER BY v.posting_date, v.created_at) AS recon_statuses,
+        ARRAY_AGG(COALESCE(v.gst_amount, 0)::float8 ORDER BY v.posting_date, v.created_at) AS tax_amounts
+      FROM vouchers v
+      WHERE v.tenant_id = ${tenantId}::uuid
+        ${entCond}
+        AND v.status = 'POSTED'
+        AND COALESCE(TRIM(v.bill_of_entry_no), '') <> ''
+      GROUP BY v.entity_id, UPPER(TRIM(v.bill_of_entry_no))
+      HAVING COUNT(*) > 1
+      UNION ALL
+      SELECT
+        'GSTIN_INV' AS dup_kind,
+        v.entity_id::text AS entity_id,
+        UPPER(TRIM(v.party_gstin)) || ' • ' || UPPER(TRIM(v.supplier_invoice_no)) AS ref_key,
+        COUNT(*)::int AS dup_count,
+        ARRAY_AGG(v.voucher_number ORDER BY v.posting_date, v.created_at) AS voucher_numbers,
+        ARRAY_AGG(v.party_name ORDER BY v.posting_date, v.created_at) AS party_names,
+        ARRAY_AGG(v.posting_date ORDER BY v.posting_date, v.created_at) AS posting_dates,
+        ARRAY_AGG(COALESCE(v.gst_recon_status, 'PENDING') ORDER BY v.posting_date, v.created_at) AS recon_statuses,
+        ARRAY_AGG(COALESCE(v.gst_amount, 0)::float8 ORDER BY v.posting_date, v.created_at) AS tax_amounts
+      FROM vouchers v
+      WHERE v.tenant_id = ${tenantId}::uuid
+        ${entCond}
+        AND v.status = 'POSTED'
+        AND COALESCE(v.is_import, false) = false
+        AND LENGTH(TRIM(COALESCE(v.party_gstin, ''))) = 15
+        AND COALESCE(TRIM(v.supplier_invoice_no), '') <> ''
+      GROUP BY v.entity_id, UPPER(TRIM(v.party_gstin)), UPPER(TRIM(v.supplier_invoice_no))
+      HAVING COUNT(*) > 1
+      LIMIT 40
+    `)
+    .catch(() => ({ rows: [] }));
+
+  const duplicateVouchers = rowsOf(dupRes).map((d) => ({
+    dupKind: String(d.dup_kind || "BOE"),
+    refKey: String(d.ref_key || ""),
+    dupCount: Number(d.dup_count || 2),
+    voucherNumbers: Array.isArray(d.voucher_numbers) ? (d.voucher_numbers as string[]) : [],
+    partyNames: Array.isArray(d.party_names) ? (d.party_names as string[]) : [],
+    postingDates: Array.isArray(d.posting_dates) ? (d.posting_dates as string[]) : [],
+    reconStatuses: Array.isArray(d.recon_statuses) ? (d.recon_statuses as string[]) : [],
+    taxAmounts: Array.isArray(d.tax_amounts) ? (d.tax_amounts as number[]) : [],
+  }));
+
   return {
     checkedAt: new Date().toISOString(),
     glIntegrity: {
@@ -358,6 +412,7 @@ async function buildSchemaAndCrossReturnAudit(tenantId: string, scopedEntityId: 
       invalidGstinCount: invalidChecksumGstins.length,
       sampleInvalidGstins: invalidChecksumGstins.slice(0, 10),
     },
+    duplicateVouchers,
     crossReturnMatrix,
     gstr3bCrossChecks,
   };

@@ -1182,7 +1182,9 @@ export async function POST(request: Request) {
       if (blocked) return blocked;
       const staticSkip = await guardStaticReturnCache("GSTR1", retPeriod);
       if (staticSkip) return staticSkip;
-      const tables = ["b2b", "cdnr", "b2cs", "exp"];
+      const coreTables = ["b2b", "cdnr", "b2cs", "exp"];
+      const extraTables = ["b2ba", "b2cl", "cdnur", "nil", "hsn", "doc_issue", "at", "txp"];
+      const tables = [...coreTables, ...extraTables];
       const results = await Promise.all(
         tables.map((t) =>
           callGstinApi(
@@ -1202,12 +1204,20 @@ export async function POST(request: Request) {
         );
       }
       const merged: Record<string, unknown> = { gstin: effectiveGstin, fp: retPeriod };
+      const tableStatus: Record<string, string> = {};
       tables.forEach((t, i) => {
-        const d = (results[i].data as Record<string, unknown>) ?? {};
+        const r = results[i];
+        if (!r.ok) {
+          tableStatus[t] = `HTTP_${r.status}`;
+          return;
+        }
+        tableStatus[t] = "OK";
+        const d = (r.data as Record<string, unknown>) ?? {};
         const inner = (d.data as Record<string, unknown>) ?? d;
-        merged[t] = inner[t] ?? [];
+        merged[t] = inner[t] ?? (["hsn", "doc_issue", "nil"].includes(t) ? inner : []);
       });
-      return NextResponse.json({ action: body.action, retPeriod, gstin: effectiveGstin, testMode, gspResponse: merged, status: 200 });
+      merged._tableStatus = tableStatus;
+      return NextResponse.json({ action: body.action, retPeriod, gstin: effectiveGstin, testMode, tableStatus, gspResponse: merged, status: 200 });
     }
 
     case "gstin_returns_history":
@@ -1276,7 +1286,7 @@ export async function POST(request: Request) {
       const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
       const blocked = await guardReturnPeriod("GSTR2A", retPeriod);
       if (blocked) return blocked;
-      const tables = ["b2b", "b2ba", "cdn", "isd", "impg", "impgsez"];
+      const tables = ["b2b", "b2ba", "cdn", "cdna", "isd", "isda", "impg", "impgsez", "tds", "tdsa", "tcs"];
       const results = await Promise.all(
         tables.map((t) =>
           callGstinApi(
@@ -1296,17 +1306,26 @@ export async function POST(request: Request) {
         );
       }
       const merged: Record<string, unknown> = { gstin: effectiveGstin, fp: retPeriod };
+      const tableStatus: Record<string, string> = {};
       tables.forEach((t, i) => {
-        const d = (results[i].data as Record<string, unknown>) ?? {};
+        const r = results[i];
+        if (!r.ok) {
+          tableStatus[t] = `HTTP_${r.status}`;
+          return;
+        }
+        tableStatus[t] = "OK";
+        const d = (r.data as Record<string, unknown>) ?? {};
         const inner = (d.data as Record<string, unknown>) ?? d;
         merged[t] = inner[t] ?? (Array.isArray(inner) ? inner : []);
-        merged[`_${t}_raw`] = results[i].data;
+        merged[`_${t}_raw`] = r.data;
       });
+      merged._tableStatus = tableStatus;
       return NextResponse.json({
         action: body.action,
         retPeriod,
         gstin: effectiveGstin,
         testMode,
+        tableStatus,
         gspResponse: merged,
         status: anyOk || testMode ? 200 : results[0].status,
       });
@@ -1822,6 +1841,46 @@ export async function POST(request: Request) {
           },
         ],
       });
+    }
+
+    case "gstr1a_fetch_all": {
+      const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
+      const blocked = await guardReturnPeriod("GSTR1A", retPeriod);
+      if (blocked) return blocked;
+      const tables = ["b2b", "b2ba", "b2cl", "b2cs", "cdnr", "cdnur", "exp", "nil", "hsn", "doc_issue", "at", "txp"];
+      const results = await Promise.all(
+        tables.map((t) =>
+          callGstinApi(
+            "/v1/gstr1a/fetch",
+            "POST",
+            { gstin: effectiveGstin, ret_period: retPeriod, table: t, test_mode: testMode },
+            effectiveApiKey
+          )
+        )
+      );
+      const anyOk = results.some((r) => r.ok);
+      if (!anyOk && !testMode) {
+        const firstErr = results.find((r) => !r.ok);
+        return NextResponse.json(
+          { action: body.action, retPeriod, gstin: effectiveGstin, testMode, gspResponse: firstErr?.data ?? {}, status: firstErr?.status ?? 502 },
+          { status: firstErr?.status && firstErr.status >= 400 ? firstErr.status : 502 }
+        );
+      }
+      const merged: Record<string, unknown> = { gstin: effectiveGstin, fp: retPeriod };
+      const tableStatus: Record<string, string> = {};
+      tables.forEach((t, i) => {
+        const r = results[i];
+        if (!r.ok) {
+          tableStatus[t] = `HTTP_${r.status}`;
+          return;
+        }
+        tableStatus[t] = "OK";
+        const d = (r.data as Record<string, unknown>) ?? {};
+        const inner = (d.data as Record<string, unknown>) ?? d;
+        merged[t] = inner[t] ?? (["hsn", "doc_issue", "nil"].includes(t) ? inner : []);
+      });
+      merged._tableStatus = tableStatus;
+      return NextResponse.json({ action: body.action, retPeriod, gstin: effectiveGstin, testMode, tableStatus, gspResponse: merged, status: 200 });
     }
 
     case "gstr1a_fetch":
@@ -2606,15 +2665,15 @@ export async function POST(request: Request) {
               onlySections: body.table ? [String(body.table).toUpperCase()] : undefined,
             });
             dbSaved = { ...p, table: "gst_portal_records", returnType: "GSTR1", retPeriod: rp };
-          } else if (act === "gstr1a_fetch") {
+          } else if (act === "gstr1a_fetch_all" || act === "gstr1a_fetch") {
             const p = await persistPortalReturnRowsToDb({
               tenantId: loadedTenantId,
               entityId: loadedEntityId,
               returnType: "GSTR1A",
               retPeriod: rp,
               payload: resJson.gspResponse,
-              replaceMode: "SECTIONS",
-              onlySections: [String(body.table || "B2B").toUpperCase()],
+              replaceMode: act === "gstr1a_fetch_all" ? "PERIOD" : "SECTIONS",
+              onlySections: body.table ? [String(body.table).toUpperCase()] : undefined,
             });
             dbSaved = { ...p, table: "gst_portal_records", returnType: "GSTR1A", retPeriod: rp };
           } else if (act === "gstr2a_fetch_all" || act === "gstr2a_fetch") {

@@ -217,6 +217,8 @@ export interface PortalInvoiceRow {
   val: number;
   boeNo: string;
   portCode: string;
+  rchrg?: string;
+  isRcm?: boolean;
   imsAction: "ACCEPT" | "REJECT" | "PENDING";
 }
 
@@ -286,6 +288,9 @@ export function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
           ? "REJECT"
           : "PENDING";
 
+    const rawRchrg = String(inv.rchrg ?? inv.rev ?? "").trim().toUpperCase();
+    const isRcm = rawRchrg === "Y" || rawRchrg === "YES" || inv.isRcm === true;
+
     out.push({
       section,
       ctin: (ctin || String(inv.ctin || "")).toUpperCase(),
@@ -330,6 +335,8 @@ export function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
           boeObj?.port_code ||
           ""
       ),
+      rchrg: isRcm ? "Y" : "N",
+      isRcm,
       imsAction,
     });
   };
@@ -375,7 +382,7 @@ export function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
       ? (dataRoot.docdata as Record<string, unknown>)
       : dataRoot;
 
-  for (const secKey of ["b2b", "b2ba", "cdnr", "cdn", "cdnra", "isd", "isda"] as const) {
+  for (const secKey of ["b2b", "b2ba", "cdnr", "cdn", "cdna", "cdnra", "isd", "isda"] as const) {
     const groups = docdata[secKey];
     if (!Array.isArray(groups)) continue;
     const normSec = secKey.startsWith("cdn") ? "CDNR" : secKey.startsWith("isd") ? "ISD" : secKey.toUpperCase();
@@ -424,6 +431,89 @@ export function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
     }
   }
 
+  // GSTR-1 Table 9B Unregistered Credit/Debit Notes (CDNUR)
+  const cdnur = docdata.cdnur;
+  if (Array.isArray(cdnur)) {
+    for (const row of cdnur as Array<Record<string, unknown>>) {
+      if (row && typeof row === "object") pushInv("CDNUR", "", "Unregistered Note", row);
+    }
+  }
+
+  // GSTR-1 Table 11A / 11B Advances Received (AT) & Adjusted (TXP)
+  for (const advKey of ["at", "txp", "txpd"] as const) {
+    const arr = docdata[advKey];
+    if (!Array.isArray(arr)) continue;
+    const sec = advKey === "at" ? "AT" : "TXP";
+    for (const grp of arr as Array<Record<string, unknown>>) {
+      if (!grp || typeof grp !== "object") continue;
+      const pos = String(grp.pos || "");
+      const itms = Array.isArray(grp.itms) ? (grp.itms as Array<Record<string, unknown>>) : [];
+      if (itms.length > 0) {
+        itms.forEach((it, idx) => {
+          pushInv(sec, "", `Advance ${sec} (POS ${pos || "NA"})`, {
+            inum: `${sec}-${pos || "NA"}-${String(it.rt ?? idx)}`,
+            pos,
+            txval: Number(it.ad_amt ?? it.txval ?? 0),
+            iamt: Number(it.iamt ?? 0),
+            camt: Number(it.camt ?? 0),
+            samt: Number(it.samt ?? 0),
+            csamt: Number(it.csamt ?? 0),
+          });
+        });
+      }
+    }
+  }
+
+  // GSTR-1 Table 8 Nil Rated / Exempted / Non-GST Supplies
+  const nilObj = docdata.nil && typeof docdata.nil === "object" ? (docdata.nil as Record<string, unknown>) : null;
+  const nilInv = nilObj && Array.isArray(nilObj.inv) ? (nilObj.inv as Array<Record<string, unknown>>) : Array.isArray(docdata.nil) ? (docdata.nil as Array<Record<string, unknown>>) : null;
+  if (nilInv) {
+    for (const row of nilInv) {
+      if (!row || typeof row !== "object") continue;
+      const sply = String(row.sply_ty || "NIL").trim().toUpperCase();
+      const txval = Number(row.nil_amt ?? 0) + Number(row.expt_amt ?? 0) + Number(row.ngsup_amt ?? 0);
+      if (txval > 0) {
+        pushInv("NIL", "", `Nil/Exempt/Non-GST (${sply})`, {
+          inum: `NIL-${sply}`,
+          txval,
+          iamt: 0,
+          camt: 0,
+          samt: 0,
+          csamt: 0,
+          val: txval,
+        });
+      }
+    }
+  }
+
+  // GSTR-2A TDS / TDSA / TCS Credit sections
+  for (const txKey of ["tds", "tdsa", "tcs"] as const) {
+    const arr = docdata[txKey];
+    if (!Array.isArray(arr)) continue;
+    const sec = txKey === "tcs" ? "TCS" : "TDS";
+    for (const row of arr as Array<Record<string, unknown>>) {
+      if (!row || typeof row !== "object") continue;
+      const ctin = String(row.ctin ?? row.gstin_ded ?? row.gstin_eco ?? row.deductor_gstin ?? "").trim().toUpperCase();
+      const txval = Number(row.amt_ded ?? row.txval ?? row.gross_amt ?? row.supR ?? row.amt ?? 0);
+      const iamt = Number(row.iamt ?? row.i_amt ?? row.igst ?? 0);
+      const camt = Number(row.camt ?? row.c_amt ?? row.cgst ?? 0);
+      const samt = Number(row.samt ?? row.s_amt ?? row.sgst ?? 0);
+      const csamt = Number(row.csamt ?? row.cs_amt ?? row.cess ?? 0);
+      const inum = String(row.inum ?? row.docnum ?? row.cert_no ?? `${sec}-${ctin.slice(0, 6)}-${String(row.m_y ?? row.fp ?? "NA")}`);
+      pushInv(sec, ctin, String(row.trdnm ?? row.cname ?? (sec === "TCS" ? "E-Com Operator (TCS)" : "TDS Deductor")), {
+        inum,
+        idt: String(row.dt ?? row.idt ?? row.ded_dt ?? ""),
+        pos: String(row.pos || ""),
+        txval,
+        iamt,
+        camt,
+        samt,
+        csamt,
+        val: txval + iamt + camt + samt + csamt,
+      });
+    }
+  }
+
   for (const impKey of ["impg", "impgsez"] as const) {
     const arr = docdata[impKey];
     if (!Array.isArray(arr)) continue;
@@ -450,6 +540,231 @@ export function extractPortalRowsFromPayload(raw: unknown): PortalInvoiceRow[] {
   }
 
   return out;
+}
+
+export interface Gstr1PortalHsnRow {
+  hsn: string;
+  desc: string;
+  uqc: string;
+  qty: number;
+  rate: number;
+  txval: number;
+  iamt: number;
+  camt: number;
+  samt: number;
+  csamt: number;
+  bucket: "ALL" | "B2B" | "B2C";
+}
+
+export interface Gstr1PortalDocIssueRow {
+  docNum: number;
+  docType: string;
+  fromNo: string;
+  toNo: string;
+  totalNum: number;
+  cancelled: number;
+  netIssued: number;
+}
+
+export interface Gstr1PortalNilRow {
+  splyType: string;
+  nilAmt: number;
+  exemptAmt: number;
+  nonGstAmt: number;
+}
+
+export interface Gstr1PortalExtraTables {
+  returnType: "GSTR1" | "GSTR1A";
+  periodsFound: string[];
+  hsnRows: Gstr1PortalHsnRow[];
+  docIssueRows: Gstr1PortalDocIssueRow[];
+  nilRows: Gstr1PortalNilRow[];
+  rawTableKeysFound: string[];
+}
+
+const DOC_NATURE_LABELS: Record<number, string> = {
+  1: "Invoices for outward supply",
+  2: "Invoices for inward supply (RCM)",
+  3: "Revised Invoice",
+  4: "Debit Note",
+  5: "Credit Note",
+  6: "Receipt Voucher",
+  7: "Payment Voucher",
+  8: "Refund Voucher",
+  9: "Delivery Challan (Job Work)",
+  10: "Delivery Challan (Supply on approval)",
+  11: "Delivery Challan (Liquid gas)",
+  12: "Delivery Challan (Other)",
+};
+
+/**
+ * Extracts official GSTR-1 / GSTR-1A extra summary tables (Table 12 HSN, Table 13 Doc Summary,
+ * Table 8 Nil/Exempt) from stored PostgreSQL `gst_portal_api_snapshots`.
+ */
+export async function getGstr1ExtraTablesFromSnapshots(
+  tenantId: string,
+  entityId: string | null,
+  returnType: "GSTR1" | "GSTR1A",
+  allowedPeriods?: Set<string> | null
+): Promise<Gstr1PortalExtraTables> {
+  const empty: Gstr1PortalExtraTables = {
+    returnType,
+    periodsFound: [],
+    hsnRows: [],
+    docIssueRows: [],
+    nilRows: [],
+    rawTableKeysFound: [],
+  };
+  if (!UUID_RE.test(tenantId) || (entityId && !UUID_RE.test(entityId))) return empty;
+
+  try {
+    await ensureGstPortalSnapshotsTable();
+    const entCond = entityId ? sql`AND entity_id = ${entityId}::uuid` : sql``;
+    const res = await db.execute(sql`
+      SELECT ret_period, request_meta_json, response_json, created_at
+      FROM gst_portal_api_snapshots
+      WHERE tenant_id = ${tenantId}::uuid
+        ${entCond}
+        AND return_type = ${returnType}
+        AND ok = true
+        AND is_test_mode = false
+      ORDER BY created_at DESC
+      LIMIT 400
+    `);
+    const rows = Array.isArray(res)
+      ? (res as Array<Record<string, unknown>>)
+      : (res as { rows?: Array<Record<string, unknown>> })?.rows ?? [];
+
+    const hsnMap = new Map<string, Gstr1PortalHsnRow>();
+    const docList: Gstr1PortalDocIssueRow[] = [];
+    const nilMap = new Map<string, Gstr1PortalNilRow>();
+    const seenPeriods = new Set<string>();
+    const seenTables = new Set<string>();
+    const consumedPeriodTable = new Set<string>();
+
+    const unwrapRoot = (raw: unknown): Record<string, unknown> => {
+      let cur = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+      for (let i = 0; i < 4; i += 1) {
+        if (cur.hsn || cur.doc_issue || cur.nil || cur.b2b || cur.b2cs || cur.cdnr || cur.exp) break;
+        if (cur.data && typeof cur.data === "object" && !Array.isArray(cur.data)) {
+          cur = cur.data as Record<string, unknown>;
+        } else {
+          break;
+        }
+      }
+      return cur;
+    };
+
+    for (const r of rows) {
+      const rp = String(r.ret_period || "").trim();
+      if (allowedPeriods && rp && !allowedPeriods.has(rp)) continue;
+      if (rp) seenPeriods.add(rp);
+      const meta = (r.request_meta_json && typeof r.request_meta_json === "object"
+        ? r.request_meta_json
+        : {}) as Record<string, unknown>;
+      const reqTbl = String(meta.table || "").trim().toLowerCase();
+      if (reqTbl) seenTables.add(reqTbl);
+
+      const root = unwrapRoot(r.response_json);
+      for (const k of ["b2b", "b2ba", "b2cl", "b2cs", "cdnr", "cdnur", "exp", "nil", "hsn", "doc_issue", "at", "txp"]) {
+        if (root[k] !== undefined && root[k] !== null) seenTables.add(k);
+      }
+
+      // Deduplicate by (ret_period, table) using newest snapshot first
+      const hsnKey = `${rp}:hsn`;
+      if (!consumedPeriodTable.has(hsnKey) && root.hsn && typeof root.hsn === "object") {
+        const hsnObj = root.hsn as Record<string, unknown>;
+        const lists: Array<{ bucket: "ALL" | "B2B" | "B2C"; arr: Array<Record<string, unknown>> }> = [];
+        if (Array.isArray(hsnObj.data)) lists.push({ bucket: "ALL", arr: hsnObj.data as Array<Record<string, unknown>> });
+        if (Array.isArray(hsnObj.hsn_b2b)) lists.push({ bucket: "B2B", arr: hsnObj.hsn_b2b as Array<Record<string, unknown>> });
+        if (Array.isArray(hsnObj.hsn_b2c)) lists.push({ bucket: "B2C", arr: hsnObj.hsn_b2c as Array<Record<string, unknown>> });
+        if (lists.length > 0) {
+          consumedPeriodTable.add(hsnKey);
+          for (const lst of lists) {
+            for (const it of lst.arr) {
+              const hsn = String(it.hsn_sc ?? it.hsn ?? "").trim();
+              if (!hsn) continue;
+              const uqc = String(it.uqc || "OTH").trim().toUpperCase();
+              const rate = n2(it.rt ?? 0);
+              const k = `${hsn}|${uqc}|${rate}|${lst.bucket}`;
+              const prev = hsnMap.get(k) ?? {
+                hsn,
+                desc: String(it.desc || "").trim(),
+                uqc,
+                qty: 0,
+                rate,
+                txval: 0,
+                iamt: 0,
+                camt: 0,
+                samt: 0,
+                csamt: 0,
+                bucket: lst.bucket,
+              };
+              prev.qty = n2(prev.qty + n2(it.qty));
+              prev.txval = n2(prev.txval + n2(it.txval));
+              prev.iamt = n2(prev.iamt + n2(it.iamt));
+              prev.camt = n2(prev.camt + n2(it.camt));
+              prev.samt = n2(prev.samt + n2(it.samt));
+              prev.csamt = n2(prev.csamt + n2(it.csamt));
+              hsnMap.set(k, prev);
+            }
+          }
+        }
+      }
+
+      const docKey = `${rp}:doc_issue`;
+      if (!consumedPeriodTable.has(docKey) && root.doc_issue && typeof root.doc_issue === "object") {
+        const docObj = root.doc_issue as Record<string, unknown>;
+        const dets = Array.isArray(docObj.doc_det) ? (docObj.doc_det as Array<Record<string, unknown>>) : [];
+        if (dets.length > 0) {
+          consumedPeriodTable.add(docKey);
+          for (const d of dets) {
+            const dNum = Number(d.doc_num || 0);
+            const docs = Array.isArray(d.docs) ? (d.docs as Array<Record<string, unknown>>) : [];
+            for (const x of docs) {
+              docList.push({
+                docNum: dNum,
+                docType: DOC_NATURE_LABELS[dNum] || `Document #${dNum}`,
+                fromNo: String(x.from || ""),
+                toNo: String(x.to || ""),
+                totalNum: Number(x.totnum || 0),
+                cancelled: Number(x.cancel || 0),
+                netIssued: Number(x.net_issue || 0),
+              });
+            }
+          }
+        }
+      }
+
+      const nilKey = `${rp}:nil`;
+      if (!consumedPeriodTable.has(nilKey) && root.nil && typeof root.nil === "object") {
+        const nilObj = root.nil as Record<string, unknown>;
+        const invArr = Array.isArray(nilObj.inv) ? (nilObj.inv as Array<Record<string, unknown>>) : [];
+        if (invArr.length > 0) {
+          consumedPeriodTable.add(nilKey);
+          for (const x of invArr) {
+            const sply = String(x.sply_ty || "NIL").trim().toUpperCase();
+            const cur = nilMap.get(sply) ?? { splyType: sply, nilAmt: 0, exemptAmt: 0, nonGstAmt: 0 };
+            cur.nilAmt = n2(cur.nilAmt + n2(x.nil_amt));
+            cur.exemptAmt = n2(cur.exemptAmt + n2(x.expt_amt));
+            cur.nonGstAmt = n2(cur.nonGstAmt + n2(x.ngsup_amt));
+            nilMap.set(sply, cur);
+          }
+        }
+      }
+    }
+
+    return {
+      returnType,
+      periodsFound: Array.from(seenPeriods).sort(),
+      hsnRows: Array.from(hsnMap.values()).sort((a, b) => b.txval - a.txval),
+      docIssueRows: docList,
+      nilRows: Array.from(nilMap.values()),
+      rawTableKeysFound: Array.from(seenTables).sort(),
+    };
+  } catch {
+    return empty;
+  }
 }
 
 export interface Gstr3bFiledSummaryRow {

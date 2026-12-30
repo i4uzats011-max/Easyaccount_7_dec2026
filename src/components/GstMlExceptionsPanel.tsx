@@ -81,6 +81,16 @@ export function GstMlExceptionsPanel({
       invalidGstinCount: number;
       sampleInvalidGstins: string[];
     };
+    duplicateVouchers?: Array<{
+      dupKind: string;
+      refKey: string;
+      dupCount: number;
+      voucherNumbers: string[];
+      partyNames: string[];
+      postingDates: string[];
+      reconStatuses: string[];
+      taxAmounts: number[];
+    }>;
     crossReturnMatrix: Array<{
       returnType: string;
       isStaticLocked: boolean;
@@ -423,9 +433,9 @@ export function GstMlExceptionsPanel({
           >
             <CheckCircle2 className="h-3.5 w-3.5" />
             Schema, Cross-Return &amp; GL Watchdog
-            {schemaAudit && (schemaAudit.glIntegrity.imbalancedCount + schemaAudit.schemaViolations.invalidGstinCount + schemaAudit.schemaViolations.missingBoePortCount) > 0 && (
+            {schemaAudit && (schemaAudit.glIntegrity.imbalancedCount + schemaAudit.schemaViolations.invalidGstinCount + schemaAudit.schemaViolations.missingBoePortCount + (schemaAudit.duplicateVouchers?.length || 0)) > 0 && (
               <span className="ml-0.5 rounded-full bg-amber-500 text-slate-950 px-1.5 py-0 text-[10px] font-mono font-bold">
-                {schemaAudit.glIntegrity.imbalancedCount + schemaAudit.schemaViolations.invalidGstinCount + schemaAudit.schemaViolations.missingBoePortCount}
+                {schemaAudit.glIntegrity.imbalancedCount + schemaAudit.schemaViolations.invalidGstinCount + schemaAudit.schemaViolations.missingBoePortCount + (schemaAudit.duplicateVouchers?.length || 0)}
               </span>
             )}
           </button>
@@ -553,6 +563,50 @@ export function GstMlExceptionsPanel({
                   </tbody>
                 </table>
               </div>
+
+              {schemaAudit.duplicateVouchers && schemaAudit.duplicateVouchers.length > 0 && (
+                <div className="rounded-xl border border-rose-300 bg-rose-50/40 overflow-x-auto">
+                  <div className="bg-rose-100/80 px-3 py-2 font-bold text-rose-950 border-b border-rose-200 flex items-center justify-between">
+                    <span>Duplicate Entries Exception Alert ({schemaAudit.duplicateVouchers.length} group(s) — User Review Required)</span>
+                    <span className="text-[10px] font-semibold text-rose-800">Auto-delete disabled — user decides</span>
+                  </div>
+                  <table className="w-full text-[11px] text-left">
+                    <thead className="bg-rose-50 text-[10px] uppercase text-rose-900 border-b border-rose-200">
+                      <tr>
+                        <th className="px-2.5 py-1.5">Type</th>
+                        <th className="px-2.5 py-1.5">Duplicate BOE / GSTIN+Inv Key</th>
+                        <th className="px-2.5 py-1.5">Vouchers &amp; Status</th>
+                        <th className="px-2.5 py-1.5">Parties</th>
+                        <th className="px-2.5 py-1.5 text-right">Tax ₹</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-rose-100 bg-white">
+                      {schemaAudit.duplicateVouchers.map((d, idx) => (
+                        <tr key={`${d.dupKind}-${d.refKey}-${idx}`} className="hover:bg-rose-50/50">
+                          <td className="px-2.5 py-1.5 font-mono font-bold text-rose-800">{d.dupKind} ({d.dupCount}×)</td>
+                          <td className="px-2.5 py-1.5 font-mono font-bold text-slate-900">{d.refKey}</td>
+                          <td className="px-2.5 py-1.5 font-mono text-[10.5px]">
+                            {d.voucherNumbers.map((vn, i) => (
+                              <div key={i}>
+                                <strong>{vn}</strong> <span className="text-slate-500">({d.postingDates[i] || "—"})</span>{" "}
+                                <span className={`rounded px-1 text-[9.5px] font-bold ${d.reconStatuses[i] === "RECONCILED" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-900"}`}>
+                                  {d.reconStatuses[i] || "PENDING"}
+                                </span>
+                              </div>
+                            ))}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-[10.5px] text-slate-700">
+                            {d.partyNames.map((pn, i) => <div key={i}>{pn || "—"}</div>)}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono text-[10.5px]">
+                            {d.taxAmounts.map((ta, i) => <div key={i}>₹{fmtInr(ta)}</div>)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
 
               {schemaAudit.gstr3bCrossChecks.length > 0 && (
                 <div className="rounded-xl border border-slate-200 overflow-x-auto max-h-64">

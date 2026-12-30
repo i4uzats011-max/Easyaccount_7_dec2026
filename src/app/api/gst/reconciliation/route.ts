@@ -26,9 +26,11 @@ import {
 } from "@/lib/gst-reg-date-server";
 import { isExplicitInputCreditGstLedger, isOutputGstLedger } from "@/lib/tax-ledger-selector";
 import {
-  extractPortalRowsFromPayload,
+  getGstr1ExtraTablesFromSnapshots,
   getLatestGstr3bSummaries,
   getVerifiedStaticPortalCacheMap,
+  persistPortalReturnRowsToDb,
+  saveGstPortalApiSnapshot,
 } from "@/lib/gst-portal-persist";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -283,7 +285,10 @@ export async function GET(request: Request) {
     glTaxSplits,
   });
 
-  const [reportGstr9And9c, staticCacheStatus, allGstr3bSummaries] = await Promise.all([
+  const gstr3bMonthsAllowed =
+    !allPeriods && from && to ? new Set(expandIsoMonthsMmYyyy(from, to, 120)) : null;
+
+  const [reportGstr9And9c, staticCacheStatus, allGstr3bSummaries, portalGstr1Extras, booksHsnRes] = await Promise.all([
     Promise.resolve(
       buildGstr9And9cArchitecture({
         vouchers: vRows,
@@ -293,13 +298,92 @@ export async function GET(request: Request) {
     ),
     getVerifiedStaticPortalCacheMap(tenantId, scopedEntityId),
     getLatestGstr3bSummaries(tenantId, scopedEntityId),
+    returnType === "GSTR1" || returnType === "GSTR1A"
+      ? getGstr1ExtraTablesFromSnapshots(tenantId, scopedEntityId, returnType, gstr3bMonthsAllowed)
+      : Promise.resolve(null),
+    returnType === "GSTR1" || returnType === "GSTR1A"
+      ? db
+          .execute(sql`
+            SELECT
+              COALESCE(NULLIF(TRIM(vil.hsn_code), ''), COALESCE(NULLIF(TRIM(ii.hsn_code), ''), 'NA')) AS hsn,
+              COALESCE(MAX(NULLIF(TRIM(vil.qty_unit), '')), MAX(NULLIF(TRIM(ii.unit), '')), 'NOS') AS uqc,
+              COALESCE(SUM(vil.quantity::numeric), 0)::float8 AS qty,
+              COALESCE(SUM(vil.taxable_amount::numeric), 0)::float8 AS txval,
+              COALESCE(SUM(vil.igst_amount::numeric), 0)::float8 AS iamt,
+              COALESCE(SUM(vil.cgst_amount::numeric), 0)::float8 AS camt,
+              COALESCE(SUM(vil.sgst_amount::numeric), 0)::float8 AS samt,
+              COALESCE(SUM(vil.cess_amount::numeric), 0)::float8 AS csamt
+            FROM vouchers v
+            JOIN voucher_inventory_lines vil ON vil.voucher_id = v.id
+            LEFT JOIN inventory_items ii ON ii.id = vil.item_id
+            WHERE v.tenant_id = ${tenantId}::uuid
+              ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+              AND v.status = 'POSTED'
+              AND v.voucher_type IN ('SALES', 'CREDIT_NOTE', 'DEBIT_NOTE')
+              ${from ? sql`AND v.posting_date >= ${from}` : sql``}
+              ${to ? sql`AND v.posting_date <= ${to}` : sql``}
+            GROUP BY 1
+            ORDER BY txval DESC
+            LIMIT 250
+          `)
+          .catch(() => ({ rows: [] }))
+      : Promise.resolve({ rows: [] }),
   ]);
 
-  const gstr3bMonthsAllowed =
-    !allPeriods && from && to ? new Set(expandIsoMonthsMmYyyy(from, to, 120)) : null;
   const gstr3bSummaries = gstr3bMonthsAllowed
     ? allGstr3bSummaries.filter((s) => gstr3bMonthsAllowed.has(s.retPeriod))
     : allGstr3bSummaries;
+
+  // Build Books Table 13 (Documents Issued) from active + cancelled outward vouchers in scope
+  let gstr1ExtraTables: {
+    returnType: "GSTR1" | "GSTR1A";
+    portal: NonNullable<typeof portalGstr1Extras>;
+    booksHsn: Array<{ hsn: string; uqc: string; qty: number; txval: number; iamt: number; camt: number; samt: number; csamt: number }>;
+    booksDocSummary: Array<{ docType: string; fromNo: string; toNo: string; totalNum: number; cancelled: number; netIssued: number }>;
+  } | null = null;
+  if ((returnType === "GSTR1" || returnType === "GSTR1A") && portalGstr1Extras) {
+    const rawHsnRows = Array.isArray(booksHsnRes)
+      ? (booksHsnRes as Array<Record<string, unknown>>)
+      : (booksHsnRes as { rows?: Array<Record<string, unknown>> })?.rows ?? [];
+    const booksHsn = rawHsnRows.map((hr) => ({
+      hsn: String(hr.hsn || "NA"),
+      uqc: String(hr.uqc || "NOS").toUpperCase(),
+      qty: Number(Number(hr.qty || 0).toFixed(2)),
+      txval: Number(Number(hr.txval || 0).toFixed(2)),
+      iamt: Number(Number(hr.iamt || 0).toFixed(2)),
+      camt: Number(Number(hr.camt || 0).toFixed(2)),
+      samt: Number(Number(hr.samt || 0).toFixed(2)),
+      csamt: Number(Number(hr.csamt || 0).toFixed(2)),
+    }));
+    const docGroups = new Map<string, { nums: string[]; total: number; cancelled: number }>();
+    for (const v of vRows) {
+      if (!["SALES", "CREDIT_NOTE", "DEBIT_NOTE"].includes(v.voucher_type)) continue;
+      if (v.voucher_type === "DEBIT_NOTE" && dnDirMap.get(v.id) !== "OUTWARD") continue;
+      const lbl =
+        v.voucher_type === "SALES"
+          ? "Invoices for outward supply"
+          : v.voucher_type === "CREDIT_NOTE"
+            ? "Credit Note"
+            : "Debit Note";
+      const cur = docGroups.get(lbl) ?? { nums: [], total: 0, cancelled: 0 };
+      if (v.voucher_number) cur.nums.push(String(v.voucher_number));
+      cur.total += 1;
+      if (v.status === "CANCELLED") cur.cancelled += 1;
+      docGroups.set(lbl, cur);
+    }
+    const booksDocSummary = Array.from(docGroups.entries()).map(([docType, g]) => {
+      const sorted = [...g.nums].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      return {
+        docType,
+        fromNo: sorted[0] || "—",
+        toNo: sorted[sorted.length - 1] || "—",
+        totalNum: g.total,
+        cancelled: g.cancelled,
+        netIssued: Math.max(0, g.total - g.cancelled),
+      };
+    });
+    gstr1ExtraTables = { returnType, portal: portalGstr1Extras, booksHsn, booksDocSummary };
+  }
 
   return NextResponse.json({
     ok: true,
@@ -309,6 +393,7 @@ export async function GET(request: Request) {
     availablePeriods,
     staticCacheStatus,
     gstr3bSummaries,
+    gstr1ExtraTables,
     appliedScope: allPeriods ? "ALL_PERIODS" : hasValidPeriod ? periodLabel : "DATE_RANGE",
     gstRegistrationDate,
     gstRegistrationDateSource,
@@ -336,9 +421,17 @@ export async function POST(request: Request) {
   }
 
   if (body?.action === "import_portal_json") {
-    const allowedReturnTypes = new Set(["GSTR2B", "GSTR2A", "GSTR1", "GSTR1A", "IMS"]);
+    const allowedReturnTypes = new Set(["GSTR2B", "GSTR2A", "GSTR1", "GSTR1A", "GSTR3B", "GSTR9", "GSTR9C", "IMS"]);
     const rawRetType = String(body.returnType || "GSTR2B").toUpperCase();
-    const returnType = allowedReturnTypes.has(rawRetType) ? rawRetType : "GSTR2B";
+    const returnType = (allowedReturnTypes.has(rawRetType) ? rawRetType : "GSTR2B") as
+      | "GSTR1"
+      | "GSTR1A"
+      | "GSTR2A"
+      | "GSTR2B"
+      | "GSTR3B"
+      | "GSTR9"
+      | "GSTR9C"
+      | "IMS";
     const rawRetPeriod = String(body.retPeriod || "").trim();
     if (rawRetPeriod && !/^(0[1-9]|1[0-2])\d{4}$/.test(rawRetPeriod)) {
       return NextResponse.json({ error: "retPeriod must be MMYYYY format (e.g. 042026)." }, { status: 400 });
@@ -356,105 +449,64 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Invalid portal JSON format." }, { status: 400 });
       }
     }
-    const extracted = extractPortalRowsFromPayload(rawJsonPayload).slice(0, 5000);
-    if (extracted.length === 0) {
-      return NextResponse.json(
-        { error: "No B2B/CDNR/IMPG invoice rows found in portal JSON payload." },
-        { status: 400 }
-      );
+
+    // Always archive the raw official JSON snapshot in PostgreSQL (powers HSN, Doc Summary, 3B, 9, 9C & SHA-256 static lock!)
+    const { runWithGstApiContext } = await import("@/lib/gst-api-usage");
+    const snapId = await runWithGstApiContext(
+      {
+        tenantId,
+        entityId,
+        userId: user.id,
+        userEmail: user.email || "",
+        action: `import_portal_json_${returnType.toLowerCase()}`,
+        returnType,
+        retPeriod,
+        isTestMode: false,
+        sourceRoute: "api/gst/reconciliation",
+      },
+      () =>
+        saveGstPortalApiSnapshot({
+          apiPath: `/offline-import/${returnType.toLowerCase()}`,
+          httpMethod: "POST",
+          httpStatus: 200,
+          ok: true,
+          isTestMode: false,
+          requestBody: { ret_period: retPeriod, returnType, source: "OFFLINE_JSON" },
+          responseData: rawJsonPayload,
+        })
+    );
+
+    if (returnType === "GSTR3B" || returnType === "GSTR9" || returnType === "GSTR9C") {
+      return NextResponse.json({
+        ok: true,
+        returnType,
+        retPeriod,
+        snapshotSaved: Boolean(snapId),
+        insertedCount: 0,
+        matchedCount: 0,
+        portalOnlyCount: 0,
+        summarySaved: true,
+      });
     }
 
-    const bookVouchers = await db
-      .select()
-      .from(vouchers)
-      .where(and(eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, entityId), eq(vouchers.status, "POSTED")));
-
-    let inserted = 0;
-    let matchedCount = 0;
-    await db.transaction(async (tx) => {
-      // Replace cached portal rows for this (entity, returnType, retPeriod)
-      await tx
-        .delete(gstPortalRecords)
-        .where(
-          and(
-            eq(gstPortalRecords.tenant_id, tenantId),
-            eq(gstPortalRecords.entity_id, entityId),
-            eq(gstPortalRecords.return_type, returnType),
-            eq(gstPortalRecords.ret_period, retPeriod)
-          )
-        );
-
-      for (const row of extracted) {
-        const match = bookVouchers.find((v) => {
-          if ((row.section === "IMPG" || row.section === "IMPGSEZ") && (row.boeNo || row.inum)) {
-            return normalizeInvKey(v.bill_of_entry_no) === normalizeInvKey(row.boeNo || row.inum);
-          }
-          if (!row.ctin || row.ctin.trim().length < 15) return false;
-          const ctinMatch = (v.party_gstin || "").trim().toUpperCase() === row.ctin.trim().toUpperCase();
-          const numMatch =
-            normalizeInvKey(v.supplier_invoice_no || v.voucher_number) === normalizeInvKey(row.inum);
-          return ctinMatch && numMatch;
-        });
-
-        let reconStatus = "PORTAL_ONLY";
-        if (match) {
-          matchedCount++;
-          const isImpRow = row.section === "IMPG" || row.section === "IMPGSEZ" || Boolean(match.is_import || match.bill_of_entry_no);
-          const matchTaxable = isImpRow && Number(match.assessable_value || 0) > 0
-            ? Number(match.assessable_value)
-            : Number(match.taxable_amount || 0);
-          const diffTaxable = Math.abs(Math.abs(matchTaxable) - Math.abs(row.txval));
-          const diffTax = Math.abs(
-            Math.abs(Number(match.gst_amount || 0)) - Math.abs(row.iamt + row.camt + row.samt + row.csamt)
-          );
-          const vPeriod = toMmYyyy(match.posting_date);
-          reconStatus =
-            vPeriod !== retPeriod
-              ? "PERIOD_MISMATCH"
-              : diffTaxable <= 1 && diffTax <= 1
-                ? "RECONCILED"
-                : "MISMATCHED";
-
-          await tx
-            .update(vouchers)
-            .set({ gst_recon_status: reconStatus, gst_portal_period: retPeriod })
-            .where(and(eq(vouchers.id, match.id), eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, entityId)));
-        }
-
-        await tx.insert(gstPortalRecords).values({
-          tenant_id: tenantId,
-          entity_id: entityId,
-          return_type: returnType,
-          ret_period: retPeriod,
-          section: row.section,
-          ctin: row.ctin,
-          party_name: row.partyName,
-          inum: row.inum,
-          idt: row.idt,
-          pos: row.pos,
-          txval: row.txval.toFixed(2),
-          iamt: row.iamt.toFixed(2),
-          camt: row.camt.toFixed(2),
-          samt: row.samt.toFixed(2),
-          csamt: row.csamt.toFixed(2),
-          val: row.val.toFixed(2),
-          boe_no: row.boeNo,
-          port_code: row.portCode,
-          matched_voucher_id: match?.id ?? null,
-          recon_status: reconStatus,
-          ims_action: row.imsAction,
-          raw_json: JSON.stringify(row),
-          raw_jsonb: row as unknown as Record<string, unknown>,
-        });
-        inserted++;
-      }
+    const persisted = await persistPortalReturnRowsToDb({
+      tenantId,
+      entityId,
+      returnType,
+      retPeriod,
+      payload: rawJsonPayload,
+      replaceMode: "PERIOD",
     });
 
     return NextResponse.json({
       ok: true,
-      insertedCount: inserted,
-      matchedCount,
-      portalOnlyCount: inserted - matchedCount,
+      returnType,
+      retPeriod,
+      snapshotSaved: Boolean(snapId),
+      insertedCount: persisted.insertedCount,
+      matchedCount: persisted.matchedCount,
+      portalOnlyCount: Math.max(0, persisted.insertedCount - persisted.matchedCount),
+      sections: persisted.sections,
     });
   }
 
