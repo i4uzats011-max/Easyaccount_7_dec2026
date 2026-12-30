@@ -835,6 +835,8 @@ export function SalesInvoiceStudio({
   onStatus,
   onError,
 }: SalesInvoiceStudioProps) {
+  const [entityPreloadedItems, setEntityPreloadedItems] = useState<InventoryItem[]>([]);
+  const [entityPreloadedParties, setEntityPreloadedParties] = useState<PartyProfile[]>([]);
   const [remoteSearchItems, setRemoteSearchItems] = useState<InventoryItem[]>([]);
   const [remoteSearchParties, setRemoteSearchParties] = useState<PartyProfile[]>([]);
   const [itemMetricsById, setItemMetricsById] = useState<Record<string, InventoryItemLiveMetrics>>({});
@@ -848,15 +850,26 @@ export function SalesInvoiceStudio({
   const [isLgViewport, setIsLgViewport] = useState(true);
   const rightPanelAsideRef = useRef<HTMLElement | null>(null);
   const inventoryItems = useMemo(() => {
-    if (remoteSearchItems.length === 0) return propInventoryItems;
-    const seen = new Set(propInventoryItems.map((it) => it.id));
-    return [...propInventoryItems, ...remoteSearchItems.filter((it) => !seen.has(it.id))];
-  }, [propInventoryItems, remoteSearchItems]);
+    const merged = new Map<string, InventoryItem>();
+    for (const it of propInventoryItems) merged.set(it.id, it);
+    for (const it of entityPreloadedItems) if (!merged.has(it.id)) merged.set(it.id, it);
+    for (const it of remoteSearchItems) if (!merged.has(it.id)) merged.set(it.id, it);
+    const arr = Array.from(merged.values());
+    const activeEntId = selectedEntityId && selectedEntityId !== "ALL" ? selectedEntityId : "";
+    if (!activeEntId) return arr;
+    return arr.sort((a, b) => {
+      const aMine = a.entity_id === activeEntId ? 0 : 1;
+      const bMine = b.entity_id === activeEntId ? 0 : 1;
+      return aMine - bMine;
+    });
+  }, [propInventoryItems, entityPreloadedItems, remoteSearchItems, selectedEntityId, entities]);
   const parties = useMemo(() => {
-    if (remoteSearchParties.length === 0) return propParties;
-    const seen = new Set(propParties.map((p) => p.id));
-    return [...propParties, ...remoteSearchParties.filter((p) => !seen.has(p.id))];
-  }, [propParties, remoteSearchParties]);
+    const merged = new Map<string, PartyProfile>();
+    for (const p of propParties) merged.set(p.id, p);
+    for (const p of entityPreloadedParties) if (!merged.has(p.id)) merged.set(p.id, p);
+    for (const p of remoteSearchParties) if (!merged.has(p.id)) merged.set(p.id, p);
+    return Array.from(merged.values());
+  }, [propParties, entityPreloadedParties, remoteSearchParties]);
   const trialBalanceMap = useMemo(() => {
     const m = new Map<string, number>();
     for (const row of trialBalance) {
@@ -1701,9 +1714,20 @@ export function SalesInvoiceStudio({
     const matching = accounts.filter((a) => a.account_group === preferredGroup);
     // Avoid accidentally defaulting Party Ledger to a GST/TDS/tax ledger (e.g. "GST Liability SGST 9%")
     const nonTaxMatching = matching.filter(
-      (a) => !/\b(?:cgst|sgst|igst|utgst|gst\s+(?:liability|credit|cash|rcm|blocked|reversal|ims)|tds|tcs|duties\s*&\s*taxes)\b/i.test(`${a.name || ""} ${a.sub_group || ""}`)
+      (a) => !/\b(?:cgst|sgst|igst|utgst|gst\s+(?:liability|credit|cash|rcm|blocked|reversal|ims)|tds|tcs|duties\s*&\s*taxes)\b/i.test(`${a.name || ""} ${a.sub_group || ""} ${a.parent_group_name || ""}`)
     );
-    return nonTaxMatching.length > 0 ? nonTaxMatching : matching.length > 0 ? matching : accounts;
+    const base = nonTaxMatching.length > 0 ? nonTaxMatching : matching.length > 0 ? matching : accounts;
+    const targetSubRe = useRevenueSide
+      ? /sundry\s*debtors|trade\s*receivables|accounts?\s*receivable/i
+      : /sundry\s*creditors|trade\s*payables|accounts?\s*payable/i;
+    const cashBankRe = /\b(?:cash[\s-]*in[\s-]*hand|bank\s*accounts?|bank\s*od|bank\s*occ|overdraft)\b/i;
+    const rankOf = (a: (typeof base)[number]) => {
+      const meta = `${a.parent_group_name || ""} ${a.sub_group || ""}`;
+      if (targetSubRe.test(meta)) return 0;
+      if (cashBankRe.test(meta) || /^cash$/i.test((a.name || "").trim())) return 2;
+      return 1;
+    };
+    return [...base].sort((a, b) => rankOf(a) - rankOf(b) || (a.name || "").localeCompare(b.name || ""));
   }, [accounts, useRevenueSide]);
   const [partyGlId, setPartyGlId] = useState("");
   // Party selection
@@ -2835,11 +2859,94 @@ export function SalesInvoiceStudio({
     };
   }, [tenantId, selectedEntityId, propInventoryItems]);
 
+  // Entity-scoped preload: bootstrap caps workspace props at 250 newest rows across all subsidiaries,
+  // which can starve smaller/older companies (e.g. JSXIND01 = 0 parties & 0 items on mount).
+  // Immediately preload the active company's own parties + first 200 items (all stock states: >0/<0/=0).
+  useEffect(() => {
+    if (!tenantId) return;
+    const effectiveEntId =
+      selectedEntityId && selectedEntityId !== "ALL" ? selectedEntityId : "";
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) {
+        setEntityPreloadedParties([]);
+        setEntityPreloadedItems([]);
+      }
+    });
+    const partyUrl = effectiveEntId
+      ? `/api/accounting/parties?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(effectiveEntId)}&all=true`
+      : `/api/accounting/parties?tenantId=${encodeURIComponent(tenantId)}&limit=250`;
+    const itemUrl = effectiveEntId
+      ? `/api/accounting/inventory?tenantId=${encodeURIComponent(tenantId)}&entityId=${encodeURIComponent(effectiveEntId)}&limit=200`
+      : `/api/accounting/inventory?tenantId=${encodeURIComponent(tenantId)}&limit=200`;
+
+    fetch(partyUrl)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (!cancelled && Array.isArray(json?.parties)) {
+          setEntityPreloadedParties(json.parties as PartyProfile[]);
+        }
+      })
+      .catch(() => {});
+
+    fetch(itemUrl)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (cancelled || !Array.isArray(json?.items)) return;
+        const fetched = json.items as Array<InventoryItem & InventoryItemLiveMetrics>;
+        setEntityPreloadedItems(fetched);
+        for (const raw of fetched) {
+          if (
+            Number(raw.avg_sale_rate || 0) > 0 ||
+            Number(raw.last_purchase_price || 0) > 0 ||
+            Number(raw.last_purchase_cost || 0) > 0 ||
+            Number(raw.alt_qty_on_hand || 0) !== 0
+          ) {
+            enrichedAttemptedIdsRef.current.add(raw.id);
+          }
+        }
+        setItemMetricsById((prev) => {
+          const next = { ...prev };
+          for (const raw of fetched) {
+            next[raw.id] = {
+              avg_sale_rate: Number(raw.avg_sale_rate || 0),
+              last_sale_rate: Number(raw.last_sale_rate || 0),
+              avg_purchase_rate: Number(raw.avg_purchase_rate || 0),
+              last_purchase_price: Number(raw.last_purchase_price || 0),
+              last_purchase_date: String(raw.last_purchase_date || ""),
+              last_purchase_cost: Number(raw.last_purchase_cost || 0),
+              last_inward_date: String(raw.last_inward_date || ""),
+              alt_qty_on_hand: Number(raw.alt_qty_on_hand || 0),
+              alt_unit_code_live: String(raw.alt_unit_code_live || ""),
+              avg_alt_per_base: Number(raw.avg_alt_per_base || 0),
+              avg_alt_sample_count: Number(raw.avg_alt_sample_count || 0),
+              avg_alt_model: String(raw.avg_alt_model || ""),
+              avg_alt_model_label: String(raw.avg_alt_model_label || ""),
+              avg_alt_confidence: Number(raw.avg_alt_confidence || 0),
+              avg_alt_drift_pct: Number(raw.avg_alt_drift_pct || 0),
+              avg_alt_cv_pct: Number(raw.avg_alt_cv_pct || 0),
+              avg_alt_mape_pct: Number(raw.avg_alt_mape_pct || 0),
+              avg_alt_reason: String(raw.avg_alt_reason || ""),
+              avg_alt_weighted: Number(raw.avg_alt_weighted || 0),
+              avg_alt_ewma: Number(raw.avg_alt_ewma || 0),
+              avg_alt_recent5: Number(raw.avg_alt_recent5 || 0),
+              avg_alt_latest: Number(raw.avg_alt_latest || 0),
+            };
+          }
+          return next;
+        });
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [tenantId, selectedEntityId]);
+
   // Debounced server-side fuzzy search across all Stock Items (Name, HSN, GST%, Price, Cost, Description, Alt Unit)
   useEffect(() => {
     const trimmed = activeItemQuery.trim();
-    const isNumericSearch = /^\d+(?:\.\d+)?%?$/.test(trimmed.replace(/[₹,\s]+/g, ""));
-    if (!tenantId || (!isNumericSearch && trimmed.length < 2) || trimmed.length === 0) return;
+    if (!tenantId || trimmed.length === 0) return;
     let cancelled = false;
     const entParam =
       selectedEntityId && selectedEntityId !== "ALL"
@@ -2909,7 +3016,7 @@ export function SalesInvoiceStudio({
   // Debounced server-side Party search across ALL tenant/entity parties (handles >1,500 parties in Consolidated view)
   useEffect(() => {
     const q = (rightPanelMode === "PARTIES" ? rightPanelSearch : partyQuery).trim();
-    if (!tenantId || q.length < 2) return;
+    if (!tenantId || q.length < 1) return;
     let cancelled = false;
     const entParam =
       selectedEntityId && selectedEntityId !== "ALL"
@@ -13178,7 +13285,7 @@ export function SalesInvoiceStudio({
                     })}
                   </div>
                 )}
-                {partyDropdownOpen && filteredParties.length === 0 && partyQuery.trim().length >= 2 && (() => {
+                {partyDropdownOpen && filteredParties.length === 0 && partyQuery.trim().length >= 1 && (() => {
                   const coaMatches = filterAndRankFuzzy(accounts, partyQuery.trim(), (a) => [
                     a.name,
                     a.gl_code,
@@ -17860,7 +17967,7 @@ export function SalesInvoiceStudio({
                       );
                     })}
                     {list.length === 0 && (() => {
-                      const coaFallback = q.length >= 2
+                      const coaFallback = q.length >= 1
                         ? filterAndRankFuzzy(accounts, q, (a) => [a.name, a.gl_code, a.sub_group, a.parent_group_name]).slice(0, 12)
                         : [];
                       return coaFallback.length > 0 ? (

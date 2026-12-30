@@ -1591,10 +1591,10 @@ export async function getTenantWorkspaceData(
   const movScope = scopedEntityId
     ? and(eq(inventoryMovements.tenant_id, tenantId), eq(inventoryMovements.entity_id, scopedEntityId))
     : eq(inventoryMovements.tenant_id, tenantId);
-  const partyScope = strictBranchId
+  const partyScope = scopedEntityId
     ? and(
         eq(partyProfiles.tenant_id, tenantId),
-        or(eq(partyProfiles.entity_id, strictBranchId), isNull(partyProfiles.entity_id))
+        or(eq(partyProfiles.entity_id, scopedEntityId), isNull(partyProfiles.entity_id))
       )
     : eq(partyProfiles.tenant_id, tenantId);
 
