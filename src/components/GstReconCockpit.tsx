@@ -2415,6 +2415,7 @@ export function GstReconCockpit({
           entityName={entityName}
           periodLabel={allPeriodsMode ? "All Periods" : `${isoToDmy(effectiveFrom)} → ${isoToDmy(effectiveTo)}`}
           booksHsn={gstr1ExtraTables?.booksHsn ?? []}
+          reconRows={report?.rows}
           gstr3bAgg={gstr3bSummaries.reduce(
             (acc, s) => {
               acc.months += 1;
