@@ -107,6 +107,8 @@ interface LedgerStmtRow {
   voucherNumber: string;
   voucherType: string;
   partyName: string;
+  partyGstin?: string;
+  gstReconStatus?: string;
   entityCode?: string;
   particulars?: string;
   narration: string;
@@ -483,6 +485,7 @@ export function QuickReportsHome({
   const [stmtShowRunning, setStmtShowRunning] = useState(true);
   const [stmtViewTab, setStmtViewTab] = useState<"vouchers" | "months">("vouchers");
   const [stmtVType, setStmtVType] = useState("ALL");
+  const [stmtGstinFilter, setStmtGstinFilter] = useState("ALL");
   const [stmtSearch, setStmtSearch] = useState("");
   const debStmtSearch = useDebounced(stmtSearch, 250);
   const [stmtRowIdx, setStmtRowIdx] = useState(0);
@@ -510,6 +513,10 @@ export function QuickReportsHome({
     summary: { openingNet: number; periodDr: number; periodCr: number; closingNet: number; fxLineCount?: number };
     voucherTypeCounts?: Record<string, number>;
     allTypesCount?: number;
+    gstinFilter?: string;
+    availableGstins?: Array<{ gstin: string; count: number; debit: number; credit: number }>;
+    unregGstinCount?: number;
+    allGstinsCount?: number;
     monthlySummary?: LedgerMonthSummaryRow[];
     totalCount: number;
     rows: LedgerStmtRow[];
@@ -784,6 +791,7 @@ export function QuickReportsHome({
           currencyMode: stmtCurrencyMode,
           detailed: stmtDetailed,
           voucherType: stmtVType,
+          ...(stmtGstinFilter !== "ALL" ? { gstin: stmtGstinFilter } : {}),
           search: debStmtSearch,
           page: stmtPage,
           pageSize: stmtPageSize,
@@ -813,7 +821,7 @@ export function QuickReportsHome({
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [stmtLedgerId, stmtPage, stmtPageSize, stmtFrom, stmtTo, stmtAllDates, stmtFxOnly, stmtCurrencyFilter, stmtCurrencyMode, stmtDetailed, stmtVType, debStmtSearch, tenantId, buildQs, refreshTick]);
+  }, [stmtLedgerId, stmtPage, stmtPageSize, stmtFrom, stmtTo, stmtAllDates, stmtFxOnly, stmtCurrencyFilter, stmtCurrencyMode, stmtDetailed, stmtVType, stmtGstinFilter, debStmtSearch, tenantId, buildQs, refreshTick]);
 
   // GST A+B+C Infrastructure preview + live auto-select test
   useEffect(() => {
@@ -1049,6 +1057,7 @@ export function QuickReportsHome({
           setStmtLocalFrom(null);
           setStmtLocalTo(null);
           setStmtVType("ALL");
+          setStmtGstinFilter("ALL");
           setStmtSearch("");
         }
         return;
@@ -2709,6 +2718,7 @@ export function QuickReportsHome({
                       ...(stmtCurrencyFilter !== "ALL" ? { currency: stmtCurrencyFilter } : {}),
                       currencyMode: stmtCurrencyMode,
                       voucherType: stmtVType,
+                      ...(stmtGstinFilter !== "ALL" ? { gstin: stmtGstinFilter } : {}),
                       search: debStmtSearch,
                     })
                   }
@@ -2730,6 +2740,7 @@ export function QuickReportsHome({
                       ...(stmtCurrencyFilter !== "ALL" ? { currency: stmtCurrencyFilter } : {}),
                       currencyMode: stmtCurrencyMode,
                       voucherType: stmtVType,
+                      ...(stmtGstinFilter !== "ALL" ? { gstin: stmtGstinFilter } : {}),
                       search: debStmtSearch,
                     })
                   }
@@ -2935,6 +2946,27 @@ export function QuickReportsHome({
                   </>
                 );
               })()}
+                <select
+                  value={stmtGstinFilter}
+                  aria-label="Filter ledger by GSTIN"
+                  onChange={(e) => { setStmtGstinFilter(e.target.value); setStmtPage(1); }}
+                  className={`rounded-full border px-2 py-0.5 text-[10px] font-mono font-bold transition ${
+                    stmtGstinFilter !== "ALL"
+                      ? "border-emerald-600 bg-emerald-600 text-white"
+                      : "border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+                  }`}
+                  title="Filter transactions (Sales, Purchase, Journal, etc.) by party GSTIN"
+                >
+                  <option value="ALL">All GSTINs ({fmtCount(stmtData?.allGstinsCount || 0)})</option>
+                  {(stmtData?.availableGstins || []).map((g) => (
+                    <option key={g.gstin} value={g.gstin}>
+                      {g.gstin} ({fmtCount(g.count)})
+                    </option>
+                  ))}
+                  {(stmtData?.unregGstinCount || 0) > 0 && (
+                    <option value="UNREG">No GSTIN / Unreg ({fmtCount(stmtData?.unregGstinCount || 0)})</option>
+                  )}
+                </select>
               {(stmtFxOnly || (stmtData?.summary.fxLineCount ?? 0) > 0 || (stmtData?.availableCurrencies?.length ?? 0) > 0) && (
                 <button
                   type="button"
@@ -3306,6 +3338,7 @@ export function QuickReportsHome({
                                     setStmtLocalFrom(stmtData.availableRange!.minDate);
                                     setStmtLocalTo(stmtData.availableRange!.maxDate);
                                     setStmtVType("ALL");
+                                    setStmtGstinFilter("ALL");
                                     setStmtCurrencyFilter("ALL");
                                     setStmtSearch("");
                                     setStmtPage(1);
@@ -3324,13 +3357,19 @@ export function QuickReportsHome({
                             const rowFxDr = Number(ln.forexDebit || 0);
                             const rowFxCr = Number(ln.forexCredit || 0);
                             const rowRunFx = Number(ln.runningForexBalance || 0);
+                            const isRec =
+                              ln.gstReconStatus === "RECONCILED" || ln.gstReconStatus === "MATCHED";
                             return (
                             <tr
                               key={ln.lineId}
                               onClick={() => onOpenVoucher(ln.voucherId, "alter")}
                               onMouseEnter={() => setStmtRowIdx(idx)}
                               className={`cursor-pointer align-top ${
-                                idx === stmtRowIdx ? "bg-indigo-100/75" : "hover:bg-indigo-50/60"
+                                idx === stmtRowIdx
+                                  ? "bg-indigo-100/75"
+                                  : isRec
+                                    ? "bg-emerald-50/50 hover:bg-emerald-100/60"
+                                    : "hover:bg-indigo-50/60"
                               }`}
                             >
                               <td className="py-1.5 px-2.5 font-mono whitespace-nowrap">{formatDateDdMmYy(ln.postingDate)}</td>
@@ -3345,6 +3384,11 @@ export function QuickReportsHome({
                                     ? "(as per details)"
                                     : ln.particulars || ln.partyName || "—"}
                                 </div>
+                                {ln.partyGstin && ln.partyGstin.length === 15 && ((stmtData.availableGstins?.length || 0) > 1 || stmtGstinFilter !== "ALL") && (
+                                  <div className="text-[9.5px] font-mono text-emerald-700 font-semibold">
+                                    GSTIN: {ln.partyGstin}
+                                  </div>
+                                )}
                                 {stmtDetailed && ln.splitLines && ln.splitLines.length > 0 && (
                                   <div className="mt-1 space-y-0.5 pl-2 border-l-2 border-indigo-200 text-[10px]">
                                     {ln.splitLines.map((sp, si) => (
@@ -3363,7 +3407,14 @@ export function QuickReportsHome({
                                   </div>
                                 )}
                               </td>
-                              <td className="py-1.5 px-2 whitespace-nowrap font-medium text-slate-700">{ln.voucherType}</td>
+                              <td className="py-1.5 px-2 whitespace-nowrap font-medium text-slate-700">
+                                <span>{ln.voucherType}</span>
+                                {isRec && (
+                                  <span className="ml-1.5 inline-flex items-center rounded-full border border-emerald-400 bg-emerald-600 px-1.5 py-0 text-[9px] font-bold text-white">
+                                    ✓ Reconciled
+                                  </span>
+                                )}
+                              </td>
                               <td className="py-1.5 px-2 whitespace-nowrap font-mono text-slate-500">{ln.voucherNumber}</td>
                               <td className="py-1.5 px-2 text-right font-mono text-indigo-800 whitespace-nowrap">
                                 {isFxMode && rowIsFx ? (

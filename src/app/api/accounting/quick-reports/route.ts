@@ -1067,6 +1067,13 @@ export async function GET(request: Request) {
       const rawCurMode = (url.searchParams.get("currencyMode") || "INR").trim().toUpperCase();
       const currencyMode: "INR" | "FOREX" | "BOTH" =
         rawCurMode === "FOREX" || rawCurMode === "BOTH" ? rawCurMode : "INR";
+      const rawGstin = (url.searchParams.get("gstin") || "ALL").trim().toUpperCase();
+      const gstinFilter =
+        rawGstin === "UNREG"
+          ? "UNREG"
+          : FULL_GSTIN_REGEX.test(rawGstin)
+            ? rawGstin
+            : "ALL";
       const stmtSearch = (url.searchParams.get("search") || "").trim();
       const requestedIds = Array.from(
         new Set(
@@ -1101,6 +1108,13 @@ export async function GET(request: Request) {
         vTypeFilter && vTypeFilter !== "ALL"
           ? sql`v.voucher_type = ${vTypeFilter}`
           : sql`TRUE`;
+      const effGstinExpr = sql`UPPER(TRIM(COALESCE(v.party_gstin, '')))`;
+      const gstinCond =
+        gstinFilter === "UNREG"
+          ? sql`LENGTH(${effGstinExpr}) <> 15`
+          : gstinFilter !== "ALL"
+            ? sql`${effGstinExpr} = ${gstinFilter}`
+            : sql`TRUE`;
       const fxCond =
         currencyFilter === "INR"
           ? sql`${effCurExpr} = 'INR'`
@@ -1140,7 +1154,7 @@ export async function GET(request: Request) {
         if (sp?.max_date) effTo = String(sp.max_date);
       }
 
-      const [accRes, opRes, fxCurRes, totRes, vTypeCountsRes, monthlyRes, linesRes] = await Promise.all([
+      const [accRes, opRes, fxCurRes, totRes, vTypeCountsRes, gstinCountsRes, monthlyRes, linesRes] = await Promise.all([
         db.execute(sql`
           SELECT a.id, a.name, a.gl_code, a.account_group, a.sub_group,
                  COALESCE(NULLIF(a.parent_group_name,''), a.sub_group, a.account_group) AS parent_group_name,
@@ -1206,6 +1220,7 @@ export async function GET(request: Request) {
             AND v.posting_date >= ${effFrom}
             AND v.posting_date <= ${effTo}
             AND ${vTypeCond}
+            AND ${gstinCond}
             AND ${fxCond}
             AND ${stmtSearchCond}
         `),
@@ -1222,9 +1237,31 @@ export async function GET(request: Request) {
             AND ${vchEntCond}
             AND v.posting_date >= ${effFrom}
             AND v.posting_date <= ${effTo}
+            AND ${gstinCond}
             AND ${fxCond}
             AND ${stmtSearchCond}
           GROUP BY 1
+        `),
+        db.execute(sql`
+          SELECT
+            CASE WHEN LENGTH(${effGstinExpr}) = 15 THEN ${effGstinExpr} ELSE 'UNREG' END AS gstin_key,
+            COUNT(*)::int AS cnt,
+            COALESCE(SUM(jl.debit::numeric), 0)::numeric AS dr,
+            COALESCE(SUM(jl.credit::numeric), 0)::numeric AS cr
+          FROM journal_lines jl
+          JOIN vouchers v ON v.id = jl.voucher_id
+          WHERE jl.tenant_id = ${tenantId}::uuid
+            AND v.tenant_id = ${tenantId}::uuid
+            AND jl.account_id ${accIdInSql}
+            AND ${statusCond}
+            AND ${vchEntCond}
+            AND v.posting_date >= ${effFrom}
+            AND v.posting_date <= ${effTo}
+            AND ${vTypeCond}
+            AND ${fxCond}
+            AND ${stmtSearchCond}
+          GROUP BY 1
+          ORDER BY cnt DESC, gstin_key ASC
         `),
         isExport
           ? Promise.resolve([])
@@ -1246,6 +1283,7 @@ export async function GET(request: Request) {
                 AND v.posting_date >= ${effFrom}
                 AND v.posting_date <= ${effTo}
                 AND ${vTypeCond}
+                AND ${gstinCond}
                 AND ${fxCond}
                 AND ${stmtSearchCond}
               GROUP BY 1
@@ -1261,6 +1299,8 @@ export async function GET(request: Request) {
               v.voucher_number,
               v.voucher_type,
               v.party_name,
+              ${effGstinExpr} AS party_gstin,
+              COALESCE(UPPER(TRIM(v.gst_recon_status)), '') AS gst_recon_status,
               e.company_code AS entity_code,
               COALESCE(NULLIF(v.narration,''), NULLIF(jl.description,''), '') AS narration,
               ${effCurExpr} AS currency_code,
@@ -1282,6 +1322,7 @@ export async function GET(request: Request) {
               AND v.posting_date >= ${effFrom}
               AND v.posting_date <= ${effTo}
               AND ${vTypeCond}
+              AND ${gstinCond}
               AND ${fxCond}
               AND ${stmtSearchCond}
           )
@@ -1308,6 +1349,25 @@ export async function GET(request: Request) {
         if (vt && cnt > 0) {
           voucherTypeCounts[vt] = (voucherTypeCounts[vt] || 0) + cnt;
           allTypesCount += cnt;
+        }
+      }
+      const availableGstins: Array<{ gstin: string; count: number; debit: number; credit: number }> = [];
+      let unregGstinCount = 0;
+      let allGstinsCount = 0;
+      for (const gr of rowsOf(gstinCountsRes)) {
+        const gk = String(gr.gstin_key || "").trim().toUpperCase();
+        const cnt = Number(gr.cnt || 0);
+        if (cnt <= 0) continue;
+        allGstinsCount += cnt;
+        if (gk === "UNREG" || gk.length !== 15) {
+          unregGstinCount += cnt;
+        } else {
+          availableGstins.push({
+            gstin: gk,
+            count: cnt,
+            debit: Number(gr.dr || 0),
+            credit: Number(gr.cr || 0),
+          });
         }
       }
       const pageRows = rowsOf(linesRes);
@@ -1448,6 +1508,8 @@ export async function GET(request: Request) {
           voucherNumber: String(r.voucher_number || ""),
           voucherType: String(r.voucher_type || ""),
           partyName: String(r.party_name || ""),
+          partyGstin: String(r.party_gstin || ""),
+          gstReconStatus: String(r.gst_recon_status || ""),
           entityCode: String(r.entity_code || ""),
           particulars: splits[0]?.accountName || String(r.party_name || r.voucher_type || ""),
           narration: String(r.narration || ""),
@@ -1583,6 +1645,10 @@ export async function GET(request: Request) {
         mode: "ledger_statement",
         isCombined,
         detailed,
+        gstinFilter,
+        availableGstins,
+        unregGstinCount,
+        allGstinsCount,
         currencyFilter,
         currencyMode,
         availableCurrencies,

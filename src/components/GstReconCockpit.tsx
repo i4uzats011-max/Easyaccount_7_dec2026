@@ -293,6 +293,7 @@ export function GstReconCockpit({
     controlledReturnType ?? initialReturnType
   );
   const [showInlineFilters, setShowInlineFilters] = useState(false);
+  const [showEmptySections, setShowEmptySections] = useState(false);
 
   useEffect(() => {
     if (controlledReturnType && controlledReturnType !== returnType) {
@@ -300,7 +301,7 @@ export function GstReconCockpit({
       setSectionFilter("ALL");
       setCategoryFilter("ALL");
       setBucketFilter("ALL");
-      setReconStage("periods");
+      setReconStage("summary");
       setSearchQuery("");
       setShowInlineFilters(false);
     }
@@ -312,7 +313,7 @@ export function GstReconCockpit({
   const [categoryFilter, setCategoryFilter] = useState<MismatchCategory | "ALL">("ALL");
   const [partySortMode, setPartySortMode] = useState<"MISMATCH" | "VARIANCE" | "TAX" | "NAME">("MISMATCH");
   const [sectionFilter, setSectionFilter] = useState<string>("ALL");
-  const [reconStage, setReconStage] = useState<"periods" | "summary" | "party" | "voucher">("periods");
+  const [reconStage, setReconStage] = useState<"periods" | "summary" | "party" | "voucher">("summary");
   const [periodFilter, setPeriodFilter] = useState<string>("ALL");
   const [allPeriodsMode, setAllPeriodsMode] = useState(false);
   const [customFrom, setCustomFrom] = useState<string | null>(null);
@@ -2053,12 +2054,12 @@ export function GstReconCockpit({
         <div className="bg-white border border-slate-300 rounded-xl shadow-sm overflow-hidden">
           <div className="bg-[#1c1f2e] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-              <button type="button" onClick={() => { setReconStage("periods"); setSectionFilter("ALL"); setCategoryFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); }} className={`font-bold hover:underline ${reconStage === "periods" ? "text-amber-300" : "text-indigo-200"}`}>
-                {returnType} — Period-Wise ({periodMatrix.length})
+              <button type="button" onClick={() => { setReconStage("summary"); setPeriodFilter("ALL"); setSectionFilter("ALL"); setCategoryFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); }} className={`font-bold hover:underline ${reconStage === "summary" ? "text-amber-300" : "text-indigo-200"}`}>
+                {returnType} — Section-Wise ({periodFilter === "ALL" ? activePeriodLabel : mmYyyyToLabel(periodFilter)})
               </button>
               <span className="text-slate-400">›</span>
-              <button type="button" onClick={() => { setReconStage("summary"); setSectionFilter("ALL"); setCategoryFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); }} className={`font-bold hover:underline ${reconStage === "summary" ? "text-white" : "text-indigo-200"}`}>
-                Summary ({periodFilter === "ALL" ? "All" : mmYyyyToLabel(periodFilter)})
+              <button type="button" onClick={() => { setReconStage("periods"); setSectionFilter("ALL"); setCategoryFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); }} className={`font-semibold hover:underline ${reconStage === "periods" ? "text-white" : "text-indigo-200"}`}>
+                Months ({periodMatrix.length})
               </button>
               {activeSectionObj && (
                 <>
@@ -2083,6 +2084,7 @@ export function GstReconCockpit({
                 onClick={() => {
                   setAllPeriodsMode((prev) => !prev);
                   setPeriodFilter("ALL");
+                  setReconStage("summary");
                 }}
                 className={`rounded px-2 py-1 font-bold border transition ${allPeriodsMode ? "bg-sky-400 text-slate-950 border-sky-300" : "bg-white/10 text-sky-200 border-white/20 hover:bg-white/20"}`}
                 title="Load and reconcile ALL records across every month & year in the database"
@@ -2140,10 +2142,10 @@ export function GstReconCockpit({
           <div className="bg-slate-50 border-b border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <div className="flex flex-wrap items-center gap-1">
               {([
-                ["periods", `1. Periods (${periodMatrix.length})`],
-                ["summary", "2. Section-Wise"],
-                ["party", "3. Party-wise"],
-                ["voucher", `4. Vouchers (${periodScopedRows.length})`],
+                ["summary", "1. Section-Wise (Period)"],
+                ["party", "2. Party-wise"],
+                ["voucher", `3. Vouchers (${periodScopedRows.length})`],
+                ["periods", `4. Month-Wise & Sync (${periodMatrix.length})`],
               ] as const).map(([st, lbl]) => (
                 <button
                   key={st}
@@ -2161,10 +2163,10 @@ export function GstReconCockpit({
               {periodFilter !== "ALL" && (
                 <button
                   type="button"
-                  onClick={() => { setPeriodFilter("ALL"); setReconStage("periods"); }}
+                  onClick={() => { setPeriodFilter("ALL"); setReconStage("summary"); }}
                   className="ml-1 rounded-full border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-0.5 text-[10.5px] font-bold text-[#4c3cce]"
                 >
-                  × Clear Period ({mmYyyyToLabel(periodFilter)})
+                  × Whole Period ({mmYyyyToLabel(periodFilter)})
                 </button>
               )}
             </div>
@@ -2207,7 +2209,7 @@ export function GstReconCockpit({
               <input
                 type="date"
                 value={customFromDraft}
-                onChange={(e) => setCustomFromDraft(e.target.value)}
+                onChange={(e) => { if (e.target.value) setCustomFromDraft(e.target.value); }}
                 aria-label="Custom reconciliation start date"
                 className="rounded border border-indigo-300 bg-white px-2 py-0.5 font-mono text-[10.5px] font-semibold"
               />
@@ -2215,7 +2217,7 @@ export function GstReconCockpit({
               <input
                 type="date"
                 value={customToDraft}
-                onChange={(e) => setCustomToDraft(e.target.value)}
+                onChange={(e) => { if (e.target.value) setCustomToDraft(e.target.value); }}
                 aria-label="Custom reconciliation end date"
                 className="rounded border border-indigo-300 bg-white px-2 py-0.5 font-mono text-[10.5px] font-semibold"
               />
@@ -2231,6 +2233,7 @@ export function GstReconCockpit({
                   setCustomTo(t);
                   setCustomFromDraft(f);
                   setCustomToDraft(t);
+                  setReconStage("summary");
                 }}
                 className="rounded bg-[#4c3cce] hover:bg-[#3f31b8] px-2.5 py-0.5 font-bold text-white"
               >
@@ -2266,6 +2269,7 @@ export function GstReconCockpit({
                         setCustomTo(p.t);
                         setCustomFromDraft(p.f);
                         setCustomToDraft(p.t);
+                        setReconStage("summary");
                       }}
                       className={`rounded border px-2 py-0.5 font-semibold transition ${
                         active
@@ -2386,7 +2390,7 @@ export function GstReconCockpit({
                           <div className="text-sky-700 italic text-[10.5px]">₹{fmtInr(pm.portalTax)}</div>
                         </td>
                         <td className={`px-2.5 py-2 text-right font-mono font-bold whitespace-nowrap ${diffClass}`}>
-                          {hasData ? `₹${fmtInr(pm.diffTax)}` : "—"}
+                          {hasData ? `₹${fmtInr(Math.abs(pm.diffTax) < 0.005 ? 0 : pm.diffTax)}` : "—"}
                         </td>
                         <td className="px-3 py-2 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                           <div className="inline-flex items-center gap-1">
@@ -2521,6 +2525,23 @@ export function GstReconCockpit({
                   })}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {reconStage === "summary" && (() => {
+                    const emptyCount = sectionMatrix.filter((s) => s.booksCount === 0 && s.portalCount === 0).length;
+                    if (emptyCount === 0) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setShowEmptySections((v) => !v)}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 font-semibold transition ${
+                          showEmptySections
+                            ? "border-slate-500 bg-slate-700 text-white"
+                            : "border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
+                        }`}
+                      >
+                        {showEmptySections ? `Hide Empty (${emptyCount})` : `Show Empty (${emptyCount})`}
+                      </button>
+                    );
+                  })()}
                   <button
                     type="button"
                     onClick={() => setShowInlineFilters((v) => !v)}
@@ -2593,7 +2614,22 @@ export function GstReconCockpit({
           })()}
 
           {reconStage === "summary" && (
-            <div className="overflow-x-auto border border-slate-300 rounded-lg">
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-indigo-200 bg-indigo-50/50 px-3 py-1.5 text-[11px]">
+                <span className="font-bold text-slate-700">Whole Period ({activePeriodLabel}):</span>
+                <span className="font-mono text-slate-900">Books Tax <strong>₹{fmtInr(scopedSummary.booksTax)}</strong></span>
+                <span className="font-mono text-sky-800">Portal Tax <strong>₹{fmtInr(scopedSummary.portalTax)}</strong></span>
+                <span className={`font-mono font-bold ${Math.abs(scopedSummary.varianceTax) <= 1 ? "text-emerald-700" : "text-rose-700"}`}>
+                  Diff ₹{fmtInr(Math.abs(scopedSummary.varianceTax) < 0.005 ? 0 : scopedSummary.varianceTax)}
+                </span>
+                <span className="ml-auto flex flex-wrap items-center gap-2 font-mono text-[10.5px]">
+                  <span className="rounded-full bg-emerald-100 border border-emerald-300 px-2 py-0 text-emerald-900 font-bold">Matched {scopedSummary.matched}</span>
+                  {notMatchedTotal > 0 && <span className="rounded-full bg-rose-100 border border-rose-300 px-2 py-0 text-rose-900 font-bold">Mismatch {notMatchedTotal}</span>}
+                  {scopedSummary.onlyBooks > 0 && <span className="rounded-full bg-amber-100 border border-amber-300 px-2 py-0 text-amber-900 font-bold">Only Books {scopedSummary.onlyBooks}</span>}
+                  {scopedSummary.onlyPortal > 0 && <span className="rounded-full bg-sky-100 border border-sky-300 px-2 py-0 text-sky-900 font-bold">Only Portal {scopedSummary.onlyPortal}</span>}
+                </span>
+              </div>
+              <div className="overflow-x-auto border border-slate-300 rounded-lg">
               <table className="w-full text-[11.5px] text-left">
                 <thead className="bg-slate-100 text-slate-700 text-[10px] uppercase border-b border-slate-300">
                   <tr>
@@ -2611,7 +2647,9 @@ export function GstReconCockpit({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {sectionMatrix.map((sec) => {
+                  {sectionMatrix
+                    .filter((sec) => showEmptySections || sec.booksCount > 0 || sec.portalCount > 0 || sectionFilter === sec.code)
+                    .map((sec) => {
                     const hasData = sec.booksCount > 0 || sec.portalCount > 0;
                     return (
                       <tr key={sec.code} onClick={() => { setSectionFilter(sec.code); setBucketFilter("ALL"); setSearchQuery(""); setReconStage("party"); setRegisterViewMode("party"); }} className={`cursor-pointer align-top transition ${hasData ? "hover:bg-amber-50/70" : "opacity-55 hover:opacity-90 hover:bg-slate-50"}`} title="Click row for Party-wise Books vs Portal summary">
@@ -2684,6 +2722,7 @@ export function GstReconCockpit({
                   </tr>
                 </tfoot>
               </table>
+              </div>
             </div>
           )}
 
@@ -3061,16 +3100,25 @@ export function GstReconCockpit({
                             {g.heading} <span className="font-mono opacity-75">({items.length})</span>
                           </td>
                         </tr>,
-                        ...items.map((row) => (
-                          <tr key={row.id} className="hover:bg-indigo-50/40 align-top">
+                        ...items.map((row) => {
+                          const isReconciled = row.bucket === "RECONCILED";
+                          return (
+                          <tr key={row.id} className={`${isReconciled ? "bg-emerald-50/55 hover:bg-emerald-100/60" : "hover:bg-indigo-50/40"} align-top`}>
                             <td className="px-2.5 py-1.5 font-mono text-[11px] whitespace-nowrap">
-                              <div className="text-slate-900">{row.invoiceDate || "—"}</div>
+                              <div className={isReconciled ? "text-emerald-950 font-semibold" : "text-slate-900"}>{row.invoiceDate || "—"}</div>
                               {row.source === "BOTH" && (
                                 <div className="text-sky-700 italic text-[10px]">{row.portalPeriod || row.postingPeriod}</div>
                               )}
                             </td>
                             <td className="px-2.5 py-1.5">
-                              <div className="font-semibold text-slate-900">{row.partyName || "—"}</div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className={`font-semibold ${isReconciled ? "text-emerald-950" : "text-slate-900"}`}>{row.partyName || "—"}</span>
+                                {isReconciled && (
+                                  <span className="inline-flex items-center rounded-full border border-emerald-400 bg-emerald-600 px-2 py-0 text-[9.5px] font-bold text-white shadow-xs">
+                                    ✓ Reconciled
+                                  </span>
+                                )}
+                              </div>
                               <div className="font-mono text-[10px] text-slate-500">{row.partyGstin || "—"}</div>
                               {row.reason && row.bucket !== "RECONCILED" && (
                                 <div className="mt-0.5 space-y-0.5">
@@ -3111,6 +3159,11 @@ export function GstReconCockpit({
                             </td>
                             <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
                               <div className="inline-flex flex-wrap justify-end items-center gap-1">
+                                {isReconciled && (
+                                  <span className="rounded-full border border-emerald-300 bg-emerald-100 px-2 py-0.5 text-[9.5px] font-bold text-emerald-800">
+                                    ✓ Reconciled
+                                  </span>
+                                )}
                                 {(row.bucket === "UNCERTAIN" || row.bucket === "MASTER_CONFLICT") && row.voucherId && (
                                   <button
                                     type="button"
@@ -3147,7 +3200,8 @@ export function GstReconCockpit({
                               </div>
                             </td>
                           </tr>
-                        )),
+                          );
+                        }),
                       ];
                     });
                   })()
