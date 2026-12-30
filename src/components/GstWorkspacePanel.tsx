@@ -848,8 +848,12 @@ export function GstWorkspacePanel({
     const b2clMap = new Map<string, Array<Record<string, unknown>>>();
     const b2csMap = new Map<string, { sply_ty: "INTER" | "INTRA"; pos: string; rt: number; txval: number; iamt?: number; camt?: number; samt?: number; csamt: number }>();
     const cdnrMap = new Map<string, Array<Record<string, unknown>>>();
+    const cdnurList: Array<Record<string, unknown>> = [];
     const expWpay: Array<Record<string, unknown>> = [];
     const expWopay: Array<Record<string, unknown>> = [];
+    let nilInterReg = 0, nilIntraReg = 0, nilInterUnreg = 0, nilIntraUnreg = 0;
+    let exptInterReg = 0, exptIntraReg = 0, exptInterUnreg = 0, exptIntraUnreg = 0;
+    let ngsupInterReg = 0, ngsupIntraReg = 0, ngsupInterUnreg = 0, ngsupIntraUnreg = 0;
 
     for (const v of salesVouchers) {
       const sec = (v.gst_return_section || "").toUpperCase();
@@ -872,7 +876,7 @@ export function GstWorkspacePanel({
           idt,
           val,
           sbpcode: (v.port_code || "").toUpperCase(),
-          sbnum: v.bill_of_lading_no || v.bill_of_entry_no || v.voucher_number,
+          sbnum: v.shipping_bill_no || v.bill_of_lading_no || v.bill_of_entry_no || v.voucher_number,
           sbdt: toPortalDate(v.bill_of_lading_date || v.bill_of_entry_date || v.posting_date),
           itms: [{ txval, rt: gAmt > 0 ? rt : 0, iamt: gAmt, csamt: 0 }],
         };
@@ -882,9 +886,33 @@ export function GstWorkspacePanel({
       }
       const g = (v.party_gstin || "").trim().toUpperCase();
       const pos = resolvePos(v, g);
+      const isInter = Boolean(ownState && pos && ownState !== pos);
+      const txOnly = r2(Number(v.taxable_amount || 0));
+      const gstOnly = r2(Number(v.gst_amount || 0));
+      if (gstOnly === 0 && txOnly > 0 && /NIL|EXEMPT|NON/i.test(sec)) {
+        const isReg = g.length === 15;
+        if (sec.includes("NON")) {
+          if (isInter && isReg) ngsupInterReg = r2(ngsupInterReg + txOnly);
+          else if (!isInter && isReg) ngsupIntraReg = r2(ngsupIntraReg + txOnly);
+          else if (isInter) ngsupInterUnreg = r2(ngsupInterUnreg + txOnly);
+          else ngsupIntraUnreg = r2(ngsupIntraUnreg + txOnly);
+        } else if (sec.includes("EXEMPT")) {
+          if (isInter && isReg) exptInterReg = r2(exptInterReg + txOnly);
+          else if (!isInter && isReg) exptIntraReg = r2(exptIntraReg + txOnly);
+          else if (isInter) exptInterUnreg = r2(exptInterUnreg + txOnly);
+          else exptIntraUnreg = r2(exptIntraUnreg + txOnly);
+        } else {
+          if (isInter && isReg) nilInterReg = r2(nilInterReg + txOnly);
+          else if (!isInter && isReg) nilIntraReg = r2(nilIntraReg + txOnly);
+          else if (isInter) nilInterUnreg = r2(nilInterUnreg + txOnly);
+          else nilIntraUnreg = r2(nilIntraUnreg + txOnly);
+        }
+        continue;
+      }
       const itms = buildItm(v, pos);
       const det = itms[0].itm_det as { rt: number; txval: number; iamt?: number; camt?: number; samt?: number; csamt: number };
       if (g.length === 15) {
+        const invTyp = sec === "SEZWP" ? "SEWP" : sec === "SEZWOP" ? "SEWOP" : sec === "DE" || sec === "DEEMED" ? "DE" : "R";
         const list = b2bMap.get(g) ?? [];
         list.push({
           inum: v.voucher_number,
@@ -892,7 +920,7 @@ export function GstWorkspacePanel({
           val,
           pos,
           rchrg: v.is_rcm ? "Y" : "N",
-          inv_typ: "R",
+          inv_typ: invTyp,
           itms,
         });
         b2bMap.set(g, list);
@@ -919,10 +947,9 @@ export function GstWorkspacePanel({
       if (n.voucher_type !== "CREDIT_NOTE" && !(n.voucher_type === "DEBIT_NOTE" && (n as { note_direction?: string }).note_direction === "OUTWARD")) continue;
       if ((n.gst_return_section || "").toUpperCase() === "EXCLUDED") continue;
       const g = (n.party_gstin || "").trim().toUpperCase();
-      if (g.length !== 15) continue;
       const pos = resolvePos(n, g);
-      const list = cdnrMap.get(g) ?? [];
-      list.push({
+      const itms = buildItm(n, pos);
+      const ntObj = {
         nt_num: n.voucher_number,
         nt_dt: toPortalDate(n.posting_date || n.supplier_invoice_date),
         ntty: n.voucher_type === "CREDIT_NOTE" ? "C" : "D",
@@ -930,13 +957,37 @@ export function GstWorkspacePanel({
         pos,
         rchrg: n.is_rcm ? "Y" : "N",
         inv_typ: "R",
-        itms: buildItm(n, pos),
-      });
-      cdnrMap.set(g, list);
+        itms,
+      };
+      if (g.length === 15) {
+        const list = cdnrMap.get(g) ?? [];
+        list.push(ntObj);
+        cdnrMap.set(g, list);
+      } else {
+        cdnurList.push({ typ: ownState && pos && ownState !== pos ? "B2CL" : "EXPWOP", nt_num: ntObj.nt_num, nt_dt: ntObj.nt_dt, ntty: ntObj.ntty, val: ntObj.val, pos: ntObj.pos, itms: ntObj.itms });
+      }
     }
 
     const b2b = Array.from(b2bMap.entries()).map(([ctin, inv]) => ({ ctin, inv }));
     const cdnr = Array.from(cdnrMap.entries()).map(([ctin, nt]) => ({ ctin, nt }));
+    const hasNil =
+      nilInterReg + nilIntraReg + nilInterUnreg + nilIntraUnreg +
+      exptInterReg + exptIntraReg + exptInterUnreg + exptIntraUnreg +
+      ngsupInterReg + ngsupIntraReg + ngsupInterUnreg + ngsupIntraUnreg > 0;
+    const nilInv = [
+      { sply_ty: "INTRB2B", nil_amt: nilIntraReg, expt_amt: exptIntraReg, ngsup_amt: ngsupIntraReg },
+      { sply_ty: "INTRAB2C", nil_amt: nilIntraUnreg, expt_amt: exptIntraUnreg, ngsup_amt: ngsupIntraUnreg },
+      { sply_ty: "INTERB2B", nil_amt: nilInterReg, expt_amt: exptInterReg, ngsup_amt: ngsupInterReg },
+      { sply_ty: "INTERB2C", nil_amt: nilInterUnreg, expt_amt: exptInterUnreg, ngsup_amt: ngsupInterUnreg },
+    ];
+    const docNums = salesVouchers.map((v) => v.voucher_number).filter(Boolean).sort();
+    const docCancelled = allEntityPeriodVouchers.filter((v) => v.voucher_type === "SALES" && v.status === "CANCELLED").length;
+    const docIssue = docNums.length > 0 ? {
+      doc_det: [{
+        doc_num: 1,
+        docs: [{ num: 1, from: docNums[0], to: docNums[docNums.length - 1], totnum: docNums.length + docCancelled, cancel: docCancelled, net_issue: docNums.length }],
+      }],
+    } : undefined;
     // Strict GST Portal Offline Tool GST3.2 JSON schema (directly uploadable on gst.gov.in)
     if (iffMode) {
       return {
@@ -957,6 +1008,7 @@ export function GstWorkspacePanel({
       ...(b2clMap.size > 0 ? { b2cl: Array.from(b2clMap.entries()).map(([pos, inv]) => ({ pos, inv })) } : {}),
       ...(b2csMap.size > 0 ? { b2cs: Array.from(b2csMap.values()) } : {}),
       ...(cdnr.length > 0 ? { cdnr } : {}),
+      ...(cdnurList.length > 0 ? { cdnur: cdnurList } : {}),
       ...(expWpay.length > 0 || expWopay.length > 0
         ? {
             exp: [
@@ -965,9 +1017,11 @@ export function GstWorkspacePanel({
             ],
           }
         : {}),
+      ...(hasNil ? { nil: { inv: nilInv } } : {}),
       ...(compStats.hsnSummary.length > 0 ? { hsn: { data: compStats.hsnSummary } } : {}),
+      ...(docIssue ? { doc_issue: docIssue } : {}),
     };
-  }, [salesVouchers, entityVouchers, currentEntity, retPeriod, iffMode, compStats]);
+  }, [salesVouchers, entityVouchers, allEntityPeriodVouchers, currentEntity, retPeriod, iffMode, compStats]);
 
   async function callGsp(action: string, extra?: Record<string, unknown>) {
     if (!currentEntity) return null;

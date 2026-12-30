@@ -300,13 +300,13 @@ export function GstGstr1FilingWorkbench({
         }
       }
 
-      // 7) Credit / Debit Note without GSTIN (dropped from Table 9B CDNR!)
+      // 7) Credit / Debit Note without GSTIN (routed to Table 9B-UR CDNUR)
       if (isNote && partyG.length !== 15 && !isExp) {
         issues.push({
           id: `cdn_${v.id}`,
-          severity: "BLOCKER",
+          severity: "INFO",
           code: "MISSING_CDN_GSTIN",
-          badge: "Dropped from CDNR (9B)",
+          badge: "Routed to CDNUR (9B-UR)",
           voucherId: v.id,
           voucherNumber: v.voucher_number,
           voucherType: v.voucher_type,
@@ -315,9 +315,9 @@ export function GstGstr1FilingWorkbench({
           partyGstin: partyG || "NONE",
           taxable: tx,
           gst: tax,
-          excludedFromJson: true,
-          reason: "Unregistered Credit/Debit Note lacks 15-char GSTIN so it is skipped from Table 9B CDNR (must go in 9B-UR CDNUR or B2CS).",
-          fixHint: "Add customer GSTIN if B2B, or report adjustment under CDNUR / B2CS.",
+          excludedFromJson: false,
+          reason: "Unregistered Credit/Debit Note lacks 15-char GSTIN — automatically placed into Table 9B-UR (CDNUR) instead of 9B (CDNR).",
+          fixHint: "Add customer GSTIN if this note belongs to a registered B2B party (9B CDNR).",
         });
       }
 
@@ -443,6 +443,19 @@ export function GstGstr1FilingWorkbench({
           }
         }
       }
+      const cdnur = Array.isArray(payload.cdnur) ? (payload.cdnur as Array<{ ntty?: string; itms?: Array<{ itm_det?: Record<string, number> }> }>) : [];
+      for (const nt of cdnur) {
+        const sign = nt.ntty === "C" ? -1 : 1;
+        for (const it of nt.itms || []) {
+          const d = it.itm_det || {};
+          tx += sign * Number(d.txval || 0);
+          gx += sign * (Number(d.iamt || 0) + Number(d.camt || 0) + Number(d.samt || 0) + Number(d.csamt || 0));
+        }
+      }
+      const nilObj = payload.nil && typeof payload.nil === "object" ? (payload.nil as { inv?: Array<Record<string, number>> }) : null;
+      for (const row of nilObj?.inv || []) {
+        tx += Number(row.nil_amt || 0) + Number(row.expt_amt || 0) + Number(row.ngsup_amt || 0);
+      }
       return { tx: r2(tx), gx: r2(gx) };
     };
 
@@ -469,7 +482,7 @@ export function GstGstr1FilingWorkbench({
     };
   }, [allPeriodVouchers, jsonPayload, mode, iffMode]);
 
-  // Official GSTN sequential table-by-table buckets for Filing Preview
+  // Official GSTN sequential ALL-18 table-by-table buckets for Filing Preview
   const tableBuckets = useMemo<TableBucket[]>(() => {
     const map = new Map<string, TableBucket>();
     const def = (code: string, title: string): TableBucket => {
@@ -480,10 +493,18 @@ export function GstGstr1FilingWorkbench({
     def("4B", "4B — B2B Supplies (Reverse Charge / RCM)");
     def("5", "5 — B2C (Large) Inter-State Invoices");
     def("6A", "6A — Exports (With / Without Payment of Tax)");
+    def("6B", "6B — Supplies to SEZ Units / Developers (SEWP / SEWOP)");
+    def("6C", "6C — Deemed Exports (DE)");
     def("7", "7 — B2C (Others / Small) Consolidated");
     def("8", "8 — Nil Rated, Exempted & Non-GST Supplies");
+    def("9A", "9A — Amended B2B / B2CL / Export Invoices (B2BA / B2CLA / EXPA)");
     def("9B", "9B — Credit / Debit Notes (Registered — CDNR)");
     def("9B_UR", "9B-UR — Credit / Debit Notes (Unregistered — CDNUR)");
+    def("9C", "9C — Amended Credit / Debit Notes (CDNRA / CDNURA)");
+    def("10", "10 — Amended B2C (Others) (B2CSA)");
+    def("11A", "11A — Tax Liability on Advances Received (AT)");
+    def("11B", "11B — Adjustment of Advances (TXPD)");
+    def("14_15", "14 / 15 — Supplies Through E-Commerce Operators (ECO / Sec 9(5))");
 
     const add = (code: string, v: Voucher) => {
       const b = map.get(code)!;
@@ -495,7 +516,36 @@ export function GstGstr1FilingWorkbench({
     };
 
     for (const v of salesVouchers) {
-      if ((v.gst_return_section || "").toUpperCase() === "EXCLUDED") continue;
+      const sec = (v.gst_return_section || "").toUpperCase();
+      if (sec === "EXCLUDED") continue;
+      if (sec === "SEZWP" || sec === "SEZWOP" || sec === "SEZ") {
+        add("6B", v);
+        continue;
+      }
+      if (sec === "DE" || sec === "DEEMED") {
+        add("6C", v);
+        continue;
+      }
+      if (sec === "B2BA" || sec === "B2CLA" || sec === "EXPA" || /amend/i.test(sec)) {
+        add("9A", v);
+        continue;
+      }
+      if (sec === "B2CSA") {
+        add("10", v);
+        continue;
+      }
+      if (sec === "AT") {
+        add("11A", v);
+        continue;
+      }
+      if (sec === "TXPD") {
+        add("11B", v);
+        continue;
+      }
+      if (sec === "ECO" || sec === "SUPECO" || sec === "ECOM") {
+        add("14_15", v);
+        continue;
+      }
       if (isExportVoucher(v)) {
         add("6A", v);
         continue;
@@ -507,7 +557,7 @@ export function GstGstr1FilingWorkbench({
       }
       const tx = Number(v.taxable_amount || 0);
       const gst = Number(v.gst_amount || 0);
-      if (gst === 0 && tx > 0 && /NIL|EXEMPT|NON/i.test(v.gst_return_section || "")) {
+      if (gst === 0 && tx > 0 && /NIL|EXEMPT|NON/i.test(sec)) {
         add("8", v);
         continue;
       }
@@ -521,8 +571,14 @@ export function GstGstr1FilingWorkbench({
     }
 
     for (const n of allPeriodVouchers) {
-      if (n.status !== "POSTED" || (n.gst_return_section || "").toUpperCase() === "EXCLUDED") continue;
+      if (n.status !== "POSTED") continue;
+      const sec = (n.gst_return_section || "").toUpperCase();
+      if (sec === "EXCLUDED") continue;
       if (n.voucher_type !== "CREDIT_NOTE" && !(n.voucher_type === "DEBIT_NOTE" && isOutwardType(n))) continue;
+      if (sec === "CDNRA" || sec === "CDNURA" || /amend/i.test(sec)) {
+        add("9C", n);
+        continue;
+      }
       const g = (n.party_gstin || "").trim().toUpperCase();
       add(g.length === 15 ? "9B" : "9B_UR", n);
     }
@@ -543,7 +599,11 @@ export function GstGstr1FilingWorkbench({
       return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d.split("-").reverse().join("-") : d;
     };
     const b2b: Array<Record<string, unknown>> = [];
+    const b2cl: Array<Record<string, unknown>> = [];
+    const b2cs: Array<Record<string, unknown>> = [];
+    const exp: Array<Record<string, unknown>> = [];
     const cdnr: Array<Record<string, unknown>> = [];
+    const cdnur: Array<Record<string, unknown>> = [];
     let deltaTx = 0;
     let deltaGst = 0;
     for (const v of gstr1aPool) {
@@ -555,24 +615,42 @@ export function GstGstr1FilingWorkbench({
       deltaGst += sign * gst;
       const pos = String(v.place_of_supply || "").trim().slice(0, 2) || g.slice(0, 2) || ownState || "07";
       const rt = tx > 0 ? Math.round((gst / tx) * 100) : 0;
-      const isInter = Number(v.igst_amount || 0) > 0 || (ownState && pos !== ownState);
+      const isInter = Number(v.igst_amount || 0) > 0 || Boolean(ownState && pos !== ownState);
       const itmDet = isInter
         ? { rt, txval: tx, iamt: Number(v.igst_amount || gst), csamt: Number(v.cess_amount || 0) }
         : { rt, txval: tx, camt: Number(v.cgst_amount || r2(gst / 2)), samt: Number(v.sgst_amount || r2(gst - r2(gst / 2))), csamt: Number(v.cess_amount || 0) };
       if (v.voucher_type === "CREDIT_NOTE" || v.voucher_type === "DEBIT_NOTE") {
-        if (g.length === 15) {
-          cdnr.push({ ctin: g, nt: [{ nt_num: v.voucher_number, nt_dt: toPortalDate(v.posting_date), ntty: v.voucher_type === "CREDIT_NOTE" ? "C" : "D", val: r2(Number(v.total_amount || 0)), pos, rchrg: v.is_rcm ? "Y" : "N", inv_typ: "R", itms: [{ num: 1, itm_det: itmDet }] }] });
-        }
+        const ntObj = { nt_num: v.voucher_number, nt_dt: toPortalDate(v.posting_date), ntty: v.voucher_type === "CREDIT_NOTE" ? "C" : "D", val: r2(Number(v.total_amount || 0)), pos, rchrg: v.is_rcm ? "Y" : "N", inv_typ: "R", itms: [{ num: 1, itm_det: itmDet }] };
+        if (g.length === 15) cdnr.push({ ctin: g, nt: [ntObj] });
+        else cdnur.push({ typ: isInter ? "B2CL" : "EXPWOP", ...ntObj });
+      } else if (isExportVoucher(v)) {
+        exp.push({ exp_typ: gst > 0 ? "WPAY" : "WOPAY", inv: [{ inum: v.voucher_number, idt: toPortalDate(v.posting_date), val: r2(Number(v.total_amount || 0)), sbpcode: (v.port_code || "").toUpperCase(), sbnum: v.shipping_bill_no || v.voucher_number, sbdt: toPortalDate(v.posting_date), itms: [{ txval: tx, rt: gst > 0 ? rt : 0, iamt: gst, csamt: 0 }] }] });
       } else if (g.length === 15) {
         b2b.push({ ctin: g, inv: [{ inum: v.voucher_number, idt: toPortalDate(v.posting_date), val: r2(Number(v.total_amount || 0)), pos, rchrg: v.is_rcm ? "Y" : "N", inv_typ: "R", itms: [{ num: 1, itm_det: itmDet }] }] });
+      } else if (isInter && Number(v.total_amount || 0) > ((v.posting_date || "") < "2024-11-01" ? 250000 : 100000)) {
+        b2cl.push({ pos, inv: [{ inum: v.voucher_number, idt: toPortalDate(v.posting_date), val: r2(Number(v.total_amount || 0)), itms: [{ num: 1, itm_det: itmDet }] }] });
+      } else {
+        b2cs.push({ sply_ty: isInter ? "INTER" : "INTRA", pos, ...itmDet });
       }
     }
     return {
-      payload: { gstin, fp: retPeriod, version: "GST3.2", form: "GSTR1A", b2b, ...(cdnr.length > 0 ? { cdnr } : {}) },
+      payload: {
+        gstin,
+        fp: retPeriod,
+        version: "GST3.2",
+        form: "GSTR1A",
+        ...(b2b.length > 0 ? { b2b } : {}),
+        ...(b2cl.length > 0 ? { b2cl } : {}),
+        ...(b2cs.length > 0 ? { b2cs } : {}),
+        ...(exp.length > 0 ? { exp } : {}),
+        ...(cdnr.length > 0 ? { cdnr } : {}),
+        ...(cdnur.length > 0 ? { cdnur } : {}),
+        ...(hsnSummary.length > 0 ? { hsn: { data: hsnSummary } } : {}),
+      },
       deltaTx: r2(deltaTx),
       deltaGst: r2(deltaGst),
     };
-  }, [gstr1aPool, gstin, retPeriod, ownState]);
+  }, [gstr1aPool, gstin, retPeriod, ownState, hsnSummary]);
 
   const visibleIssues = showOnlyExcluded ? preFilingAudit.issues.filter((i) => i.excludedFromJson) : preFilingAudit.issues;
 
@@ -881,7 +959,7 @@ export function GstGstr1FilingWorkbench({
         /* ==================== TABLE-BY-TABLE GSTR-1 PREVIEW (4A -> 13) ==================== */
         <div className="bg-white border border-slate-300 rounded-xl shadow-sm overflow-hidden">
           <div className="bg-[#1c1f2e] text-white px-4 py-2 flex items-center justify-between">
-            <span className="font-bold text-xs">Official Table-by-Table GSTR-1 Filing Preview (Tables 4A → 13)</span>
+            <span className="font-bold text-xs">Official Table-by-Table GSTR-1 Filing Preview (All 18 Tables: 4A → 15)</span>
             <span className="text-[10px] text-indigo-200">Click any table row to inspect exact invoices included</span>
           </div>
           <div className="overflow-x-auto">
@@ -957,24 +1035,71 @@ export function GstGstr1FilingWorkbench({
                   );
                 })}
                 <tr className="bg-slate-50/70">
-                  <td className="px-3 py-2 font-bold text-slate-900 flex items-center gap-1.5">
-                    <Layers className="h-3.5 w-3.5 text-[#4c3cce]" /> 12 — HSN-Wise Summary of Outward Supplies
+                  <td colSpan={6} className="p-0">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedTable(expandedTable === "12" ? null : "12")}
+                      className="w-full grid grid-cols-[1fr_70px_110px_100px_100px_100px] items-center px-3 py-2 text-left transition hover:bg-indigo-50/50"
+                    >
+                      <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                        {expandedTable === "12" ? <ChevronDown className="h-3.5 w-3.5 text-[#4c3cce]" /> : <ChevronRight className="h-3.5 w-3.5 text-slate-400" />}
+                        <Layers className="h-3.5 w-3.5 text-[#4c3cce]" /> 12 — HSN-Wise Summary of Outward Supplies
+                      </span>
+                      <span className="text-right font-mono font-bold">{hsnSummary.length}</span>
+                      <span className="text-right font-mono">₹{fmt(hsnSummary.reduce((s, h) => s + h.taxable, 0))}</span>
+                      <span className="text-right font-mono">₹{fmt(hsnSummary.reduce((s, h) => s + h.igst, 0))}</span>
+                      <span className="text-right font-mono">₹{fmt(hsnSummary.reduce((s, h) => s + h.cgst, 0))}</span>
+                      <span className="text-right font-mono">₹{fmt(hsnSummary.reduce((s, h) => s + h.sgst, 0))}</span>
+                    </button>
+                    {expandedTable === "12" && (
+                      <div className="bg-slate-50 border-t border-slate-200 px-4 py-2 overflow-x-auto">
+                        <table className="w-full text-[10.5px] font-mono">
+                          <thead className="text-[9px] uppercase text-slate-500 border-b border-slate-200">
+                            <tr><th className="py-1 text-left">HSN/SAC</th><th className="py-1 text-left font-sans">Type</th><th className="py-1 text-right">Count</th><th className="py-1 text-right">Taxable ₹</th><th className="py-1 text-right">IGST ₹</th><th className="py-1 text-right">CGST ₹</th><th className="py-1 text-right">SGST ₹</th></tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200/70">
+                            {hsnSummary.length === 0 ? (
+                              <tr><td colSpan={7} className="py-3 text-center font-sans text-slate-400">No HSN lines in period.</td></tr>
+                            ) : hsnSummary.map((h) => (
+                              <tr key={h.hsn}><td className="py-1 font-bold text-[#4c3cce]">{h.hsn}</td><td className="py-1 font-sans">{h.supplyClass}</td><td className="py-1 text-right">{h.count}</td><td className="py-1 text-right">₹{fmt(h.taxable)}</td><td className="py-1 text-right">₹{fmt(h.igst)}</td><td className="py-1 text-right">₹{fmt(h.cgst)}</td><td className="py-1 text-right">₹{fmt(h.sgst)}</td></tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </td>
-                  <td className="px-2.5 py-2 text-right font-mono font-bold">{hsnSummary.length}</td>
-                  <td className="px-2.5 py-2 text-right font-mono">₹{fmt(hsnSummary.reduce((s, h) => s + h.taxable, 0))}</td>
-                  <td className="px-2.5 py-2 text-right font-mono">₹{fmt(hsnSummary.reduce((s, h) => s + h.igst, 0))}</td>
-                  <td className="px-2.5 py-2 text-right font-mono">₹{fmt(hsnSummary.reduce((s, h) => s + h.cgst, 0))}</td>
-                  <td className="px-2.5 py-2 text-right font-mono">₹{fmt(hsnSummary.reduce((s, h) => s + h.sgst, 0))}</td>
                 </tr>
                 <tr className="bg-slate-50/70">
-                  <td className="px-3 py-2 font-bold text-slate-900 flex items-center gap-1.5">
-                    <Layers className="h-3.5 w-3.5 text-[#4c3cce]" /> 13 — Documents Issued (Cancelled / Serial Gap Audit)
-                  </td>
-                  <td className="px-2.5 py-2 text-right font-mono font-bold">{allPeriodVouchers.filter(isOutwardType).length}</td>
-                  <td colSpan={4} className="px-2.5 py-2 text-right font-semibold text-slate-600">
-                    {preFilingAudit.serialGaps > 0
-                      ? `⚠ ${preFilingAudit.serialGaps} serial gap(s) flagged in top report`
-                      : "✓ Continuous serial sequence"}
+                  <td colSpan={6} className="p-0">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedTable(expandedTable === "13" ? null : "13")}
+                      className="w-full grid grid-cols-[1fr_70px_410px] items-center px-3 py-2 text-left transition hover:bg-indigo-50/50"
+                    >
+                      <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                        {expandedTable === "13" ? <ChevronDown className="h-3.5 w-3.5 text-[#4c3cce]" /> : <ChevronRight className="h-3.5 w-3.5 text-slate-400" />}
+                        <Layers className="h-3.5 w-3.5 text-[#4c3cce]" /> 13 — Documents Issued (Cancelled / Serial Gap Audit)
+                      </span>
+                      <span className="text-right font-mono font-bold">{allPeriodVouchers.filter(isOutwardType).length}</span>
+                      <span className="text-right font-semibold text-slate-600">
+                        {preFilingAudit.serialGaps > 0
+                          ? `⚠ ${preFilingAudit.serialGaps} serial gap(s) flagged in top report`
+                          : "✓ Continuous serial sequence"}
+                      </span>
+                    </button>
+                    {expandedTable === "13" && (() => {
+                      const outDocs = allPeriodVouchers.filter(isOutwardType);
+                      const salesSeries = outDocs.filter((v) => v.voucher_type === "SALES").map((v) => v.voucher_number).sort();
+                      const cancelled = outDocs.filter((v) => v.status === "CANCELLED").length;
+                      const cnCount = outDocs.filter((v) => v.voucher_type === "CREDIT_NOTE").length;
+                      const dnCount = outDocs.filter((v) => v.voucher_type === "DEBIT_NOTE").length;
+                      return (
+                        <div className="bg-slate-50 border-t border-slate-200 px-4 py-2 font-mono text-[10.5px] space-y-1">
+                          <div>Sales Series: <strong>{salesSeries[0] || "—"}</strong> → <strong>{salesSeries[salesSeries.length - 1] || "—"}</strong> | Total: {salesSeries.length} | Cancelled: {cancelled} | Net Issued: {salesSeries.length - outDocs.filter((v) => v.voucher_type === "SALES" && v.status === "CANCELLED").length}</div>
+                          <div>Credit Notes: {cnCount} | Outward Debit Notes: {dnCount} | Missing Serial Gaps: {preFilingAudit.serialGaps}</div>
+                        </div>
+                      );
+                    })()}
                   </td>
                 </tr>
               </tbody>
