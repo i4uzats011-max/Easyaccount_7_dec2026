@@ -649,7 +649,7 @@ export function QuickBankEntryModal({
       const json = await res.json().catch(() => ({}));
       if (
         res.status === 409 &&
-        json.code === "DUPLICATE_PARTY_BILL_DIFF_DATE" &&
+        String(json.code || "").startsWith("DUPLICATE_") &&
         json.allowOverride === true &&
         !allowDuplicateBillDiffDate
       ) {

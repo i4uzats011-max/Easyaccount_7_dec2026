@@ -1555,8 +1555,8 @@ export async function POST(request: Request) {
         )
       );
 
-    // Rule A: SALES, CREDIT_NOTE, DEBIT_NOTE — NEVER allow duplicate voucher_number in same entity & FY
-    if (isOutwardUniqueNoType && voucherNumber.trim()) {
+    // Rule A: SALES, CREDIT_NOTE, DEBIT_NOTE — warn user on duplicate voucher_number; save if user confirms OK
+    if (isOutwardUniqueNoType && voucherNumber.trim() && !d.allowDuplicateBillDiffDate) {
       const normVchNo = voucherNumber.trim().toLowerCase();
       const dupVch = fyRows.find(
         (r) => r.voucher_type === d.voucherType && (r.voucher_number || "").trim().toLowerCase() === normVchNo
@@ -1564,8 +1564,9 @@ export async function POST(request: Request) {
       if (dupVch) {
         return NextResponse.json(
           {
-            error: `Duplicate ${d.voucherType.replace(/_/g, " ")} Number "${voucherNumber}" in FY (${inFyWindow.start} to ${inFyWindow.end}). Two ${d.voucherType.replace(/_/g, " ")} bills cannot share the same invoice number (already exists on ${dupVch.posting_date}${dupVch.party_name ? ` — ${dupVch.party_name}` : ""}).`,
+            error: `Duplicate ${d.voucherType.replace(/_/g, " ")} Number Warning: "${voucherNumber}" already exists in FY (${inFyWindow.start} to ${inFyWindow.end}) on ${dupVch.posting_date}${dupVch.party_name ? ` — ${dupVch.party_name}` : ""}. Click OK to save anyway.`,
             code: "DUPLICATE_VOUCHER_NUMBER",
+            allowOverride: true,
             field: "voucherNumber",
             fields: ["voucherNumber"],
             existingVoucher: {
@@ -1650,32 +1651,31 @@ export async function POST(request: Request) {
         dupWeights,
         0.62
       );
-      if (mlHit) {
+      // Layer 2: L2-Regularized ML Duplicate Classifier — notify user on match >=62%; save if user confirms OK
+      if (mlHit && !d.allowDuplicateBillDiffDate) {
         const pct = Math.round(mlHit.probability * 100);
-        const hardBlock = mlHit.probability >= 0.9;
-        if (hardBlock || !d.allowDuplicateBillDiffDate) {
-          return NextResponse.json(
-            {
-              error: hardBlock
-                ? `ML Duplicate BLOCKED (${pct}% confidence ≥ 90%): Matches ${mlHit.peer.voucher_type} ${mlHit.peer.voucher_number} (${mlHit.peer.party_name || "—"}, Dt ${mlHit.peer.posting_date}). Reasons: ${mlHit.reasons.join(", ")}. Entry cannot be saved.`
-                : `ML Duplicate Warning (${pct}% confidence): May duplicate ${mlHit.peer.voucher_type} ${mlHit.peer.voucher_number} (${mlHit.peer.party_name || "—"}, Dt ${mlHit.peer.posting_date}). Reasons: ${mlHit.reasons.join(", ")}. Confirm OK to save anyway.`,
-              code: hardBlock ? "DUPLICATE_ML_BLOCKED_90" : "DUPLICATE_ML_REVIEW",
-              ...(hardBlock ? {} : { allowOverride: true }),
-              mlConfidencePct: pct,
-              mlReasons: mlHit.reasons,
-              mlFeatures: mlHit.features,
-              field: cleanBoeNo ? "billOfEntryNo" : "supplierInvoiceNo",
-              fields: [cleanBoeNo ? "billOfEntryNo" : "supplierInvoiceNo", "partyName"],
-              existingVoucher: {
-                voucherNumber: mlHit.peer.voucher_number,
-                voucherType: mlHit.peer.voucher_type,
-                postingDate: mlHit.peer.posting_date,
-                partyName: mlHit.peer.party_name,
-              },
+        const highConf = mlHit.probability >= 0.9;
+        return NextResponse.json(
+          {
+            error: highConf
+              ? `Duplicate Entry Warning (${pct}% match): Matches ${mlHit.peer.voucher_type} ${mlHit.peer.voucher_number} (${mlHit.peer.party_name || "—"}, Dt ${mlHit.peer.posting_date}). Reasons: ${mlHit.reasons.join(", ")}. Click OK to save anyway.`
+              : `ML Duplicate Warning (${pct}% confidence): May duplicate ${mlHit.peer.voucher_type} ${mlHit.peer.voucher_number} (${mlHit.peer.party_name || "—"}, Dt ${mlHit.peer.posting_date}). Reasons: ${mlHit.reasons.join(", ")}. Click OK to save anyway.`,
+            code: highConf ? "DUPLICATE_ML_HIGH_CONF" : "DUPLICATE_ML_REVIEW",
+            allowOverride: true,
+            mlConfidencePct: pct,
+            mlReasons: mlHit.reasons,
+            mlFeatures: mlHit.features,
+            field: cleanBoeNo ? "billOfEntryNo" : "supplierInvoiceNo",
+            fields: [cleanBoeNo ? "billOfEntryNo" : "supplierInvoiceNo", "partyName"],
+            existingVoucher: {
+              voucherNumber: mlHit.peer.voucher_number,
+              voucherType: mlHit.peer.voucher_type,
+              postingDate: mlHit.peer.posting_date,
+              partyName: mlHit.peer.party_name,
             },
-            { status: 409 }
-          );
-        }
+          },
+          { status: 409 }
+        );
       }
     }
   }
@@ -3416,11 +3416,12 @@ export async function PATCH(request: Request) {
         const exactDup = matchingPeers.find(
           (r) => ((r.supplier_invoice_date || r.posting_date || "").slice(0, 10)) === targetBillDate
         );
-        if (exactDup) {
+        if (exactDup && !body.allowDuplicateBillDiffDate) {
           return NextResponse.json(
             {
-              error: `Duplicate Entry Blocked: Same Party "${checkPartyRaw}", Invoice/Bill No. "${effSuppBillNo}", and Date (${targetBillDate}) already entered on ${exactDup.voucher_type} ${exactDup.voucher_number}.`,
+              error: `Duplicate Entry Warning: Same Party "${checkPartyRaw}", Invoice/Bill No. "${effSuppBillNo}", and Date (${targetBillDate}) already entered on ${exactDup.voucher_type} ${exactDup.voucher_number}. Click OK to save anyway.`,
               code: "DUPLICATE_PARTY_BILL_EXACT",
+              allowOverride: true,
               field: "supplierInvoiceNo",
               fields: ["partyName", "supplierInvoiceNo", "supplierInvoiceDate"],
               existingVoucher: {

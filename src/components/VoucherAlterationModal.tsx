@@ -870,7 +870,7 @@ export function VoucherAlterationModal({
       }
       if (
         patchRes.status === 409 &&
-        patchJson.code === "DUPLICATE_PARTY_BILL_DIFF_DATE" &&
+        String(patchJson.code || "").startsWith("DUPLICATE_") &&
         patchJson.allowOverride === true &&
         !allowDuplicateBillDiffDate
       ) {

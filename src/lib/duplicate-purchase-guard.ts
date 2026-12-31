@@ -181,14 +181,14 @@ export function evaluateDuplicatePurchaseRisk(
       const pPort = String(p.port_code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
       return (pDt && targetBoeDate && pDt === targetBoeDate) || (pPort && targetPort && pPort === targetPort);
     });
-    if (exactBoe) {
+    if (exactBoe && !input.allowDuplicateBillDiffDate) {
       return {
         isDuplicate: true,
         code: "DUPLICATE_IMPORT_BOE_EXACT",
-        allowOverride: false,
+        allowOverride: true,
         field: "billOfEntryNo",
         fields: ["billOfEntryNo", "billOfEntryDate", "portCode"],
-        message: `Duplicate Import Purchase Blocked: Bill of Entry (BOE) "${input.billOfEntryNo?.trim()}" (Dt ${formatDmyShort(targetBoeDate)}${targetPort ? `, Port ${targetPort}` : ""}) is already booked on ${exactBoe.voucher_type} ${exactBoe.voucher_number}${exactBoe.party_name ? ` — ${exactBoe.party_name}` : ""}.`,
+        message: `Duplicate Import Purchase Warning: Bill of Entry (BOE) "${input.billOfEntryNo?.trim()}" (Dt ${formatDmyShort(targetBoeDate)}${targetPort ? `, Port ${targetPort}` : ""}) is already booked on ${exactBoe.voucher_type} ${exactBoe.voucher_number}${exactBoe.party_name ? ` — ${exactBoe.party_name}` : ""}. Click OK to save anyway.`,
         existingVoucher: packPeer(exactBoe),
       };
     }
@@ -243,14 +243,14 @@ export function evaluateDuplicatePurchaseRisk(
       const exactGstinDup = gstinMatches.find(
         (p) => normIso10(p.supplier_invoice_date || p.posting_date) === targetBillDate
       );
-      if (exactGstinDup) {
+      if (exactGstinDup && !input.allowDuplicateBillDiffDate) {
         return {
           isDuplicate: true,
           code: "DUPLICATE_PARTY_BILL_GSTIN",
-          allowOverride: false,
+          allowOverride: true,
           field: "supplierInvoiceNo",
           fields: ["partyGstin", "supplierInvoiceNo", "supplierInvoiceDate"],
-          message: `Duplicate Purchase Blocked (GSTIN Match): GSTIN ${normGstin} + Bill "${input.supplierInvoiceNo?.trim()}" (Dt ${formatDmyShort(targetBillDate)}) already entered on ${exactGstinDup.voucher_type} ${exactGstinDup.voucher_number}${exactGstinDup.party_name ? ` — ${exactGstinDup.party_name}` : ""}.`,
+          message: `Duplicate Purchase Warning (GSTIN Match): GSTIN ${normGstin} + Bill "${input.supplierInvoiceNo?.trim()}" (Dt ${formatDmyShort(targetBillDate)}) already entered on ${exactGstinDup.voucher_type} ${exactGstinDup.voucher_number}${exactGstinDup.party_name ? ` — ${exactGstinDup.party_name}` : ""}. Click OK to save anyway.`,
           existingVoucher: packPeer(exactGstinDup),
         };
       }
@@ -278,14 +278,14 @@ export function evaluateDuplicatePurchaseRisk(
       const exactPartyDup = partyMatches.find(
         (p) => normIso10(p.supplier_invoice_date || p.posting_date) === targetBillDate
       );
-      if (exactPartyDup) {
+      if (exactPartyDup && !input.allowDuplicateBillDiffDate) {
         return {
           isDuplicate: true,
           code: "DUPLICATE_PARTY_BILL_EXACT",
-          allowOverride: false,
+          allowOverride: true,
           field: "supplierInvoiceNo",
           fields: ["partyName", "supplierInvoiceNo", "supplierInvoiceDate"],
-          message: `Duplicate Entry Blocked: Same Party "${input.partyName.trim()}", Bill No. "${input.supplierInvoiceNo?.trim()}" (normalized match), and Date (${formatDmyShort(targetBillDate)}) already entered on ${exactPartyDup.voucher_type} ${exactPartyDup.voucher_number}.`,
+          message: `Duplicate Entry Warning: Same Party "${input.partyName.trim()}", Bill No. "${input.supplierInvoiceNo?.trim()}" (normalized match), and Date (${formatDmyShort(targetBillDate)}) already entered on ${exactPartyDup.voucher_type} ${exactPartyDup.voucher_number}. Click OK to save anyway.`,
           existingVoucher: packPeer(exactPartyDup),
         };
       }
