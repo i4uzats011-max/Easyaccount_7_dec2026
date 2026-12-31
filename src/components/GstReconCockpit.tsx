@@ -3112,6 +3112,16 @@ export function GstReconCockpit({
                   {scopedSummary.onlyPortal > 0 && <span className="rounded-full bg-sky-100 border border-sky-300 px-2 py-0 text-sky-900 font-bold">Only Portal {scopedSummary.onlyPortal}</span>}
                 </span>
               </div>
+              <div className="rounded-md bg-slate-50 border border-slate-200 px-3 py-1 text-[10.5px] text-slate-700 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <strong className="text-slate-900">Report Guide:</strong>{" "}
+                  <span>Black = ERP Books</span> · <span className="text-sky-700 italic">Blue = GST Portal</span> ·{" "}
+                  <span className="text-emerald-800 font-semibold">Green = Matched ✓</span> ·{" "}
+                  <span className="text-rose-800 font-semibold">Red = Value/Tax Mismatch</span> ·{" "}
+                  <span className="text-purple-800 font-semibold">Purple (P) = Period Diff Only</span>
+                </span>
+                <span className="text-[#4c3cce] font-semibold">Click any row or number badge to drill down to bill-level entries →</span>
+              </div>
               <div className="overflow-x-auto border border-slate-300 rounded-lg">
               <table className="w-full text-[11.5px] text-left">
                 <thead className="bg-slate-100 text-slate-700 text-[10px] uppercase border-b border-slate-300">
@@ -3139,7 +3149,11 @@ export function GstReconCockpit({
                         key={sec.code}
                         onClick={() => {
                           if ((returnType === "GSTR1" || returnType === "GSTR1A") && sec.code === "NIL" && gstr1ExtraTables) {
-                            setSummaryDrillTab((prev) => (prev === "NIL" ? null : "NIL"));
+                            setSummaryDrillTab((prev) => {
+                              const next = prev === "NIL" ? null : "NIL";
+                              if (next) requestAnimationFrame(() => document.getElementById("gst-summary-drilldown-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+                              return next;
+                            });
                             return;
                           }
                           setSectionFilter(sec.code);
@@ -3240,7 +3254,13 @@ export function GstReconCockpit({
                     return (
                       <>
                         <tr
-                          onClick={() => setSummaryDrillTab((prev) => (prev === "HSN" ? null : "HSN"))}
+                          onClick={() => {
+                            setSummaryDrillTab((prev) => {
+                              const next = prev === "HSN" ? null : "HSN";
+                              if (next) requestAnimationFrame(() => document.getElementById("gst-summary-drilldown-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+                              return next;
+                            });
+                          }}
                           className={`cursor-pointer align-top transition hover:bg-indigo-50/70 ${summaryDrillTab === "HSN" ? "bg-indigo-50" : "bg-slate-50/40"}`}
                           title="Click to open Table 12 HSN row-by-row reconciliation below"
                         >
@@ -3265,7 +3285,13 @@ export function GstReconCockpit({
                           <td className="px-3 py-2 text-right font-mono font-bold whitespace-nowrap"><div className="text-slate-900">₹{fmtInr(hsnR.kpis.booksTax)}</div><div className="text-sky-700 italic text-[10.5px]">{hsnSynced ? `₹${fmtInr(hsnR.kpis.portalTax)}` : "—"}</div></td>
                         </tr>
                         <tr
-                          onClick={() => setSummaryDrillTab((prev) => (prev === "DOCS" ? null : "DOCS"))}
+                          onClick={() => {
+                            setSummaryDrillTab((prev) => {
+                              const next = prev === "DOCS" ? null : "DOCS";
+                              if (next) requestAnimationFrame(() => document.getElementById("gst-summary-drilldown-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+                              return next;
+                            });
+                          }}
                           className={`cursor-pointer align-top transition hover:bg-indigo-50/70 ${summaryDrillTab === "DOCS" ? "bg-indigo-50" : "bg-slate-50/40"}`}
                           title="Click to open Table 13 Documents Issued & Serial Gap Audit below"
                         >
@@ -3310,7 +3336,7 @@ export function GstReconCockpit({
               </div>
               {/* Inline drilldown when user clicks Table 8 (Nil), Table 12 (HSN), or Table 13 (Docs) inside the exact sequence above */}
               {(returnType === "GSTR1" || returnType === "GSTR1A") && gstr1ExtraTables && summaryDrillTab && (
-                <div className="mt-3 space-y-1.5">
+                <div id="gst-summary-drilldown-card" className="mt-3 space-y-1.5">
                   <div className="flex justify-end">
                     <button
                       type="button"

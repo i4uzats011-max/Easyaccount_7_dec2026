@@ -102,61 +102,103 @@ export async function GET(request: Request) {
     const dFrom = /^\d{4}-\d{2}-\d{2}$/.test(rawFrom) ? rawFrom : "";
     const dTo = /^\d{4}-\d{2}-\d{2}$/.test(rawTo) ? rawTo : "";
 
-    const entRows = await db
-      .select({ gstin: entities.gstin })
-      .from(entities)
-      .where(scopedEntityId ? and(eq(entities.tenant_id, tenantId), eq(entities.id, scopedEntityId)) : eq(entities.tenant_id, tenantId))
-      .limit(1);
+    const [entRows, dnOutRes] = await Promise.all([
+      db
+        .select({ gstin: entities.gstin })
+        .from(entities)
+        .where(scopedEntityId ? and(eq(entities.tenant_id, tenantId), eq(entities.id, scopedEntityId)) : eq(entities.tenant_id, tenantId))
+        .limit(1),
+      db
+        .execute(sql`
+          SELECT v.id
+          FROM vouchers v
+          INNER JOIN journal_lines jl ON jl.voucher_id = v.id
+          INNER JOIN chart_of_accounts coa ON coa.id = jl.account_id
+          WHERE v.tenant_id = ${tenantId}::uuid
+            AND v.status = 'POSTED'
+            AND v.voucher_type = 'DEBIT_NOTE'
+            ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+          GROUP BY v.id
+          HAVING COALESCE(SUM(CASE WHEN coa.account_group = 'REVENUE' THEN jl.credit ELSE 0 END), 0) > 0
+        `)
+        .catch(() => ({ rows: [] })),
+    ]);
     const ownSt = String(entRows[0]?.gstin || "").trim().toUpperCase().slice(0, 2);
+    const outDnRows = Array.isArray(dnOutRes)
+      ? (dnOutRes as Array<{ id: string }>)
+      : ((dnOutRes as { rows?: Array<{ id: string }> })?.rows ?? []);
+    const outDnIds = outDnRows.map((x) => String(x.id));
+    const dnClause =
+      outDnIds.length > 0
+        ? sql`OR (v.voucher_type = 'DEBIT_NOTE' AND v.id IN (${sql.join(outDnIds.map((id) => sql`${id}::uuid`), sql`, `)}))`
+        : sql``;
 
-    const hsnRes = await db.execute(sql`
-      SELECT
-        v.id AS voucher_id,
-        v.voucher_number,
-        v.voucher_type,
-        v.posting_date,
-        v.party_name,
-        COALESCE(v.party_gstin, '') AS party_gstin,
-        COALESCE(NULLIF(TRIM(ii.name), ''), NULLIF(TRIM(vil.item_name), ''), 'Item') AS item_name,
-        COALESCE(NULLIF(TRIM(vil.hsn_code), ''), COALESCE(NULLIF(TRIM(ii.hsn_code), ''), 'NA')) AS hsn,
-        COALESCE(NULLIF(TRIM(vil.unit_code), ''), COALESCE(NULLIF(TRIM(ii.unit), ''), 'NOS')) AS uqc,
-        COALESCE(vil.gst_rate, ii.gst_rate, 0)::float8 AS gst_rate,
-        (CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.qty, 0) ELSE COALESCE(vil.qty, 0) END)::float8 AS qty,
-        (CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.taxable_amount, 0) ELSE COALESCE(vil.taxable_amount, 0) END)::float8 AS txval,
-        (CASE
-          WHEN COALESCE(v.igst_amount, 0) > 0
-            OR (LENGTH(TRIM(COALESCE(v.party_gstin, ''))) >= 2 AND ${ownSt} <> '' AND SUBSTRING(UPPER(TRIM(v.party_gstin)), 1, 2) <> ${ownSt})
-            OR COALESCE(UPPER(TRIM(v.gst_return_section)), '') LIKE 'EXP%'
-          THEN (CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.taxable_amount, 0) ELSE COALESCE(vil.taxable_amount, 0) END) * COALESCE(vil.gst_rate, ii.gst_rate, 0) / 100
-          ELSE 0
-        END)::float8 AS iamt,
-        (CASE
-          WHEN NOT (
-            COALESCE(v.igst_amount, 0) > 0
-            OR (LENGTH(TRIM(COALESCE(v.party_gstin, ''))) >= 2 AND ${ownSt} <> '' AND SUBSTRING(UPPER(TRIM(v.party_gstin)), 1, 2) <> ${ownSt})
-            OR COALESCE(UPPER(TRIM(v.gst_return_section)), '') LIKE 'EXP%'
-          )
-          THEN (CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.taxable_amount, 0) ELSE COALESCE(vil.taxable_amount, 0) END) * COALESCE(vil.gst_rate, ii.gst_rate, 0) / 200
-          ELSE 0
-        END)::float8 AS camt
+    const baseWhere = sql`
       FROM vouchers v
       JOIN voucher_inventory_lines vil ON vil.voucher_id = v.id
       LEFT JOIN inventory_items ii ON ii.id = vil.item_id
       WHERE v.tenant_id = ${tenantId}::uuid
         ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
         AND v.status = 'POSTED'
-        AND v.voucher_type IN ('SALES', 'CREDIT_NOTE', 'DEBIT_NOTE')
+        AND (v.voucher_type IN ('SALES', 'CREDIT_NOTE') ${dnClause})
         AND UPPER(REPLACE(COALESCE(NULLIF(TRIM(vil.hsn_code), ''), COALESCE(NULLIF(TRIM(ii.hsn_code), ''), 'NA')), ' ', '')) = ${hsn}
         ${rateFilter !== null ? sql`AND ABS(COALESCE(vil.gst_rate, ii.gst_rate, 0)::float8 - ${rateFilter}) < 0.01` : sql``}
         ${!allPeriods && dFrom ? sql`AND v.posting_date >= ${dFrom}` : sql``}
         ${!allPeriods && dTo ? sql`AND v.posting_date <= ${dTo}` : sql``}
-      ORDER BY v.posting_date DESC, v.voucher_number DESC
-      LIMIT 300
-    `);
+    `;
+    const igstExpr = sql`(CASE
+      WHEN COALESCE(v.igst_amount, 0) > 0
+        OR (LENGTH(TRIM(COALESCE(v.party_gstin, ''))) >= 2 AND ${ownSt} <> '' AND SUBSTRING(UPPER(TRIM(v.party_gstin)), 1, 2) <> ${ownSt})
+        OR COALESCE(UPPER(TRIM(v.gst_return_section)), '') LIKE 'EXP%'
+      THEN (CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.taxable_amount, 0) ELSE COALESCE(vil.taxable_amount, 0) END) * COALESCE(vil.gst_rate, ii.gst_rate, 0) / 100
+      ELSE 0
+    END)::float8`;
+    const camtExpr = sql`(CASE
+      WHEN NOT (
+        COALESCE(v.igst_amount, 0) > 0
+        OR (LENGTH(TRIM(COALESCE(v.party_gstin, ''))) >= 2 AND ${ownSt} <> '' AND SUBSTRING(UPPER(TRIM(v.party_gstin)), 1, 2) <> ${ownSt})
+        OR COALESCE(UPPER(TRIM(v.gst_return_section)), '') LIKE 'EXP%'
+      )
+      THEN (CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.taxable_amount, 0) ELSE COALESCE(vil.taxable_amount, 0) END) * COALESCE(vil.gst_rate, ii.gst_rate, 0) / 200
+      ELSE 0
+    END)::float8`;
+
+    const [hsnRes, aggRes] = await Promise.all([
+      db.execute(sql`
+        SELECT
+          v.id AS voucher_id,
+          v.voucher_number,
+          v.voucher_type,
+          v.posting_date,
+          v.party_name,
+          COALESCE(v.party_gstin, '') AS party_gstin,
+          COALESCE(NULLIF(TRIM(ii.name), ''), NULLIF(TRIM(vil.item_name), ''), 'Item') AS item_name,
+          COALESCE(NULLIF(TRIM(vil.hsn_code), ''), COALESCE(NULLIF(TRIM(ii.hsn_code), ''), 'NA')) AS hsn,
+          COALESCE(NULLIF(TRIM(vil.unit_code), ''), COALESCE(NULLIF(TRIM(ii.unit), ''), 'NOS')) AS uqc,
+          COALESCE(vil.gst_rate, ii.gst_rate, 0)::float8 AS gst_rate,
+          (CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.qty, 0) ELSE COALESCE(vil.qty, 0) END)::float8 AS qty,
+          (CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.taxable_amount, 0) ELSE COALESCE(vil.taxable_amount, 0) END)::float8 AS txval,
+          ${igstExpr} AS iamt,
+          ${camtExpr} AS camt
+        ${baseWhere}
+        ORDER BY v.posting_date DESC, v.voucher_number DESC
+        LIMIT 500
+      `),
+      db.execute(sql`
+        SELECT
+          COUNT(*)::int AS total_lines,
+          COALESCE(SUM(CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.qty, 0) ELSE COALESCE(vil.qty, 0) END), 0)::float8 AS total_qty,
+          COALESCE(SUM(CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(vil.taxable_amount, 0) ELSE COALESCE(vil.taxable_amount, 0) END), 0)::float8 AS total_txval,
+          COALESCE(SUM(${igstExpr}), 0)::float8 AS total_igst,
+          COALESCE(SUM(${camtExpr}), 0)::float8 AS total_cgst
+        ${baseWhere}
+      `),
+    ]);
 
     const rawRows = Array.isArray(hsnRes)
       ? (hsnRes as Array<Record<string, unknown>>)
       : (hsnRes as { rows?: Array<Record<string, unknown>> })?.rows ?? [];
+    const aggRow = (Array.isArray(aggRes) ? aggRes[0] : (aggRes as { rows?: Array<Record<string, unknown>> })?.rows?.[0]) as Record<string, unknown> | undefined;
     const lines = rawRows.map((r) => {
       const camt = Number(Number(r.camt || 0).toFixed(2));
       return {
@@ -177,7 +219,229 @@ export async function GET(request: Request) {
         samt: camt,
       };
     });
-    return NextResponse.json({ ok: true, hsn, rate: rateFilter, count: lines.length, lines });
+    const totalLines = Number(aggRow?.total_lines ?? lines.length);
+    const totalCgst = Number(Number(aggRow?.total_cgst || 0).toFixed(2));
+    return NextResponse.json({
+      ok: true,
+      hsn,
+      rate: rateFilter,
+      count: lines.length,
+      totalLines,
+      truncated: totalLines > lines.length,
+      totals: {
+        qty: Number(Number(aggRow?.total_qty || 0).toFixed(2)),
+        txval: Number(Number(aggRow?.total_txval || 0).toFixed(2)),
+        iamt: Number(Number(aggRow?.total_igst || 0).toFixed(2)),
+        camt: totalCgst,
+        samt: totalCgst,
+      },
+      lines,
+    });
+  }
+
+  // Table 13 (Documents Issued) Drill-Down: returns every Posted + Cancelled voucher in a series.
+  if (url.searchParams.get("mode") === "doc_drilldown") {
+    const docType = String(url.searchParams.get("docType") || "").trim().toLowerCase();
+    const dFrom = /^\d{4}-\d{2}-\d{2}$/.test(rawFrom) ? rawFrom : "";
+    const dTo = /^\d{4}-\d{2}-\d{2}$/.test(rawTo) ? rawTo : "";
+    const wantType = docType.includes("credit")
+      ? "CREDIT_NOTE"
+      : docType.includes("debit")
+        ? "DEBIT_NOTE"
+        : "SALES";
+
+    let outDnClause = sql``;
+    if (wantType === "DEBIT_NOTE") {
+      const dnOutRes = await db
+        .execute(sql`
+          SELECT v.id
+          FROM vouchers v
+          INNER JOIN journal_lines jl ON jl.voucher_id = v.id
+          INNER JOIN chart_of_accounts coa ON coa.id = jl.account_id
+          WHERE v.tenant_id = ${tenantId}::uuid
+            AND v.voucher_type = 'DEBIT_NOTE'
+            ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+          GROUP BY v.id
+          HAVING COALESCE(SUM(CASE WHEN coa.account_group = 'REVENUE' THEN jl.credit ELSE 0 END), 0) > 0
+        `)
+        .catch(() => ({ rows: [] }));
+      const outDnRows = Array.isArray(dnOutRes)
+        ? (dnOutRes as Array<{ id: string }>)
+        : ((dnOutRes as { rows?: Array<{ id: string }> })?.rows ?? []);
+      const outDnIds = outDnRows.map((x) => String(x.id));
+      if (outDnIds.length === 0) {
+        return NextResponse.json({
+          ok: true, docType: wantType, count: 0, totalCount: 0, activeCount: 0, cancelledCount: 0,
+          truncated: false, totals: { txval: 0, tax: 0, total: 0 }, lines: [],
+        });
+      }
+      outDnClause = sql`AND v.id IN (${sql.join(outDnIds.map((id) => sql`${id}::uuid`), sql`, `)})`;
+    }
+
+    const baseDocWhere = sql`
+      FROM vouchers v
+      WHERE v.tenant_id = ${tenantId}::uuid
+        ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+        AND v.voucher_type = ${wantType}
+        AND v.status IN ('POSTED', 'CANCELLED')
+        ${outDnClause}
+        ${!allPeriods && dFrom ? sql`AND v.posting_date >= ${dFrom}` : sql``}
+        ${!allPeriods && dTo ? sql`AND v.posting_date <= ${dTo}` : sql``}
+    `;
+    const [docRes, aggRes] = await Promise.all([
+      db.execute(sql`
+        SELECT
+          v.id AS voucher_id,
+          v.voucher_number,
+          v.voucher_type,
+          v.status,
+          v.posting_date,
+          v.party_name,
+          COALESCE(v.party_gstin, '') AS party_gstin,
+          COALESCE(v.taxable_amount, 0)::float8 AS txval,
+          COALESCE(v.gst_amount, 0)::float8 AS tax,
+          COALESCE(v.total_amount, 0)::float8 AS total
+        ${baseDocWhere}
+        ORDER BY v.posting_date DESC, v.voucher_number DESC
+        LIMIT 500
+      `),
+      db.execute(sql`
+        SELECT
+          COUNT(*)::int AS total_count,
+          COUNT(*) FILTER (WHERE v.status = 'POSTED')::int AS active_count,
+          COUNT(*) FILTER (WHERE v.status = 'CANCELLED')::int AS cancelled_count,
+          COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN COALESCE(v.taxable_amount, 0) ELSE 0 END), 0)::float8 AS txval,
+          COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN COALESCE(v.gst_amount, 0) ELSE 0 END), 0)::float8 AS tax,
+          COALESCE(SUM(CASE WHEN v.status = 'POSTED' THEN COALESCE(v.total_amount, 0) ELSE 0 END), 0)::float8 AS total
+        ${baseDocWhere}
+      `),
+    ]);
+    const rawRows = Array.isArray(docRes)
+      ? (docRes as Array<Record<string, unknown>>)
+      : (docRes as { rows?: Array<Record<string, unknown>> })?.rows ?? [];
+    const aggRow = (Array.isArray(aggRes) ? aggRes[0] : (aggRes as { rows?: Array<Record<string, unknown>> })?.rows?.[0]) as Record<string, unknown> | undefined;
+    const lines = rawRows.map((r) => ({
+      voucherId: String(r.voucher_id),
+      voucherNumber: String(r.voucher_number || ""),
+      voucherType: String(r.voucher_type || ""),
+      status: String(r.status || ""),
+      postingDate: String(r.posting_date || ""),
+      partyName: String(r.party_name || ""),
+      partyGstin: String(r.party_gstin || ""),
+      txval: Number(Number(r.txval || 0).toFixed(2)),
+      tax: Number(Number(r.tax || 0).toFixed(2)),
+      total: Number(Number(r.total || 0).toFixed(2)),
+    }));
+    const totalCount = Number(aggRow?.total_count ?? lines.length);
+    return NextResponse.json({
+      ok: true,
+      docType: wantType,
+      count: lines.length,
+      totalCount,
+      activeCount: Number(aggRow?.active_count ?? 0),
+      cancelledCount: Number(aggRow?.cancelled_count ?? 0),
+      truncated: totalCount > lines.length,
+      totals: {
+        txval: Number(Number(aggRow?.txval || 0).toFixed(2)),
+        tax: Number(Number(aggRow?.tax || 0).toFixed(2)),
+        total: Number(Number(aggRow?.total || 0).toFixed(2)),
+      },
+      lines,
+    });
+  }
+
+  // Table 8 (Nil / Exempt / Non-GST) Drill-Down: returns contributing zero-GST outward vouchers.
+  if (url.searchParams.get("mode") === "nil_drilldown") {
+    const splyType = String(url.searchParams.get("splyType") || "ALL").trim().toUpperCase();
+    const dFrom = /^\d{4}-\d{2}-\d{2}$/.test(rawFrom) ? rawFrom : "";
+    const dTo = /^\d{4}-\d{2}-\d{2}$/.test(rawTo) ? rawTo : "";
+    const [entRows, dnOutRes] = await Promise.all([
+      db
+        .select({ gstin: entities.gstin })
+        .from(entities)
+        .where(scopedEntityId ? and(eq(entities.tenant_id, tenantId), eq(entities.id, scopedEntityId)) : eq(entities.tenant_id, tenantId))
+        .limit(1),
+      db
+        .execute(sql`
+          SELECT v.id
+          FROM vouchers v
+          INNER JOIN journal_lines jl ON jl.voucher_id = v.id
+          INNER JOIN chart_of_accounts coa ON coa.id = jl.account_id
+          WHERE v.tenant_id = ${tenantId}::uuid
+            AND v.status = 'POSTED'
+            AND v.voucher_type = 'DEBIT_NOTE'
+            ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+          GROUP BY v.id
+          HAVING COALESCE(SUM(CASE WHEN coa.account_group = 'REVENUE' THEN jl.credit ELSE 0 END), 0) > 0
+        `)
+        .catch(() => ({ rows: [] })),
+    ]);
+    const ownSt = String(entRows[0]?.gstin || "").trim().toUpperCase().slice(0, 2);
+    const outDnRows = Array.isArray(dnOutRes)
+      ? (dnOutRes as Array<{ id: string }>)
+      : ((dnOutRes as { rows?: Array<{ id: string }> })?.rows ?? []);
+    const outDnIds = outDnRows.map((x) => String(x.id));
+    const dnClause =
+      outDnIds.length > 0
+        ? sql`OR (v.voucher_type = 'DEBIT_NOTE' AND v.id IN (${sql.join(outDnIds.map((id) => sql`${id}::uuid`), sql`, `)}))`
+        : sql``;
+
+    const nilRes = await db.execute(sql`
+      SELECT
+        v.id AS voucher_id,
+        v.voucher_number,
+        v.voucher_type,
+        v.posting_date,
+        v.party_name,
+        COALESCE(v.party_gstin, '') AS party_gstin,
+        COALESCE(v.gst_return_section, '') AS section,
+        (CASE WHEN v.voucher_type = 'CREDIT_NOTE' THEN -COALESCE(v.taxable_amount, 0) ELSE COALESCE(v.taxable_amount, 0) END)::float8 AS txval
+      FROM vouchers v
+      WHERE v.tenant_id = ${tenantId}::uuid
+        ${scopedEntityId ? sql`AND v.entity_id = ${scopedEntityId}::uuid` : sql``}
+        AND v.status = 'POSTED'
+        AND (v.voucher_type IN ('SALES', 'CREDIT_NOTE') ${dnClause})
+        AND COALESCE(v.gst_amount, 0) = 0
+        AND COALESCE(v.taxable_amount, 0) > 0
+        AND UPPER(COALESCE(v.gst_return_section, '')) NOT LIKE 'EXP%'
+        AND COALESCE(TRIM(v.shipping_bill_no), '') = ''
+        ${!allPeriods && dFrom ? sql`AND v.posting_date >= ${dFrom}` : sql``}
+        ${!allPeriods && dTo ? sql`AND v.posting_date <= ${dTo}` : sql``}
+      ORDER BY v.posting_date DESC, v.voucher_number DESC
+      LIMIT 500
+    `);
+    const rawRows = Array.isArray(nilRes)
+      ? (nilRes as Array<Record<string, unknown>>)
+      : (nilRes as { rows?: Array<Record<string, unknown>> })?.rows ?? [];
+    const lines = rawRows
+      .map((r) => {
+        const pGstin = String(r.party_gstin || "").trim().toUpperCase();
+        const isReg = pGstin.length >= 15;
+        const isInter = Boolean(ownSt && pGstin.length >= 2 && pGstin.slice(0, 2) !== ownSt);
+        const rowSply = isInter ? (isReg ? "INTRB2B" : "INTRB2C") : isReg ? "INTRAB2B" : "INTRAB2C";
+        const sec = String(r.section || "").toUpperCase();
+        const supplyBucket = sec.includes("NON") ? "NON_GST" : sec.includes("EXEMP") ? "EXEMPT" : "NIL";
+        return {
+          voucherId: String(r.voucher_id),
+          voucherNumber: String(r.voucher_number || ""),
+          voucherType: String(r.voucher_type || ""),
+          postingDate: String(r.posting_date || ""),
+          partyName: String(r.party_name || ""),
+          partyGstin: pGstin,
+          splyType: rowSply,
+          supplyBucket,
+          txval: Number(Number(r.txval || 0).toFixed(2)),
+        };
+      })
+      .filter((x) => splyType === "ALL" || x.splyType === splyType);
+    const totalTxval = Number(lines.reduce((s, x) => s + x.txval, 0).toFixed(2));
+    return NextResponse.json({
+      ok: true,
+      splyType,
+      count: lines.length,
+      totalTxval,
+      lines,
+    });
   }
 
   const hasValidFrom = /^\d{4}-\d{2}-\d{2}$/.test(rawFrom);
