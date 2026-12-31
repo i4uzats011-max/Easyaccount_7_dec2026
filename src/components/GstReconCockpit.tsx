@@ -1181,7 +1181,7 @@ export function GstReconCockpit({
     }
     return {
       matched,
-      notMatched: notMatched + periodDiff + masterConflict,
+      notMatched: notMatched + masterConflict,
       mismatchedOnly: notMatched,
       onlyBooks,
       onlyPortal,
@@ -1392,7 +1392,7 @@ export function GstReconCockpit({
         return false;
       }
       if (bucketFilter === "NOT_MATCHED") {
-        if (r.bucket !== "MISMATCHED" && r.bucket !== "PERIOD_MISMATCH" && r.bucket !== "MASTER_CONFLICT") return false;
+        if (r.bucket !== "MISMATCHED" && r.bucket !== "MASTER_CONFLICT") return false;
       } else if (bucketFilter !== "ALL" && r.bucket !== bucketFilter) {
         return false;
       }
@@ -1410,14 +1410,14 @@ export function GstReconCockpit({
   const sectionMatrix = useMemo(() => {
     if (!report) return [];
     const map = new Map<string, {
-      code: string; title: string; matched: number; notMatched: number; onlyBooks: number; onlyPortal: number; uncertain: number;
+      code: string; title: string; matched: number; notMatched: number; periodDiff: number; onlyBooks: number; onlyPortal: number; uncertain: number;
       booksCount: number; booksTaxable: number; booksIgst: number; booksCgst: number; booksSgst: number; booksTax: number;
       portalCount: number; portalTaxable: number; portalIgst: number; portalCgst: number; portalSgst: number; portalTax: number;
       catCounts: Partial<Record<MismatchCategory, number>>;
     }>();
     for (const s of report.sections) {
       map.set(s.sectionCode, {
-        code: s.sectionCode, title: s.sectionTitle, matched: 0, notMatched: 0, onlyBooks: 0, onlyPortal: 0, uncertain: 0,
+        code: s.sectionCode, title: s.sectionTitle, matched: 0, notMatched: 0, periodDiff: 0, onlyBooks: 0, onlyPortal: 0, uncertain: 0,
         booksCount: 0, booksTaxable: 0, booksIgst: 0, booksCgst: 0, booksSgst: 0, booksTax: 0,
         portalCount: 0, portalTaxable: 0, portalIgst: 0, portalCgst: 0, portalSgst: 0, portalTax: 0,
         catCounts: {},
@@ -1427,7 +1427,7 @@ export function GstReconCockpit({
       let hit = map.get(r.section);
       if (!hit) {
         hit = {
-          code: r.section, title: r.section, matched: 0, notMatched: 0, onlyBooks: 0, onlyPortal: 0, uncertain: 0,
+          code: r.section, title: r.section, matched: 0, notMatched: 0, periodDiff: 0, onlyBooks: 0, onlyPortal: 0, uncertain: 0,
           booksCount: 0, booksTaxable: 0, booksIgst: 0, booksCgst: 0, booksSgst: 0, booksTax: 0,
           portalCount: 0, portalTaxable: 0, portalIgst: 0, portalCgst: 0, portalSgst: 0, portalTax: 0,
           catCounts: {},
@@ -1459,7 +1459,8 @@ export function GstReconCockpit({
         hit.portalTax += r.portalTax;
       }
       if (r.bucket === "RECONCILED") hit.matched += 1;
-      else if (r.bucket === "MISMATCHED" || r.bucket === "PERIOD_MISMATCH" || r.bucket === "MASTER_CONFLICT") hit.notMatched += 1;
+      else if (r.bucket === "PERIOD_MISMATCH") hit.periodDiff += 1;
+      else if (r.bucket === "MISMATCHED" || r.bucket === "MASTER_CONFLICT") hit.notMatched += 1;
       else if (r.bucket === "BOOKS_ONLY") hit.onlyBooks += 1;
       else if (r.bucket === "PORTAL_ONLY") hit.onlyPortal += 1;
       else if (r.bucket === "UNCERTAIN") hit.uncertain += 1;
@@ -1498,19 +1499,40 @@ export function GstReconCockpit({
       portalSgst: number;
       portalTax: number;
       mismatchCount: number;
+      periodDiffCount: number;
+      onlyBooksCount: number;
+      onlyPortalCount: number;
       matchedCount: number;
       varianceTax: number;
       catCounts: Partial<Record<MismatchCategory, number>>;
+      specialBucket?: "PORTAL_ONLY" | "BOOKS_ONLY";
     }>();
     for (const r of filteredRows) {
-      const k = (r.partyGstin || r.partyName || "UNREGISTERED").toUpperCase();
+      const isBoeRow = r.section === "IMPG" || r.section === "IMPGSEZ";
+      let k = (r.partyGstin || r.partyName || "UNREGISTERED").toUpperCase();
+      let displayName = r.partyName || "Unregistered Party";
+      let displayGstin = r.partyGstin || "—";
+      let specialBucket: "PORTAL_ONLY" | "BOOKS_ONLY" | undefined;
+      // Separate unmapped Portal-only & Books-only BOEs clearly (Portal IMPG carries no supplier name!)
+      if (isBoeRow && r.bucket === "PORTAL_ONLY") {
+        k = "__PORTAL_ONLY_BOE__";
+        displayName = "Only in Portal — Unbooked BOEs (No Party Name on Portal)";
+        displayGstin = "PORTAL ONLY (BOE)";
+        specialBucket = "PORTAL_ONLY";
+      } else if (isBoeRow && r.bucket === "BOOKS_ONLY") {
+        k = "__BOOKS_ONLY_BOE__";
+        displayName = "Only in Books — Unmapped BOEs (BOE No. Not Found on Portal)";
+        displayGstin = "BOOKS ONLY (BOE)";
+        specialBucket = "BOOKS_ONLY";
+      }
       const cur = map.get(k) ?? {
         key: k,
-        gstin: r.partyGstin || "—",
-        partyName: r.partyName || "Unregistered Party",
+        gstin: displayGstin,
+        partyName: displayName,
         booksCount: 0, booksTaxable: 0, booksIgst: 0, booksCgst: 0, booksSgst: 0, booksTax: 0,
         portalCount: 0, portalTaxable: 0, portalIgst: 0, portalCgst: 0, portalSgst: 0, portalTax: 0,
-        mismatchCount: 0, matchedCount: 0, varianceTax: 0, catCounts: {},
+        mismatchCount: 0, periodDiffCount: 0, onlyBooksCount: 0, onlyPortalCount: 0, matchedCount: 0, varianceTax: 0, catCounts: {},
+        specialBucket,
       };
       if ((r.source === "BOOKS" || r.source === "BOTH") && (periodFilter === "ALL" || r.postingPeriod === periodFilter)) {
         cur.booksCount += 1;
@@ -1533,6 +1555,12 @@ export function GstReconCockpit({
       // Treat RECONCILED (including Rec · Inv Val where Taxable & GST match 100%) as OK, never red Err!
       if (r.bucket === "RECONCILED" || cat === "MATCHED" || cat === "INVOICE_VALUE_MISMATCH") {
         cur.matchedCount += 1;
+      } else if (r.bucket === "PERIOD_MISMATCH") {
+        cur.periodDiffCount += 1;
+      } else if (r.bucket === "BOOKS_ONLY") {
+        cur.onlyBooksCount += 1;
+      } else if (r.bucket === "PORTAL_ONLY") {
+        cur.onlyPortalCount += 1;
       } else {
         cur.mismatchCount += 1;
       }
@@ -1540,6 +1568,9 @@ export function GstReconCockpit({
       map.set(k, cur);
     }
     return Array.from(map.values()).sort((a, b) => {
+      // Pin Only Portal BOEs & Only Books BOEs right at the top when viewing IMPG/IMPGSEZ!
+      const rank = (x: typeof a) => (x.specialBucket === "PORTAL_ONLY" ? 0 : x.specialBucket === "BOOKS_ONLY" ? 1 : 2);
+      if (rank(a) !== rank(b)) return rank(a) - rank(b);
       if (partySortMode === "MISMATCH") {
         if (b.mismatchCount !== a.mismatchCount) return b.mismatchCount - a.mismatchCount;
         return Math.abs(b.varianceTax) - Math.abs(a.varianceTax);
@@ -3076,6 +3107,7 @@ export function GstReconCockpit({
                 <span className="ml-auto flex flex-wrap items-center gap-2 font-mono text-[10.5px]">
                   <span className="rounded-full bg-emerald-100 border border-emerald-300 px-2 py-0 text-emerald-900 font-bold">Matched {scopedSummary.matched}</span>
                   {notMatchedTotal > 0 && <span className="rounded-full bg-rose-100 border border-rose-300 px-2 py-0 text-rose-900 font-bold">Mismatch {notMatchedTotal}</span>}
+                  {scopedSummary.periodDiff > 0 && <span className="rounded-full bg-purple-100 border border-purple-300 px-2 py-0 text-purple-900 font-bold">Period {scopedSummary.periodDiff}</span>}
                   {scopedSummary.onlyBooks > 0 && <span className="rounded-full bg-amber-100 border border-amber-300 px-2 py-0 text-amber-900 font-bold">Only Books {scopedSummary.onlyBooks}</span>}
                   {scopedSummary.onlyPortal > 0 && <span className="rounded-full bg-sky-100 border border-sky-300 px-2 py-0 text-sky-900 font-bold">Only Portal {scopedSummary.onlyPortal}</span>}
                 </span>
@@ -3116,7 +3148,13 @@ export function GstReconCockpit({
                           setReconStage("party");
                           setRegisterViewMode("party");
                         }}
-                        className={`cursor-pointer align-top transition ${hasData ? "hover:bg-amber-50/70" : "opacity-65 hover:opacity-100 hover:bg-slate-50"}`}
+                        className={`cursor-pointer align-top transition ${
+                          hasData && sec.matched > 0 && sec.notMatched === 0 && sec.periodDiff === 0 && sec.onlyBooks === 0 && sec.onlyPortal === 0 && sec.uncertain === 0
+                            ? "bg-emerald-50/55 hover:bg-emerald-100/60"
+                            : hasData
+                              ? "hover:bg-amber-50/70"
+                              : "opacity-65 hover:opacity-100 hover:bg-slate-50"
+                        }`}
                         title={sec.code === "NIL" && (returnType === "GSTR1" || returnType === "GSTR1A") ? "Click to open Table 8 Nil / Exempt reconciliation below" : "Click row for Party-wise Books vs Portal summary"}
                       >
                         <td className="px-3 py-2">
@@ -3153,8 +3191,19 @@ export function GstReconCockpit({
                         <td className="px-2 py-2 text-center align-middle" onClick={(e) => { if (sec.matched > 0) { e.stopPropagation(); setSectionFilter(sec.code); setCategoryFilter("ALL"); setBucketFilter("RECONCILED"); setReconStage("voucher"); setRegisterViewMode("voucher"); } }}>
                           {sec.matched > 0 ? <span className="rounded-full bg-emerald-100 border border-emerald-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-emerald-800 hover:bg-emerald-200">{sec.matched}</span> : <span className="text-slate-300">0</span>}
                         </td>
-                        <td className="px-2 py-2 text-center align-middle" onClick={(e) => { if (sec.notMatched > 0) { e.stopPropagation(); setSectionFilter(sec.code); setCategoryFilter("ALL"); setBucketFilter("NOT_MATCHED"); setReconStage("voucher"); setRegisterViewMode("voucher"); } }}>
-                          {sec.notMatched > 0 ? <span className="rounded-full bg-rose-100 border border-rose-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-rose-800 hover:bg-rose-200">{sec.notMatched}</span> : <span className="text-slate-300">0</span>}
+                        <td className="px-2 py-2 text-center align-middle" onClick={(e) => { if (sec.notMatched > 0 || sec.periodDiff > 0) { e.stopPropagation(); setSectionFilter(sec.code); setCategoryFilter("ALL"); setBucketFilter(sec.notMatched > 0 ? "NOT_MATCHED" : "PERIOD_MISMATCH"); setReconStage("voucher"); setRegisterViewMode("voucher"); } }}>
+                          <div className="inline-flex flex-wrap items-center justify-center gap-1">
+                            {sec.notMatched > 0 ? <span className="rounded-full bg-rose-100 border border-rose-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-rose-800 hover:bg-rose-200" title="True Mismatches (Tax/Rate/Taxable/Master)">{sec.notMatched}</span> : sec.periodDiff === 0 ? <span className="text-slate-300">0</span> : null}
+                            {sec.periodDiff > 0 && (
+                              <span
+                                onClick={(e) => { e.stopPropagation(); setSectionFilter(sec.code); setCategoryFilter("ALL"); setBucketFilter("PERIOD_MISMATCH"); setReconStage("voucher"); setRegisterViewMode("voucher"); }}
+                                className="rounded-full bg-purple-100 border border-purple-300 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-purple-900 hover:bg-purple-200"
+                                title="Period Difference only (values matched!)"
+                              >
+                                {sec.periodDiff}P
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-2 py-2 text-center align-middle" onClick={(e) => { if (sec.onlyBooks > 0) { e.stopPropagation(); setSectionFilter(sec.code); setCategoryFilter("ALL"); setBucketFilter("BOOKS_ONLY"); setReconStage("voucher"); setRegisterViewMode("voucher"); } }}>
                           {sec.onlyBooks > 0 ? <span className="rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 font-mono text-[10.5px] font-bold text-amber-900 hover:bg-amber-200">{sec.onlyBooks}</span> : <span className="text-slate-300">0</span>}
@@ -3246,7 +3295,7 @@ export function GstReconCockpit({
                   <tr>
                     <td className="px-3 py-2 font-sans"><div className="text-slate-900">Total (Books)</div><div className="text-sky-700 italic text-[10.5px]">Total (Portal)</div></td>
                     <td className="px-2 py-2 text-center text-emerald-800">{scopedSummary.matched}</td>
-                    <td className="px-2 py-2 text-center text-rose-700">{notMatchedTotal}</td>
+                    <td className="px-2 py-2 text-center text-rose-700">{notMatchedTotal}{scopedSummary.periodDiff > 0 && <span className="ml-1 text-[10px] text-purple-800">{scopedSummary.periodDiff}P</span>}</td>
                     <td className="px-2 py-2 text-center text-amber-800">{scopedSummary.onlyBooks}</td>
                     <td className="px-2 py-2 text-center text-sky-800">{scopedSummary.onlyPortal}</td>
                     <td className="px-2 py-2 text-right"><div className="text-slate-900">{scopedSummary.booksCount}</div><div className="text-sky-700 italic text-[10.5px]">{scopedSummary.portalCount}</div></td>
@@ -3304,33 +3353,50 @@ export function GstReconCockpit({
             };
             for (const r of sectionScopedRows) {
               if (r.bucket === "RECONCILED") bCounts.RECONCILED += 1;
-              if (r.bucket === "MISMATCHED" || r.bucket === "PERIOD_MISMATCH" || r.bucket === "MASTER_CONFLICT") bCounts.NOT_MATCHED += 1;
+              if (r.bucket === "MISMATCHED" || r.bucket === "MASTER_CONFLICT") bCounts.NOT_MATCHED += 1;
               if (r.bucket === "PERIOD_MISMATCH") bCounts.PERIOD_MISMATCH += 1;
               if (r.bucket === "BOOKS_ONLY") bCounts.BOOKS_ONLY += 1;
               if (r.bucket === "PORTAL_ONLY") bCounts.PORTAL_ONLY += 1;
               if (r.bucket === "UNCERTAIN" || r.bucket === "MASTER_CONFLICT") bCounts.UNCERTAIN += 1;
             }
+            const isBoeSection = sectionFilter === "IMPG" || sectionFilter === "IMPGSEZ";
+            const totalPortalBoe = sectionScopedRows.filter((r) => r.source === "PORTAL" || r.source === "BOTH").length;
             return (
+          <div className="space-y-2 text-xs">
+            {isBoeSection && (
+              <div className="rounded-xl border border-sky-300 bg-sky-50/70 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11px] text-sky-950 font-semibold">
+                  <strong>BOE No. = Primary Match Key</strong> (GST Portal IMPG has no supplier name). Unmapped Portal &amp; Books BOEs are separated clearly below.
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-bold">
+                  <button type="button" onClick={() => { setBucketFilter("ALL"); setCategoryFilter("ALL"); setSearchQuery(""); setRegisterViewMode("party"); setReconStage("party"); }} className={`rounded-full px-2.5 py-1 border ${registerViewMode === "party" && bucketFilter === "ALL" ? "bg-[#4c3cce] text-white border-[#4c3cce]" : "bg-white text-slate-800 border-slate-300 hover:bg-slate-50"}`}>Party-Wise</button>
+                  <button type="button" onClick={() => { setBucketFilter("ALL"); setCategoryFilter("ALL"); setSearchQuery(""); setRegisterViewMode("voucher"); setReconStage("voucher"); }} className={`rounded-full px-2.5 py-1 border ${registerViewMode === "voucher" && bucketFilter === "ALL" ? "bg-sky-700 text-white border-sky-700" : "bg-white text-sky-900 border-sky-300 hover:bg-sky-100"}`}>All Portal BOEs ({totalPortalBoe})</button>
+                  <button type="button" onClick={() => { setBucketFilter("PORTAL_ONLY"); setCategoryFilter("ALL"); setSearchQuery(""); setRegisterViewMode("voucher"); setReconStage("voucher"); }} className={`rounded-full px-2.5 py-1 border ${bucketFilter === "PORTAL_ONLY" ? "bg-sky-600 text-white border-sky-600" : "bg-sky-100 text-sky-950 border-sky-300 hover:bg-sky-200"}`}>Only Portal — Unbooked ({bCounts.PORTAL_ONLY})</button>
+                  <button type="button" onClick={() => { setBucketFilter("BOOKS_ONLY"); setCategoryFilter("ALL"); setSearchQuery(""); setRegisterViewMode("voucher"); setReconStage("voucher"); }} className={`rounded-full px-2.5 py-1 border ${bucketFilter === "BOOKS_ONLY" ? "bg-amber-600 text-white border-amber-600" : "bg-amber-100 text-amber-950 border-amber-300 hover:bg-amber-200"}`}>Only Books — Unmapped ({bCounts.BOOKS_ONLY})</button>
+                </div>
+              </div>
+            )}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-1.5">
               <button type="button" onClick={() => { if (reconStage === "voucher" && activeSectionObj) { setReconStage("party"); setRegisterViewMode("party"); setSearchQuery(""); } else { setReconStage("summary"); setSectionFilter("ALL"); setBucketFilter("ALL"); setCategoryFilter("ALL"); setSearchQuery(""); } }} className="rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 px-2.5 py-1 font-bold text-slate-800">
                 ← Back
               </button>
               {([
-                ["ALL", `All (${bCounts.ALL})`],
-                ["RECONCILED", `Matched ✓ (${bCounts.RECONCILED})`],
-                ["NOT_MATCHED", `Not Matched ✗ (${bCounts.NOT_MATCHED})`],
-                ["PERIOD_MISMATCH", `Period Diff (${bCounts.PERIOD_MISMATCH})`],
-                ["BOOKS_ONLY", `Only Books (${bCounts.BOOKS_ONLY})`],
                 ["PORTAL_ONLY", `Only Portal (${bCounts.PORTAL_ONLY})`],
-                ["UNCERTAIN", `Uncertain (Fix) (${bCounts.UNCERTAIN})`],
+                ["BOOKS_ONLY", `Only Books (${bCounts.BOOKS_ONLY})`],
+                ["NOT_MATCHED", `Mismatched (${bCounts.NOT_MATCHED})`],
+                ["PERIOD_MISMATCH", `Period Diff (${bCounts.PERIOD_MISMATCH})`],
+                ["UNCERTAIN", `Uncertain (${bCounts.UNCERTAIN})`],
+                ["RECONCILED", `Reconciled ✓ (${bCounts.RECONCILED})`],
+                ["ALL", `All (${bCounts.ALL})`],
               ] as const).map(([b, lbl]) => (
-                <button key={b} type="button" onClick={() => { setBucketFilter(b); setReconStage("voucher"); setRegisterViewMode("voucher"); }} className={`rounded-full px-2.5 py-1 font-semibold border transition ${bucketFilter === b ? (b === "RECONCILED" ? "bg-emerald-600 text-white border-emerald-600" : b === "NOT_MATCHED" ? "bg-rose-600 text-white border-rose-600" : b === "PERIOD_MISMATCH" ? "bg-purple-600 text-white border-purple-600" : "bg-[#4c3cce] text-white border-[#4c3cce]") : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"}`}>
+                <button key={b} type="button" onClick={() => { setBucketFilter(b); setReconStage("voucher"); setRegisterViewMode("voucher"); }} className={`rounded-full px-2.5 py-1 font-semibold border transition ${bucketFilter === b ? (b === "RECONCILED" ? "bg-emerald-600 text-white border-emerald-600" : b === "NOT_MATCHED" ? "bg-rose-600 text-white border-rose-600" : b === "PERIOD_MISMATCH" ? "bg-purple-600 text-white border-purple-600" : b === "PORTAL_ONLY" ? "bg-sky-600 text-white border-sky-600" : b === "BOOKS_ONLY" ? "bg-amber-600 text-white border-amber-600" : "bg-[#4c3cce] text-white border-[#4c3cce]") : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"}`}>
                   {lbl}
                 </button>
               ))}
             </div>
             <div className="text-[11px] text-slate-500">Shown: <strong className="text-slate-900">{filteredRows.length}</strong> / {periodScopedRows.length} · All Active: <strong>{report.totalActiveVouchers}</strong> · Cancelled/Opt Excluded: <strong>{report.excludedCount}</strong></div>
+          </div>
           </div>
             );
           })()}
@@ -3517,7 +3583,7 @@ export function GstReconCockpit({
                   <tr>
                     <th className="px-3 py-2">GSTIN (Black = Books · <span className="text-sky-700 italic">Blue = Portal</span>)</th>
                     <th className="px-3 py-2">Party Name &amp; Mismatch Categories</th>
-                    <th className="px-2 py-2 text-center">Issues / Match</th>
+                    <th className="px-2 py-2 text-center">Match / Issues (✓ ✗ P Bk Prt)</th>
                     <th className="px-2 py-2 text-right">Vch Cnt</th>
                     <th className="px-2.5 py-2 text-right">Taxable ₹</th>
                     <th className="px-2.5 py-2 text-right">IGST ₹</th>
@@ -3534,13 +3600,37 @@ export function GstReconCockpit({
                     return (
                     <tr
                       key={p.key}
-                      onClick={() => { setSearchQuery(p.gstin !== "—" ? p.gstin : p.partyName); setRegisterViewMode("voucher"); setReconStage("voucher"); }}
-                      className="cursor-pointer hover:bg-indigo-50/50 align-top"
+                      onClick={() => {
+                        if (p.specialBucket === "PORTAL_ONLY") {
+                          setBucketFilter("PORTAL_ONLY");
+                          setCategoryFilter("ALL");
+                          setSearchQuery("");
+                        } else if (p.specialBucket === "BOOKS_ONLY") {
+                          setBucketFilter("BOOKS_ONLY");
+                          setCategoryFilter("ALL");
+                          setSearchQuery("");
+                        } else {
+                          setSearchQuery(p.gstin !== "—" ? p.gstin : p.partyName);
+                        }
+                        setRegisterViewMode("voucher");
+                        setReconStage("voucher");
+                      }}
+                      className={`cursor-pointer align-top transition ${
+                        p.specialBucket === "PORTAL_ONLY"
+                          ? "bg-sky-50/70 hover:bg-sky-100/70 border-l-4 border-l-sky-500"
+                          : p.specialBucket === "BOOKS_ONLY"
+                            ? "bg-amber-50/70 hover:bg-amber-100/70 border-l-4 border-l-amber-500"
+                            : p.mismatchCount === 0 && p.periodDiffCount === 0 && p.onlyBooksCount === 0 && p.onlyPortalCount === 0
+                              ? "bg-emerald-50/50 hover:bg-emerald-100/60 border-l-4 border-l-emerald-500"
+                              : "hover:bg-indigo-50/50"
+                      }`}
                       title="Click to open this party's voucher-wise reconciliation"
                     >
                       <td className="px-3 py-1.5 font-mono text-[11px]">
                         <div className="font-bold text-slate-900">{p.gstin}</div>
-                        <div className="text-sky-700 italic text-[10px]">Portal</div>
+                        <div className="text-sky-700 italic text-[10px]">
+                          {p.specialBucket === "PORTAL_ONLY" ? "Unbooked on ERP" : p.specialBucket === "BOOKS_ONLY" ? "Missing on Portal" : "Books (blk) / Portal (blue)"}
+                        </div>
                       </td>
                       <td className="px-3 py-1.5">
                         <div className="font-semibold text-slate-900">{p.partyName}</div>
@@ -3569,10 +3659,13 @@ export function GstReconCockpit({
                         )}
                       </td>
                       <td className="px-2 py-1.5 text-center font-mono whitespace-nowrap">
-                        <div className={`font-bold text-[11px] ${p.mismatchCount > 0 ? "text-rose-700" : "text-slate-300"}`}>
-                          {p.mismatchCount} Err
+                        <div className="inline-flex flex-wrap justify-center gap-1 text-[10px] font-bold">
+                          <span className={`rounded border px-1.5 py-0 ${p.matchedCount > 0 ? "bg-emerald-100 border-emerald-300 text-emerald-800" : "bg-slate-100 border-slate-200 text-slate-400"}`} title="Reconciled / Matched">✓ {p.matchedCount}</span>
+                          {p.mismatchCount > 0 && <span className="rounded bg-rose-100 border border-rose-300 px-1.5 py-0 text-rose-800" title="Mismatched">✗ {p.mismatchCount}</span>}
+                          {p.periodDiffCount > 0 && <span className="rounded bg-purple-100 border border-purple-300 px-1.5 py-0 text-purple-900" title="Period Diff">{p.periodDiffCount}P</span>}
+                          {p.onlyBooksCount > 0 && <span className="rounded bg-amber-100 border border-amber-300 px-1.5 py-0 text-amber-900" title="Only in Books">Bk {p.onlyBooksCount}</span>}
+                          {p.onlyPortalCount > 0 && <span className="rounded bg-sky-100 border border-sky-300 px-1.5 py-0 text-sky-900" title="Only in Portal">Prt {p.onlyPortalCount}</span>}
                         </div>
-                        <div className="text-[10px] text-emerald-700 font-semibold">{p.matchedCount} OK</div>
                       </td>
                       <td className="px-2 py-1.5 text-right font-mono">
                         <div className="text-slate-900">{p.booksCount}</div>
@@ -3612,8 +3705,19 @@ export function GstReconCockpit({
                       <div className="text-sky-700 italic">Total (Portal)</div>
                     </td>
                     <td className="px-2 py-2 text-center">
-                      <div className="text-rose-700 text-[11px]">{partyRows.reduce((s, p) => s + p.mismatchCount, 0)} Err</div>
-                      <div className="text-emerald-700 text-[10px]">{partyRows.reduce((s, p) => s + p.matchedCount, 0)} OK</div>
+                      <div className="inline-flex flex-wrap justify-center gap-1 text-[9.5px] font-bold">
+                        <span className="rounded bg-emerald-100 border border-emerald-300 px-1 text-emerald-800">✓ {partyRows.reduce((s, p) => s + p.matchedCount, 0)}</span>
+                        <span className="rounded bg-rose-100 border border-rose-300 px-1 text-rose-800">✗ {partyRows.reduce((s, p) => s + p.mismatchCount, 0)}</span>
+                        {partyRows.reduce((s, p) => s + p.periodDiffCount, 0) > 0 && (
+                          <span className="rounded bg-purple-100 border border-purple-300 px-1 text-purple-900">{partyRows.reduce((s, p) => s + p.periodDiffCount, 0)}P</span>
+                        )}
+                        {partyRows.reduce((s, p) => s + p.onlyBooksCount, 0) > 0 && (
+                          <span className="rounded bg-amber-100 border border-amber-300 px-1 text-amber-900">Bk {partyRows.reduce((s, p) => s + p.onlyBooksCount, 0)}</span>
+                        )}
+                        {partyRows.reduce((s, p) => s + p.onlyPortalCount, 0) > 0 && (
+                          <span className="rounded bg-sky-100 border border-sky-300 px-1 text-sky-900">Prt {partyRows.reduce((s, p) => s + p.onlyPortalCount, 0)}</span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-2 py-2 text-right"><div>{partyRows.reduce((s, p) => s + p.booksCount, 0)}</div><div className="text-sky-700 italic">{partyRows.reduce((s, p) => s + p.portalCount, 0)}</div></td>
                     <td className="px-2.5 py-2 text-right"><div>₹{fmtInr(partyRows.reduce((s, p) => s + p.booksTaxable, 0))}</div><div className="text-sky-700 italic">₹{fmtInr(partyRows.reduce((s, p) => s + p.portalTaxable, 0))}</div></td>
@@ -3647,45 +3751,57 @@ export function GstReconCockpit({
                   </tr>
                 ) : (
                   (() => {
+                    // Exact user-requested drill-down order (top -> bottom):
+                    // 1) Portal Only  2) Book Only  3) Mismatch (+ Period / Uncertain / Master)  4) Reconciled (Green, bottom)
                     const GROUPS: Array<{ bucket: ReconBucket; heading: string; cls: string }> = [
-                      { bucket: "BOOKS_ONLY", heading: "Available Only in Books", cls: "bg-amber-50 text-amber-950" },
-                      { bucket: "PORTAL_ONLY", heading: "Available Only on Portal", cls: "bg-sky-50 text-sky-950" },
-                      { bucket: "MISMATCHED", heading: "Mismatched (Books vs Portal Values)", cls: "bg-rose-50 text-rose-950" },
-                      { bucket: "PERIOD_MISMATCH", heading: "Mismatch in Return Period", cls: "bg-purple-50 text-purple-950" },
-                      { bucket: "UNCERTAIN", heading: "Uncertain Transactions (Corrections needed)", cls: "bg-orange-50 text-orange-950" },
-                      { bucket: "MASTER_CONFLICT", heading: "Master / Tax Conflicts", cls: "bg-fuchsia-50 text-fuchsia-950" },
-                      { bucket: "RECONCILED", heading: "Reconciled (Matched ✓)", cls: "bg-emerald-50 text-emerald-950" },
+                      { bucket: "PORTAL_ONLY", heading: "1. Available Only on Portal (Not Booked in ERP)", cls: "bg-sky-100 text-sky-950" },
+                      { bucket: "BOOKS_ONLY", heading: "2. Available Only in Books (Not Mapped / Missing on Portal)", cls: "bg-amber-100 text-amber-950" },
+                      { bucket: "MISMATCHED", heading: "3. Mismatched (Books vs Portal Values — With Reason)", cls: "bg-rose-100 text-rose-950" },
+                      { bucket: "PERIOD_MISMATCH", heading: "4. Mismatch in Return Period (Values Matched)", cls: "bg-purple-100 text-purple-950" },
+                      { bucket: "UNCERTAIN", heading: "5. Uncertain Transactions (Corrections Needed)", cls: "bg-orange-100 text-orange-950" },
+                      { bucket: "MASTER_CONFLICT", heading: "6. Master / Tax Conflicts", cls: "bg-fuchsia-100 text-fuchsia-950" },
+                      { bucket: "RECONCILED", heading: "7. Reconciled — Matched ✓ (Books Black / Portal Blue)", cls: "bg-emerald-100 text-emerald-950" },
                     ];
-                    const visible = filteredRows.slice(0, 500);
+                    const PER_GROUP_CAP = 250;
                     return GROUPS.flatMap((g) => {
-                      const items = visible.filter((r) => r.bucket === g.bucket);
-                      if (items.length === 0) return [];
+                      const allItems = filteredRows.filter((r) => r.bucket === g.bucket);
+                      if (allItems.length === 0) return [];
+                      const items = allItems.slice(0, PER_GROUP_CAP);
                       return [
                         <tr key={`grp-${g.bucket}`} className={`${g.cls} font-bold border-y border-slate-200`}>
                           <td colSpan={8} className="px-3 py-1.5 text-[11px]">
-                            {g.heading} <span className="font-mono opacity-75">({items.length})</span>
+                            {g.heading}{" "}
+                            <span className="font-mono opacity-80">
+                              ({allItems.length > items.length ? `showing ${items.length} of ${allItems.length} — use Search/Filter` : allItems.length})
+                            </span>
                           </td>
                         </tr>,
                         ...items.map((row) => {
                           const isReconciled = row.bucket === "RECONCILED";
                           return (
-                          <tr key={row.id} className={`${isReconciled ? "bg-emerald-50/55 hover:bg-emerald-100/60" : "hover:bg-indigo-50/40"} align-top`}>
+                          <tr key={row.id} className={`${isReconciled ? "bg-emerald-50/90 hover:bg-emerald-100/80 border-l-4 border-l-emerald-600" : row.bucket === "PORTAL_ONLY" ? "bg-sky-50/50 hover:bg-sky-100/55 border-l-4 border-l-sky-500" : row.bucket === "BOOKS_ONLY" ? "bg-amber-50/50 hover:bg-amber-100/55 border-l-4 border-l-amber-500" : row.bucket === "PERIOD_MISMATCH" ? "bg-purple-50/45 hover:bg-purple-100/50 border-l-4 border-l-purple-500" : "bg-rose-50/30 hover:bg-rose-50/60 border-l-4 border-l-rose-400"} align-top`}>
                             <td className="px-2.5 py-1.5 font-mono text-[11px] whitespace-nowrap">
                               <div className={isReconciled ? "text-emerald-950 font-semibold" : "text-slate-900"}>{row.invoiceDate ? formatDateDdMmYy(row.invoiceDate) : "—"}</div>
                               {row.source === "BOTH" && (
-                                <div className="text-sky-700 italic text-[10px]">{row.portalPeriod || row.postingPeriod}</div>
+                                <div className="text-sky-700 italic text-[10px]">Prt: {row.portalPeriod || row.postingPeriod}</div>
                               )}
                             </td>
                             <td className="px-2.5 py-1.5">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className={`font-semibold ${isReconciled ? "text-emerald-950" : "text-slate-900"}`}>{row.partyName || "—"}</span>
                                 {isReconciled && (
-                                  <span className="inline-flex items-center rounded-full border border-emerald-400 bg-emerald-600 px-2 py-0 text-[9.5px] font-bold text-white shadow-xs">
+                                  <span className="inline-flex items-center rounded-full border border-emerald-500 bg-emerald-600 px-2 py-0 text-[9.5px] font-bold text-white shadow-xs">
                                     ✓ Reconciled
                                   </span>
                                 )}
                               </div>
-                              <div className="font-mono text-[10px] text-slate-500">{row.partyGstin || "—"}</div>
+                              <div className="font-mono text-[10px] text-slate-600">{row.partyGstin || "—"}</div>
+                              {row.source === "BOTH" && (
+                                <div className="font-mono text-[10px] text-sky-700 italic">
+                                  Portal: {row.boeNo ? `BOE ${row.boeNo}${row.portCode ? ` · ${row.portCode}` : ""}` : (row.invoiceNumber || row.voucherNumber || "Matched on Portal")}
+                                  {row.portalPeriod ? ` · ${row.portalPeriod}` : ""}
+                                </div>
+                              )}
                               {row.reason && row.bucket !== "RECONCILED" && (
                                 <div className="mt-0.5 space-y-0.5">
                                   <div className="flex flex-wrap items-center gap-1">

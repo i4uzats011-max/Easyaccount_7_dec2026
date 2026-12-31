@@ -1335,14 +1335,21 @@ export async function POST(request: Request) {
       const retPeriod = String(body.retPeriod ?? body.returnPeriod ?? currentGstRetPeriod());
       const blocked = await guardReturnPeriod("GSTR2A", retPeriod);
       if (blocked) return blocked;
-      // Verified against live GSP API: valid GSTR-2A tables are b2b, b2ba, cdn, cdna, impg, impgsez, tcs, tds, amdhist, ecom, ecoma, isd (no "isda" or "tdsa").
-      const tables = ["b2b", "b2ba", "cdn", "cdna", "isd", "impg", "impgsez", "tds", "tcs", "ecom", "ecoma", "amdhist"];
+      // Verified against live GSP API: valid GSTR-2A tables are b2b, b2ba, cdn, cdna, impg, impgsez, tcs, tds, ecom, ecoma, isd (no "isda" or "tdsa").
+      // Note: "amdhist" REQUIRES a 6-char ICEGATE "portcode" (otherwise GSP returns HTTP 400 MISSING_FIELD).
+      const optPortCode = String(body.portcode ?? body.portCode ?? "").trim().toUpperCase();
+      const tables = [
+        "b2b", "b2ba", "cdn", "cdna", "isd", "impg", "impgsez", "tds", "tcs", "ecom", "ecoma",
+        ...(optPortCode.length >= 5 ? ["amdhist"] : []),
+      ];
       const results = await Promise.all(
         tables.map((t) =>
           callGstinApi(
             "/v1/gstr2a/fetch",
             "POST",
-            { gstin: effectiveGstin, ret_period: retPeriod, table: t, test_mode: testMode },
+            t === "amdhist"
+              ? { gstin: effectiveGstin, ret_period: retPeriod, table: t, portcode: optPortCode, test_mode: testMode }
+              : { gstin: effectiveGstin, ret_period: retPeriod, table: t, test_mode: testMode },
             effectiveApiKey
           )
         )
