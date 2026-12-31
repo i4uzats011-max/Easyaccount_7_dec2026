@@ -47,6 +47,19 @@ export const INVOICE_TEMPLATE_CATALOG: InvoiceTemplateSpec[] = [
     defaultBorderHex: "#4c3cce",
   },
   {
+    id: "tally_prime_exact_as_is",
+    name: "TallyPrime Exact (As-Is Sec 31 Print)",
+    industry: "General Business",
+    badge: "Tally Exact",
+    layoutStyle: "tally_prime_exact",
+    accentRgb: [0, 0, 0],
+    darkRgb: [0, 0, 0],
+    softBgRgb: [255, 255, 255],
+    defaultBorderStyle: "thin_solid",
+    defaultBackgroundTheme: "clean_white",
+    defaultBorderHex: "#000000",
+  },
+  {
     id: "tally_prime_emerald_einvoice",
     name: "Tally e-Invoice Pro (Teal & Emerald)",
     industry: "General Business",
@@ -977,6 +990,79 @@ export function formatFullSellerAddress(
   return parts.join(", ");
 }
 
+/**
+ * Formats a complete statutory address (CGST Section 31 / Rule 46) for ANY party block
+ * (Seller Registered, Dispatch From, Consignee / Ship To, Buyer / Bill To), including
+ * PIN Code, State Name, and 2-digit GST State Code without duplicating existing tokens.
+ */
+export function formatFullStatutoryAddress(
+  address?: string | null,
+  state?: string | null,
+  pincode?: string | null,
+  gstin?: string | null,
+  isGstActive = true
+): string {
+  const base = (address || "").trim().replace(/\s+/g, " ").replace(/[,;\s]+$/, "");
+  const pin = (pincode || "").replace(/\D/g, "").slice(0, 6);
+  const rawState = (state || "").trim();
+  const st = rawState && !/^\d+$/.test(rawState) ? rawState : "";
+  const stateCode = gstin && /^\d{2}/.test(gstin.trim()) ? gstin.trim().slice(0, 2) : "";
+  if (!isGstActive) {
+    return formatSimpleAddress(base, st, pin);
+  }
+  const parts: string[] = [];
+  if (base) parts.push(base);
+  const lower = base.toLowerCase();
+  if (pin && !base.includes(pin)) {
+    parts.push(`PIN: ${pin}`);
+  }
+  if (st && !lower.includes(st.toLowerCase())) {
+    parts.push(stateCode ? `${st}, Code : ${stateCode}` : st);
+  } else if (stateCode && !new RegExp(`\\(${stateCode}\\)|code\\s*:?\\s*${stateCode}\\b`, "i").test(base)) {
+    parts.push(`Code : ${stateCode}`);
+  }
+  return parts.join(", ");
+}
+
+/**
+ * Converts an INR amount to authentic TallyPrime words (Crore / Lakh / Thousand / Hundred / Paise).
+ */
+export function inrAmountInWords(rawAmount: number, currencyLabel = "INR"): string {
+  const amt = Math.max(0, Number(rawAmount || 0));
+  const rupees = Math.floor(amt);
+  const paise = Math.round((amt - rupees) * 100);
+  const ones = [
+    "", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
+    "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen",
+    "Seventeen", "Eighteen", "Nineteen",
+  ];
+  const tens = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
+  const twoDigits = (n: number): string =>
+    n < 20 ? ones[n] : `${tens[Math.floor(n / 10)]}${n % 10 ? ` ${ones[n % 10]}` : ""}`;
+  const threeDigits = (n: number): string => {
+    if (n === 0) return "";
+    if (n < 100) return twoDigits(n);
+    return `${ones[Math.floor(n / 100)]} Hundred${n % 100 ? ` ${twoDigits(n % 100)}` : ""}`;
+  };
+  const intToWords = (n: number): string => {
+    if (n === 0) return "Zero";
+    const cr = Math.floor(n / 10000000);
+    const lk = Math.floor((n % 10000000) / 100000);
+    const th = Math.floor((n % 100000) / 1000);
+    const rem = n % 1000;
+    const chunks: string[] = [];
+    if (cr) chunks.push(`${intToWords(cr)} Crore`);
+    if (lk) chunks.push(`${twoDigits(lk)} Lakh`);
+    if (th) chunks.push(`${twoDigits(th)} Thousand`);
+    if (rem) chunks.push(threeDigits(rem));
+    return chunks.join(" ");
+  };
+  const cur = currencyLabel.trim() || "INR";
+  return paise > 0
+    ? `${cur} ${intToWords(rupees)} and ${twoDigits(paise)} paise Only`
+    : `${cur} ${intToWords(rupees)} Only`;
+}
+
 export interface GstRule46ValidationResult {
   ok: boolean;
   errors: string[];
@@ -1037,6 +1123,11 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
 
   if (tpl.layoutStyle === "thermal_pos") {
     generateThermalReceiptPdf(data, qrs, universalPayload);
+    return;
+  }
+
+  if (tpl.layoutStyle === "tally_prime_exact") {
+    generateTallyPrimeExactPdf(data, qrs, universalPayload);
     return;
   }
 
@@ -2383,6 +2474,570 @@ function generateTallyPrimePdf(
   doc.setFontSize(6);
   doc.setTextColor(100, 116, 139);
   doc.text("This is a Computer Generated Invoice", pageWidth / 2, y + botH + 4, { align: "center" });
+
+  const safeNum = (data.invoiceNumber || "INVOICE").replace(/[^a-zA-Z0-9_-]/g, "_");
+  doc.save(`${safeNum}.pdf`);
+}
+
+/**
+ * Exact 1:1 Authentic TallyPrime Classic Print Format (Pure B&W Ruled A4 Layout)
+ * Includes CGST Section 31 / Rule 46 statutory details:
+ *   - Full Seller Registered Address + GSTIN + State/Code + Email/Phone + PAN
+ *   - Explicit Dispatch From Address (falls back to Registered Address when same)
+ *   - Full Consignee (Ship to) & Buyer (Bill to) Addresses + GSTIN/UIN + State/Code + POS
+ *   - Full Transport / Vehicle No. / LR-RR / e-Way Bill / Terms of Delivery 2x8 grid
+ *   - Optional e-Invoice IRN / Ack No. / Ack Date + Top-Right Signed QR
+ *   - Classic Tally vertical-rule item table + 2-tier HSN/SAC Tax Analysis + Tax Amount in words
+ *   - Bank Details, Declaration, Authorised Signatory & Computer Generated Invoice footer
+ */
+function generateTallyPrimeExactPdf(
+  data: PdfInvoiceData,
+  qrs: ResolvedQrItem[],
+  universalPayload: string
+) {
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 8;
+  const contentWidth = pageWidth - margin * 2;
+  const midX = margin + contentWidth * 0.5;
+  const rightQuarterX = midX + contentWidth * 0.25;
+  const cur = pdfCurPrefix(data);
+  const fmt = (n: number) =>
+    Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const cleanUnit = (u: string | undefined) =>
+    String(u ?? "").replace(/[\u0000-\u001F\u007F]+/g, "").replace(/\bnot applicable\b/gi, "").trim();
+
+  try {
+    doc.setProperties({
+      title: `${data.docTitle} ${data.invoiceNumber}`,
+      subject: data.publicShareId ? `Invoice NanoID: ${data.publicShareId}` : data.sellerName,
+      author: data.sellerName,
+      keywords: universalPayload,
+      creator: "EasyAccount Cloud ERP — TallyPrime Exact (Sec 31)",
+    });
+  } catch {
+    // ignore metadata errors
+  }
+
+  doc.setDrawColor(0, 0, 0);
+  doc.setTextColor(0, 0, 0);
+
+  let y = 10;
+  // Centered classic Tally title above the outer black border (NO colored banner)
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(12);
+  const heading = data.docTitle || (data.isGstActive ? "Tax Invoice" : "Bill of Supply");
+  doc.text(heading, pageWidth / 2, y, { align: "center" });
+  const copyBadge = (data.copyBadge ?? "").trim();
+  if (copyBadge) {
+    doc.setFont("helvetica", "italic");
+    doc.setFontSize(6.5);
+    doc.text(`(${copyBadge})`, pageWidth - margin, y, { align: "right" });
+  }
+  if (data.irnNo?.trim()) {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.5);
+    doc.text("e-Invoice", margin, y);
+  }
+  y += 2.5;
+
+  // Optional TallyPrime e-Invoice block (IRN / Ack left, Signed QR right)
+  const irnQr = qrs.find((q) => q.key === "einvoice");
+  if (data.irnNo?.trim()) {
+    const eInvH = irnQr ? 22 : 12;
+    doc.setLineWidth(0.28);
+    doc.rect(margin, y, contentWidth, eInvH);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6.4);
+    doc.text("IRN", margin + 2, y + 4.2);
+    doc.text(":", margin + 15, y + 4.2);
+    doc.setFont("helvetica", "normal");
+    doc.text(doc.splitTextToSize(data.irnNo.trim(), contentWidth - (irnQr ? 30 : 20)).slice(0, 2), margin + 17, y + 4.2);
+    doc.setFont("helvetica", "bold");
+    doc.text("Ack No.", margin + 2, y + 10);
+    doc.text(":", margin + 15, y + 10);
+    doc.setFont("helvetica", "normal");
+    doc.text(data.irnAckNo || "—", margin + 17, y + 10);
+    doc.setFont("helvetica", "bold");
+    doc.text("Ack Date", margin + 2, y + 14.5);
+    doc.text(":", margin + 15, y + 14.5);
+    doc.setFont("helvetica", "normal");
+    doc.text(data.irnAckDate ? formatDateDdMmYy(data.irnAckDate) : "—", margin + 17, y + 14.5);
+    if (irnQr) {
+      try {
+        doc.addImage(irnQr.dataUrl, "PNG", pageWidth - margin - 20.5, y + 1, 19.5, 19.5);
+      } catch {
+        // skip QR if malformed
+      }
+    }
+    y += eInvH;
+  }
+
+  // Left-side stacked statutory blocks: Seller Registered | Dispatch From | Consignee (Ship to) | Buyer (Bill to)
+  const sellerAddrFull = formatFullStatutoryAddress(
+    data.sellerAddress,
+    data.sellerState,
+    data.sellerPincode,
+    data.sellerGstin,
+    data.isGstActive
+  );
+  const sellerAddrMissing = Boolean(data.isGstActive && !sellerAddrFull);
+  const hasLogo = data.showLogo !== false && Boolean(data.logoDataUrl?.startsWith("data:image/"));
+  const sellerTextX = margin + 2 + (hasLogo ? 14 : 0);
+  const leftTextW = contentWidth * 0.5 - 4;
+  const sellerTextW = contentWidth * 0.5 - (sellerTextX - margin) - 2;
+
+  const sellerCode = data.sellerGstin && /^\d{2}/.test(data.sellerGstin.trim()) ? data.sellerGstin.trim().slice(0, 2) : "";
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6.4);
+  const sellerLines = doc.splitTextToSize(
+    [
+      sellerAddrFull
+        ? `Regd. Address: ${sellerAddrFull}`
+        : sellerAddrMissing
+          ? "REGISTERED ADDRESS MISSING — CGST Rule 46(a)!"
+          : "",
+      data.isGstActive ? `GSTIN/UIN: ${data.sellerGstin || "—"}` : "",
+      data.isGstActive
+        ? `State Name : ${data.sellerState || "—"}${sellerCode ? `, Code : ${sellerCode}` : ""}`
+        : "",
+      [
+        data.sellerPhone ? `Contact : ${data.sellerPhone}` : "",
+        data.sellerEmail ? `E-Mail : ${data.sellerEmail}` : "",
+      ].filter(Boolean).join(" | "),
+    ].filter(Boolean).join("\n"),
+    sellerTextW
+  ) as string[];
+
+  const hasCustomDispatch = Boolean((data.dispatchFromAddress || "").trim() || (data.dispatchFromName || "").trim());
+  const dispatchName = (hasCustomDispatch ? data.dispatchFromName : data.sellerName) || data.sellerName;
+  const dispatchAddrFull = hasCustomDispatch
+    ? formatFullStatutoryAddress(
+        data.dispatchFromAddress,
+        data.dispatchFromState || data.sellerState,
+        data.dispatchFromPincode || data.sellerPincode,
+        data.dispatchFromGstin || data.sellerGstin,
+        data.isGstActive
+      )
+    : sellerAddrFull;
+  const dispatchLines = doc.splitTextToSize(
+    [
+      dispatchAddrFull || "Same as Registered Address",
+      data.isGstActive && (data.dispatchFromGstin || data.sellerGstin)
+        ? `GSTIN/UIN : ${data.dispatchFromGstin || data.sellerGstin}`
+        : "",
+      data.dispatchFromPhone ? `Ph : ${data.dispatchFromPhone}` : "",
+    ].filter(Boolean).join("\n"),
+    leftTextW
+  ) as string[];
+
+  const shipGstin = data.shipToGstin || data.partyGstin || "";
+  const shipCode = shipGstin && /^\d{2}/.test(shipGstin.trim()) ? shipGstin.trim().slice(0, 2) : "";
+  const shipAddrFull = formatFullStatutoryAddress(
+    data.shipToAddress || data.partyAddress,
+    data.shipToState || data.partyState,
+    data.shipToPincode || data.partyPincode,
+    shipGstin,
+    data.isGstActive
+  );
+  const shipLines = doc.splitTextToSize(
+    [
+      shipAddrFull || "—",
+      data.isGstActive ? `GSTIN/UIN : ${shipGstin || "Unregistered"}` : "",
+      data.isGstActive
+        ? `State Name : ${data.shipToState || data.partyState || data.placeOfSupply || "—"}${shipCode ? `, Code : ${shipCode}` : ""}`
+        : "",
+      data.shipToPhone ? `Ph : ${data.shipToPhone}` : "",
+    ].filter(Boolean).join("\n"),
+    leftTextW
+  ) as string[];
+
+  const billGstin = data.partyGstin || "";
+  const billCode = billGstin && /^\d{2}/.test(billGstin.trim()) ? billGstin.trim().slice(0, 2) : "";
+  const billAddrFull = formatFullStatutoryAddress(
+    data.partyAddress,
+    data.partyState,
+    data.partyPincode,
+    billGstin,
+    data.isGstActive
+  );
+  const billLines = doc.splitTextToSize(
+    [
+      billAddrFull || "—",
+      data.isGstActive ? `GSTIN/UIN : ${billGstin || "Unregistered"}${data.partyPan ? ` | PAN: ${data.partyPan}` : ""}` : "",
+      data.isGstActive
+        ? `State Name : ${data.partyState || data.placeOfSupply || "—"}${billCode ? `, Code : ${billCode}` : ""}`
+        : "",
+      data.isGstActive ? `Place of Supply : ${data.placeOfSupply || data.partyState || "—"}` : "",
+      data.partyPhone ? `Ph : ${data.partyPhone}` : "",
+    ].filter(Boolean).join("\n"),
+    leftTextW
+  ) as string[];
+
+  const sBoxH = Math.max(20, 8.5 + sellerLines.length * 2.85 + 2);
+  const dBoxH = Math.max(14, 7.6 + dispatchLines.length * 2.75 + 1.8);
+  const cBoxH = Math.max(17, 7.6 + shipLines.length * 2.75 + 1.8);
+  const bBoxH = Math.max(18, 7.6 + billLines.length * 2.75 + 1.8);
+  const leftTotalH = sBoxH + dBoxH + cBoxH + bBoxH;
+  const topH = Math.max(leftTotalH, 74);
+
+  const gridStartY = y;
+  doc.setLineWidth(0.35);
+  doc.rect(margin, gridStartY, contentWidth, topH);
+  doc.setLineWidth(0.22);
+  doc.line(midX, gridStartY, midX, gridStartY + topH);
+
+  // Draw Left 4 Boxes
+  if (hasLogo && data.logoDataUrl) {
+    try {
+      doc.addImage(data.logoDataUrl, inferImageFormat(data.logoDataUrl), margin + 1.8, gridStartY + 2, 12, 12);
+    } catch {
+      // skip invalid logo
+    }
+  }
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(8.8);
+  doc.setTextColor(0, 0, 0);
+  doc.text((data.sellerName || "Business Enterprise").slice(0, 50), sellerTextX, gridStartY + 4.5);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6.3);
+  if (sellerAddrMissing) doc.setTextColor(180, 0, 0);
+  doc.text(sellerLines, sellerTextX, gridStartY + 7.8);
+  doc.setTextColor(0, 0, 0);
+
+  let ly = gridStartY + sBoxH;
+  doc.line(margin, ly, midX, ly);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(5.8);
+  doc.text("Dispatch From", margin + 2, ly + 2.8);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7.2);
+  doc.text((dispatchName || "—").slice(0, 50), margin + 2, ly + 5.8);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6.1);
+  doc.text(dispatchLines, margin + 2, ly + 8.6);
+
+  ly += dBoxH;
+  doc.line(margin, ly, midX, ly);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(5.8);
+  doc.text("Consignee (Ship to)", margin + 2, ly + 2.8);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7.4);
+  doc.text((data.shipToName || data.partyName || "—").slice(0, 50), margin + 2, ly + 5.8);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6.1);
+  doc.text(shipLines, margin + 2, ly + 8.6);
+
+  ly += cBoxH;
+  doc.line(margin, ly, midX, ly);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(5.8);
+  doc.text("Buyer (Bill to)", margin + 2, ly + 2.8);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7.4);
+  doc.text((data.partyName || "Cash / Walk-in Party").slice(0, 50), margin + 2, ly + 5.8);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6.1);
+  doc.text(billLines, margin + 2, ly + 8.6);
+
+  // Right 2x7 Tally Meta Grid + Full-width Terms of Delivery row
+  const transporterFull = [data.transporterName || "", data.transporterId ? `(${data.transporterId})` : ""].filter(Boolean).join(" ");
+  const metaRows: Array<[string, string, string, string]> = [
+    ["Invoice No.", data.invoiceNumber, "Dated", formatDateDdMmYy(data.invoiceDate)],
+    ["e-Way Bill No.", data.ewayBillNo || "", "Mode/Terms of Payment", data.dueDate ? `Due ${formatDateDdMmYy(data.dueDate)}` : ""],
+    ["Reference No. & Date.", data.referenceNo || data.partyBillNo || "", "Other References", data.partyBillDate ? formatDateDdMmYy(data.partyBillDate) : ""],
+    ["Buyer's Order No.", data.referenceNo || "", "Dated", data.partyBillDate ? formatDateDdMmYy(data.partyBillDate) : ""],
+    ["Dispatch Doc No.", data.lrNo || "", "Delivery Note Date", data.ewayDate ? formatDateDdMmYy(data.ewayDate) : ""],
+    ["Dispatched through", transporterFull, "Destination", data.shipToState || data.placeOfSupply || ""],
+    ["Bill of Lading/LR-RR No.", data.lrNo || "", "Motor Vehicle No.", data.vehicleNo || ""],
+  ];
+  const termsRowH = Math.max(10, topH * 0.16);
+  const metaCellH = (topH - termsRowH) / metaRows.length;
+  doc.line(rightQuarterX, gridStartY, rightQuarterX, gridStartY + metaCellH * metaRows.length);
+  metaRows.forEach(([k1, v1, k2, v2], i) => {
+    const ry = gridStartY + i * metaCellH;
+    if (i > 0) doc.line(midX, ry, pageWidth - margin, ry);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(5.5);
+    doc.text(k1, midX + 1.6, ry + 2.6);
+    doc.text(k2, rightQuarterX + 1.6, ry + 2.6);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6.9);
+    doc.text((v1 || "").slice(0, 24), midX + 1.6, ry + 6.1);
+    doc.text((v2 || "").slice(0, 22), rightQuarterX + 1.6, ry + 6.1);
+  });
+  const termsY = gridStartY + metaCellH * metaRows.length;
+  doc.line(midX, termsY, pageWidth - margin, termsY);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(5.5);
+  doc.text("Terms of Delivery", midX + 1.6, termsY + 2.8);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6.2);
+  doc.text(
+    doc.splitTextToSize(
+      data.terms || (data.placeOfSupply && data.isGstActive ? `Place of Supply: ${data.placeOfSupply}` : ""),
+      contentWidth * 0.5 - 3.2
+    ).slice(0, 3),
+    midX + 1.6,
+    termsY + 5.8
+  );
+
+  y = gridStartY + topH;
+
+  // Classic TallyPrime Item Table (vertical rules only — NO horizontal lines between items!)
+  const totalQty = data.items.reduce((s, it) => s + Number(it.qty || 0), 0);
+  const bodyRows: Array<Array<string | { content: string; styles?: Record<string, unknown> }>> = data.items.map((it, idx) => [
+    String(idx + 1),
+    { content: String(it.name ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]+/g, ""), styles: { fontStyle: "bold" } },
+    data.isGstActive ? it.hsnCode || "" : "",
+    `${Number(it.qty || 0).toLocaleString("en-IN", { maximumFractionDigits: 3 })} ${cleanUnit(it.unit)}`.trim(),
+    fmt(it.rate),
+    cleanUnit(it.unit),
+    fmt(it.taxable || it.total),
+  ]);
+  for (const add of data.additionalLedgers) {
+    const sign = add.kind === "DISCOUNT" ? "(-)" : "";
+    bodyRows.push([
+      "",
+      { content: add.name, styles: { fontStyle: "italic", halign: "right" } },
+      "", "", "", "",
+      `${sign}${fmt(add.amount)}`,
+    ]);
+  }
+  if (data.isGstActive) {
+    if (data.isInterState && data.igstTotal > 0) {
+      bodyRows.push(["", { content: "OUTPUT IGST", styles: { fontStyle: "bolditalic", halign: "right" } }, "", "", "", "", fmt(data.igstTotal)]);
+    } else {
+      if (data.cgstTotal > 0) bodyRows.push(["", { content: "OUTPUT CGST", styles: { fontStyle: "bolditalic", halign: "right" } }, "", "", "", "", fmt(data.cgstTotal)]);
+      if (data.sgstTotal > 0) bodyRows.push(["", { content: "OUTPUT SGST", styles: { fontStyle: "bolditalic", halign: "right" } }, "", "", "", "", fmt(data.sgstTotal)]);
+    }
+    if ((data.cessTotal ?? 0) > 0) {
+      bodyRows.push(["", { content: "COMPENSATION CESS", styles: { fontStyle: "bolditalic", halign: "right" } }, "", "", "", "", fmt(data.cessTotal ?? 0)]);
+    }
+  }
+  if (Math.abs(data.roundOff) > 0.001) {
+    bodyRows.push([
+      "",
+      { content: "Round Off", styles: { fontStyle: "italic", halign: "right" } },
+      "", "", "", "",
+      `${data.roundOff < 0 ? "(-)" : ""}${fmt(Math.abs(data.roundOff))}`,
+    ]);
+  }
+
+  autoTable(doc, {
+    startY: y,
+    head: [["Sl\nNo.", "Description of Goods", "HSN/SAC", "Quantity", "Rate", "per", `Amount`]],
+    body: bodyRows,
+    foot: [["", "Total", "", `${totalQty.toLocaleString("en-IN", { maximumFractionDigits: 3 })}`, "", "", `${cur} ${fmt(data.grandTotal)}`]],
+    theme: "plain",
+    styles: {
+      textColor: [0, 0, 0],
+      lineColor: [0, 0, 0],
+      font: "helvetica",
+    },
+    headStyles: {
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
+      fontStyle: "bold",
+      fontSize: 6.8,
+      lineWidth: 0.22,
+      halign: "center",
+      cellPadding: 1.6,
+    },
+    bodyStyles: {
+      fontSize: 7.0,
+      textColor: [0, 0, 0],
+      lineWidth: { left: 0.22, right: 0.22, top: 0, bottom: 0 },
+      cellPadding: { top: 1.4, bottom: 1.4, left: 1.6, right: 1.6 },
+    },
+    footStyles: {
+      fillColor: [255, 255, 255],
+      textColor: [0, 0, 0],
+      fontStyle: "bold",
+      fontSize: 7.6,
+      lineWidth: 0.25,
+      cellPadding: 1.7,
+    },
+    columnStyles: {
+      0: { halign: "center", cellWidth: 9 },
+      1: { halign: "left", cellWidth: 76 },
+      2: { halign: "center", cellWidth: 20 },
+      3: { halign: "right", cellWidth: 25 },
+      4: { halign: "right", cellWidth: 21 },
+      5: { halign: "center", cellWidth: 12 },
+      6: { halign: "right", cellWidth: 31, fontStyle: "bold" },
+    },
+    margin: { left: margin, right: margin },
+  });
+
+  y = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 150);
+
+  // Amount Chargeable (in words) + E. & O.E
+  doc.setLineWidth(0.25);
+  doc.rect(margin, y, contentWidth, 11);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6.0);
+  doc.text("Amount Chargeable (in words)", margin + 2, y + 3.4);
+  doc.setFont("helvetica", "italic");
+  doc.text("E. & O.E", pageWidth - margin - 2, y + 3.4, { align: "right" });
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7.4);
+  doc.text(doc.splitTextToSize(data.amountInWords || inrAmountInWords(data.grandTotal, cur), contentWidth - 4).slice(0, 2), margin + 2, y + 7.2);
+  y += 11;
+
+  // Classic 2-Tier TallyPrime HSN/SAC Tax Analysis Table
+  if (data.isGstActive && data.items.length > 0 && data.showHsnSummary !== false) {
+    const hsnMap = new Map<string, { hsn: string; taxable: number; rate: number; tax: number }>();
+    for (const it of data.items) {
+      const k = `${it.hsnCode || "NA"}_${it.gstPct}`;
+      const ex = hsnMap.get(k) ?? { hsn: it.hsnCode || "NA", taxable: 0, rate: it.gstPct, tax: 0 };
+      ex.taxable += Number(it.taxable || 0);
+      ex.tax += Number(it.taxAmt || 0);
+      hsnMap.set(k, ex);
+    }
+    const vals = Array.from(hsnMap.values());
+    const totTaxable = vals.reduce((s, h) => s + h.taxable, 0);
+    const totTax = vals.reduce((s, h) => s + h.tax, 0);
+
+    const hsnHead = data.isInterState
+      ? [
+          [
+            { content: "HSN/SAC", rowSpan: 2, styles: { valign: "middle" as const } },
+            { content: "Taxable\nValue", rowSpan: 2, styles: { valign: "middle" as const } },
+            { content: "Integrated Tax", colSpan: 2, styles: { halign: "center" as const } },
+            { content: "Total\nTax Amount", rowSpan: 2, styles: { valign: "middle" as const } },
+          ],
+          ["Rate", "Amount"],
+        ]
+      : [
+          [
+            { content: "HSN/SAC", rowSpan: 2, styles: { valign: "middle" as const } },
+            { content: "Taxable\nValue", rowSpan: 2, styles: { valign: "middle" as const } },
+            { content: "Central Tax", colSpan: 2, styles: { halign: "center" as const } },
+            { content: "State Tax", colSpan: 2, styles: { halign: "center" as const } },
+            { content: "Total\nTax Amount", rowSpan: 2, styles: { valign: "middle" as const } },
+          ],
+          ["Rate", "Amount", "Rate", "Amount"],
+        ];
+    const hsnBody = vals.map((h) =>
+      data.isInterState
+        ? [h.hsn, fmt(h.taxable), `${h.rate}%`, fmt(h.tax), fmt(h.tax)]
+        : [h.hsn, fmt(h.taxable), `${h.rate / 2}%`, fmt(h.tax / 2), `${h.rate / 2}%`, fmt(h.tax / 2), fmt(h.tax)]
+    );
+    const hsnFoot = data.isInterState
+      ? [["Total", fmt(totTaxable), "", fmt(totTax), fmt(totTax)]]
+      : [["Total", fmt(totTaxable), "", fmt(totTax / 2), "", fmt(totTax / 2), fmt(totTax)]];
+
+    autoTable(doc, {
+      startY: y,
+      head: hsnHead,
+      body: hsnBody,
+      foot: hsnFoot,
+      theme: "grid",
+      headStyles: { fillColor: [255, 255, 255], textColor: [0, 0, 0], fontStyle: "bold", fontSize: 6.1, lineColor: [0, 0, 0], lineWidth: 0.2, cellPadding: 1.1, halign: "center" },
+      bodyStyles: { fontSize: 6.2, textColor: [0, 0, 0], lineColor: [0, 0, 0], lineWidth: 0.18, cellPadding: 1.1, halign: "right" },
+      footStyles: { fillColor: [255, 255, 255], textColor: [0, 0, 0], fontStyle: "bold", fontSize: 6.4, lineColor: [0, 0, 0], lineWidth: 0.22, cellPadding: 1.2, halign: "right" },
+      columnStyles: { 0: { halign: "left" } },
+      margin: { left: margin, right: margin },
+    });
+    y = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? y);
+
+    doc.setLineWidth(0.22);
+    doc.rect(margin, y, contentWidth, 8.5);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(6.2);
+    doc.text("Tax Amount (in words)  :", margin + 2, y + 3.4);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6.7);
+    doc.text(doc.splitTextToSize(inrAmountInWords(totTax, cur), contentWidth - 36).slice(0, 2), margin + 32, y + 3.4);
+    y += 8.5;
+  }
+
+  if (y + 38 > pageHeight - 10) {
+    doc.addPage();
+    y = 12;
+  }
+
+  // Bottom 50/50 Box: PAN + Bank Details + Declaration | for Seller + Authorised Signatory
+  const botH = 34;
+  doc.setLineWidth(0.3);
+  doc.rect(margin, y, contentWidth, botH);
+  doc.setLineWidth(0.22);
+  doc.line(midX, y, midX, y + botH);
+
+  let by = y + 3.8;
+  if (data.sellerPan) {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(6.1);
+    doc.text(`Company's PAN`, margin + 2, by);
+    doc.setFont("helvetica", "bold");
+    doc.text(`: ${data.sellerPan}`, margin + 24, by);
+    by += 3.5;
+  }
+  if (data.isGstActive && data.showReverseChargeLine !== false) {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(5.9);
+    doc.text(`Tax Payable on Reverse Charge : ${data.isRcm ? "Yes" : "No"}`, margin + 2, by);
+    by += 3.5;
+  }
+  const bankLines = data.showBankDetails !== false ? buildBankLines(data) : [];
+  if (bankLines.length > 0) {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6.2);
+    doc.text("Company's Bank Details", margin + 2, by);
+    by += 3.0;
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(6.0);
+    doc.text(bankLines.slice(0, 4), margin + 2, by);
+    by += Math.min(bankLines.length, 4) * 2.8 + 1;
+  }
+  const declY = Math.max(by, y + 19.5);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(6.1);
+  doc.text("Declaration", margin + 2, declY);
+  doc.line(margin + 2, declY + 0.5, margin + 15.5, declY + 0.5);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(5.8);
+  doc.text(
+    doc.splitTextToSize(
+      data.footerDeclaration ||
+        "We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.",
+      contentWidth * 0.5 - 4
+    ).slice(0, 3),
+    margin + 2,
+    declY + 3.2
+  );
+
+  // Optional non-IRN compact QR on bottom-right left corner (e.g. UPI / e-Way)
+  const secondaryQr = qrs.find((q) => q.key !== "einvoice");
+  if (secondaryQr) {
+    drawQrCard(doc, secondaryQr, midX + 2.2, y + 3, 17, [0, 0, 0]);
+  }
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(6.8);
+  doc.text(`for ${data.sellerName}`.slice(0, 38), pageWidth - margin - 2.5, y + 4.8, { align: "right" });
+  if (data.showSignature !== false && data.signatureDataUrl?.startsWith("data:image/")) {
+    try {
+      doc.addImage(data.signatureDataUrl, inferImageFormat(data.signatureDataUrl), pageWidth - margin - 33, y + 8.5, 28, 12);
+    } catch {
+      // skip invalid signature
+    }
+  }
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6.4);
+  doc.text("Authorised Signatory", pageWidth - margin - 2.5, y + botH - 3.0, { align: "right" });
+
+  // Classic Tally Jurisdiction + Computer Generated footer
+  doc.setFontSize(6.1);
+  doc.setFont("helvetica", "bold");
+  if (data.sellerState) {
+    doc.text(`SUBJECT TO ${data.sellerState.toUpperCase()} JURISDICTION`, pageWidth / 2, y + botH + 4.2, { align: "center" });
+  }
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(5.9);
+  doc.text("This is a Computer Generated Invoice", pageWidth / 2, y + botH + (data.sellerState ? 7.8 : 4.2), { align: "center" });
 
   const safeNum = (data.invoiceNumber || "INVOICE").replace(/[^a-zA-Z0-9_-]/g, "_");
   doc.save(`${safeNum}.pdf`);

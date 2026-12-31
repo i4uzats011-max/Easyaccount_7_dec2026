@@ -850,3 +850,233 @@ export async function syncOrAutoMirrorAfterEwbIrn(params: {
   });
   return { syncedExisting: false, autoMirrored };
 }
+
+export interface IcMirrorStatus {
+  state: "IS_MIRROR" | "MIRRORED" | "READY" | "PENDING_EWB_IRN";
+  sourceVoucherId?: string;
+  targetEntityId?: string;
+  targetEntityCode?: string;
+  targetEntityName?: string;
+  mirrorVoucherId?: string;
+  mirrorVoucherNumber?: string;
+  mirrorVoucherType?: string;
+  requiresEwbAndIrn?: boolean;
+  hasEwayBill?: boolean;
+  hasIrn?: boolean;
+  missingDocs?: string[];
+  matchKind?: "EXACT_TAG" | "COUNTERPART_BILL";
+}
+
+function getOppositeMatchType(srcType: string): AllowedMirrorType | null {
+  const t = String(srcType || "").trim().toUpperCase();
+  if (t === "SALES") return "PURCHASE";
+  if (t === "PURCHASE") return "SALES";
+  if (t === "CREDIT_NOTE") return "DEBIT_NOTE";
+  if (t === "DEBIT_NOTE") return "CREDIT_NOTE";
+  if (t === "JOURNAL") return "JOURNAL";
+  return null;
+}
+
+/**
+ * Computes live inter-company mirror status for a batch of voucher rows (register page or single drilldown).
+ * Returns entries ONLY for vouchers that are already an `[IC-MIRROR:...]` entry or match a sibling subsidiary
+ * (excluding banking / non-eligible / cancelled vouchers).
+ */
+export async function computeIcMirrorStatuses(
+  tenantId: string,
+  rows: Array<{
+    id: string;
+    entity_id: string;
+    voucher_type: string;
+    posting_date: string;
+    total_amount: string | number;
+    party_name?: string | null;
+    party_gstin?: string | null;
+    narration?: string | null;
+    status?: string | null;
+    eway_bill_no?: string | null;
+    irn_no?: string | null;
+  }>
+): Promise<Map<string, IcMirrorStatus>> {
+  const result = new Map<string, IcMirrorStatus>();
+  if (!rows.length) return result;
+
+  const tenantEntities = await db
+    .select({
+      id: entities.id,
+      company_code: entities.company_code,
+      name: entities.name,
+      gstin: entities.gstin,
+    })
+    .from(entities)
+    .where(eq(entities.tenant_id, tenantId));
+
+  if (tenantEntities.length < 2) return result;
+
+  type Candidate = {
+    row: (typeof rows)[number];
+    target: (typeof tenantEntities)[number];
+    oppType: AllowedMirrorType;
+    amt: number;
+    dateStr: string;
+  };
+  const candidates: Candidate[] = [];
+
+  for (const r of rows) {
+    const narr = String(r.narration || "");
+    const tagMatch = narr.match(/\[IC-MIRROR:([0-9a-f-]{36})\]/i);
+    if (tagMatch) {
+      result.set(r.id, {
+        state: "IS_MIRROR",
+        sourceVoucherId: tagMatch[1],
+        matchKind: "EXACT_TAG",
+      });
+      continue;
+    }
+    if (String(r.status || "").toUpperCase() === "CANCELLED") continue;
+    const oppType = getOppositeMatchType(r.voucher_type);
+    if (!oppType) continue;
+
+    const srcGstin = String(r.party_gstin || "").trim().toUpperCase();
+    const srcName = String(r.party_name || "").trim().toLowerCase();
+    const matched =
+      (srcGstin.length === 15
+        ? tenantEntities.find((e) => e.id !== r.entity_id && String(e.gstin || "").trim().toUpperCase() === srcGstin)
+        : undefined) ||
+      (srcName
+        ? tenantEntities.find((e) => e.id !== r.entity_id && String(e.name || "").trim().toLowerCase() === srcName)
+        : undefined);
+    if (!matched) continue;
+
+    candidates.push({
+      row: r,
+      target: matched,
+      oppType,
+      amt: Math.abs(Number(r.total_amount || 0)),
+      dateStr: String(r.posting_date || "").slice(0, 10),
+    });
+  }
+
+  if (!candidates.length) return result;
+
+  // 1) Exact [IC-MIRROR:<srcId>] matches across tenant in one batched query
+  const likeConds = candidates.map((c) => sql`v.narration LIKE ${`%[IC-MIRROR:${c.row.id}]%`}`);
+  const exactRes = await db.execute(sql`
+    SELECT v.id, v.entity_id, v.voucher_number, v.voucher_type, v.narration
+    FROM vouchers v
+    WHERE v.tenant_id = ${tenantId}::uuid
+      AND v.status != 'CANCELLED'
+      AND v.narration LIKE '%[IC-MIRROR:%'
+      AND (${sql.join(likeConds, sql` OR `)})
+  `);
+  const exactRows = (Array.isArray(exactRes) ? exactRes : (exactRes as { rows?: unknown[] }).rows ?? []) as Array<{
+    id: string;
+    entity_id: string;
+    voucher_number: string;
+    voucher_type: string;
+    narration: string;
+  }>;
+
+  const exactBySrc = new Map<string, (typeof exactRows)[number]>();
+  for (const er of exactRows) {
+    const m = String(er.narration || "").match(/\[IC-MIRROR:([0-9a-f-]{36})\]/i);
+    if (m && !exactBySrc.has(m[1])) exactBySrc.set(m[1], er);
+  }
+
+  // 2) Counterpart historical bill / journal detection (so already-imported Tally pairs show Mirrored ✓)
+  const unmatched = candidates.filter((c) => !exactBySrc.has(c.row.id));
+  const counterpartBySrc = new Map<
+    string,
+    { id: string; voucher_number: string; voucher_type: string }
+  >();
+  if (unmatched.length > 0) {
+    const cpConds = unmatched.map((c) => {
+      const dayWindow = c.oppType === "JOURNAL" ? 0 : 7;
+      return sql`(v.entity_id = ${c.target.id}::uuid AND v.voucher_type = ${c.oppType} AND abs(v.total_amount::numeric - ${c.amt}) <= 1.00 AND abs(v.posting_date::date - ${c.dateStr}::date) <= ${dayWindow})`;
+    });
+    const cpRes = await db.execute(sql`
+      SELECT v.id, v.entity_id, v.voucher_type, v.voucher_number, v.posting_date, v.total_amount::numeric AS amt
+      FROM vouchers v
+      WHERE v.tenant_id = ${tenantId}::uuid
+        AND v.status != 'CANCELLED'
+        AND (${sql.join(cpConds, sql` OR `)})
+    `);
+    const cpRows = (Array.isArray(cpRes) ? cpRes : (cpRes as { rows?: unknown[] }).rows ?? []) as Array<{
+      id: string;
+      entity_id: string;
+      voucher_type: string;
+      voucher_number: string;
+      posting_date: string;
+      amt: string | number;
+    }>;
+    for (const c of unmatched) {
+      const dayWindow = c.oppType === "JOURNAL" ? 0 : 7;
+      const cMs = Date.parse(c.dateStr);
+      const hit = cpRows.find((r) => {
+        if (r.entity_id !== c.target.id || r.voucher_type !== c.oppType) return false;
+        if (Math.abs(Number(r.amt || 0) - c.amt) > 1.0) return false;
+        const rMs = Date.parse(String(r.posting_date || "").slice(0, 10));
+        if (!Number.isFinite(cMs) || !Number.isFinite(rMs)) return false;
+        return Math.abs(rMs - cMs) / 86400000 <= dayWindow + 0.01;
+      });
+      if (hit) {
+        counterpartBySrc.set(c.row.id, {
+          id: hit.id,
+          voucher_number: hit.voucher_number,
+          voucher_type: hit.voucher_type,
+        });
+      }
+    }
+  }
+
+  for (const c of candidates) {
+    const exact = exactBySrc.get(c.row.id);
+    if (exact) {
+      result.set(c.row.id, {
+        state: "MIRRORED",
+        targetEntityId: c.target.id,
+        targetEntityCode: c.target.company_code,
+        targetEntityName: c.target.name,
+        mirrorVoucherId: exact.id,
+        mirrorVoucherNumber: exact.voucher_number,
+        mirrorVoucherType: exact.voucher_type,
+        matchKind: "EXACT_TAG",
+      });
+      continue;
+    }
+    const cp = counterpartBySrc.get(c.row.id);
+    if (cp) {
+      result.set(c.row.id, {
+        state: "MIRRORED",
+        targetEntityId: c.target.id,
+        targetEntityCode: c.target.company_code,
+        targetEntityName: c.target.name,
+        mirrorVoucherId: cp.id,
+        mirrorVoucherNumber: cp.voucher_number,
+        mirrorVoucherType: cp.voucher_type,
+        matchKind: "COUNTERPART_BILL",
+      });
+      continue;
+    }
+    const requiresEwbAndIrn = doesMirrorRequireEwbAndIrn(c.row.voucher_type);
+    const hasEwayBill = Boolean(String(c.row.eway_bill_no || "").trim());
+    const hasIrn = Boolean(String(c.row.irn_no || "").trim());
+    const missingDocs: string[] = [];
+    if (requiresEwbAndIrn) {
+      if (!hasEwayBill) missingDocs.push("E-Way Bill");
+      if (!hasIrn) missingDocs.push("e-Invoice (IRN)");
+    }
+    result.set(c.row.id, {
+      state: missingDocs.length > 0 ? "PENDING_EWB_IRN" : "READY",
+      targetEntityId: c.target.id,
+      targetEntityCode: c.target.company_code,
+      targetEntityName: c.target.name,
+      requiresEwbAndIrn,
+      hasEwayBill,
+      hasIrn,
+      missingDocs,
+    });
+  }
+
+  return result;
+}

@@ -702,6 +702,7 @@ export function InvoiceDesignerPanel({
                           mybillbook_ornate: "Ornate Classic",
                           billbook_grid: "GST Bill Book",
                           tally_prime: "Tally Prime Grid",
+                          tally_prime_exact: "TallyPrime Exact (As-Is Sec 31)",
                           tally_boxed: "Classic Boxed",
                           sidebar_accent: "Sidebar Accent",
                           minimal_clean: "Minimal Clean",

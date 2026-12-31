@@ -6,6 +6,7 @@ import { formatDateDdMmYy } from "@/lib/date-format";
 import {
   Activity,
   AlertTriangle,
+  ArrowLeftRight,
   BookOpen,
   CheckCircle2,
   ChevronLeft,
@@ -27,6 +28,7 @@ import {
 } from "lucide-react";
 import type { GranularPermissions } from "@/lib/rbac-permissions";
 import { UniversalReportDrilldownModal, type DrilldownTarget } from "./UniversalReportDrilldownModal";
+import { InterCompanyMirrorModal, type IcMirrorStatus } from "./InterCompanyMirrorModal";
 import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 import type { Entity, GlAccount, InventoryItem, InventoryMovement, Voucher } from "@/db/schema";
 import {
@@ -147,6 +149,8 @@ export function FinancialsAndRegistersPanel({
   const canViewPnl = accessPermissions?.canViewPnl !== false;
   const canViewCf = accessPermissions?.canViewCashFlow !== false;
   const canViewAudit = accessPermissions?.canViewAuditLog !== false;
+  const canCreateMirror = accessPermissions?.canCreate !== false && !accessPermissions?.entityId;
+  const [mirrorModalVoucherId, setMirrorModalVoucherId] = useState<string | null>(null);
   const [finTab, setFinTab] = useState<FinancialSubTab>(() =>
     accessPermissions?.canViewPnl === false && accessPermissions?.canViewBalanceSheet === false
       ? accessPermissions?.canViewCashFlow !== false
@@ -289,7 +293,7 @@ export function FinancialsAndRegistersPanel({
   };
   const [regPage, setRegPage] = useState(1);
   const [regRefreshSeq, setRegRefreshSeq] = useState(0);
-  const [serverRows, setServerRows] = useState<Voucher[] | null>(null);
+  const [serverRows, setServerRows] = useState<Array<Voucher & { ic_mirror_status?: IcMirrorStatus | null }> | null>(null);
   const [serverMeta, setServerMeta] = useState<{ totalCount: number; totalPages: number }>({
     totalCount: totalVouchersCount ?? vouchers.length,
     totalPages: 1,
@@ -352,6 +356,7 @@ export function FinancialsAndRegistersPanel({
     }>;
     billAllocations: Array<{ bill_name: string; bill_type: string; amount: string; dr_cr: string }>;
     bankAllocations: Array<{ transaction_type: string; instrument_no: string; brs_status: string; amount: string }>;
+    ic_mirror_status?: IcMirrorStatus | null;
   } | null>(null);
 
   useEffect(() => {
@@ -2787,6 +2792,60 @@ export function FinancialsAndRegistersPanel({
                                 {v.currency_code} {v.forex_amount} @ {v.exchange_rate}
                               </span>
                             )}
+                            {(() => {
+                              const icSt = (v as Voucher & { ic_mirror_status?: IcMirrorStatus | null }).ic_mirror_status;
+                              if (!icSt) return null;
+                              if (icSt.state === "IS_MIRROR") {
+                                return (
+                                  <span
+                                    className="inline-flex items-center gap-0.5 rounded bg-slate-100 border border-slate-300 px-1.5 py-0.2 text-[9px] font-semibold text-slate-700"
+                                    title="This entry was auto-mirrored from a sibling subsidiary"
+                                  >
+                                    <ArrowLeftRight className="h-2.5 w-2.5" /> Mirrored Entry
+                                  </span>
+                                );
+                              }
+                              if (icSt.state === "MIRRORED") {
+                                return (
+                                  <span
+                                    className="inline-flex items-center gap-0.5 rounded bg-emerald-100 border border-emerald-300 px-1.5 py-0.2 text-[9px] font-bold text-emerald-800"
+                                    title={`Mirrored in ${icSt.targetEntityCode || "subsidiary"}${icSt.mirrorVoucherNumber ? ` as ${icSt.mirrorVoucherNumber}` : ""}`}
+                                  >
+                                    <CheckCircle2 className="h-2.5 w-2.5" /> Mirrored ✓{icSt.targetEntityCode ? ` → ${icSt.targetEntityCode}` : ""}
+                                  </span>
+                                );
+                              }
+                              if (icSt.state === "PENDING_EWB_IRN") {
+                                const missingLabel = (icSt.missingDocs || ["EWB/IRN"]).join(" + ");
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => setMirrorModalVoucherId(v.id)}
+                                    className="inline-flex items-center gap-0.5 rounded bg-amber-50 border border-amber-300 px-1.5 py-0.2 text-[9px] font-bold text-amber-900 hover:bg-amber-100"
+                                    title={`Inter-company mirror to ${icSt.targetEntityCode || "subsidiary"} held until ${missingLabel} completed`}
+                                  >
+                                    <ArrowLeftRight className="h-2.5 w-2.5" /> Mirror Hold ({missingLabel})
+                                  </button>
+                                );
+                              }
+                              return canCreateMirror && tenantId ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setMirrorModalVoucherId(v.id)}
+                                  className="inline-flex items-center gap-0.5 rounded bg-indigo-600 hover:bg-indigo-700 px-1.5 py-0.2 text-[9px] font-bold text-white shadow-sm"
+                                  title={`Pass mirror entry to ${icSt.targetEntityName || icSt.targetEntityCode || "sibling subsidiary"}`}
+                                >
+                                  <ArrowLeftRight className="h-2.5 w-2.5" /> Pass Mirror → {icSt.targetEntityCode || "Sub"}
+                                </button>
+                              ) : (
+                                <span
+                                  className="inline-flex items-center gap-0.5 rounded bg-slate-100 border border-slate-300 px-1.5 py-0.2 text-[9px] font-semibold text-slate-500"
+                                  title="Multi-branch create access required to pass inter-company mirror"
+                                >
+                                  <Lock className="h-2.5 w-2.5" /> Mirror Locked
+                                </span>
+                              );
+                            })()}
                           </div>
                         </td>
                         <td className="px-4 py-2.5 font-semibold text-slate-900">{v.party_name || "Cash / Internal"}</td>
@@ -3017,6 +3076,47 @@ export function FinancialsAndRegistersPanel({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {tenantId && drillVoucher.ic_mirror_status && (() => {
+                  const icSt = drillVoucher.ic_mirror_status;
+                  if (icSt.state === "IS_MIRROR") {
+                    return (
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-100 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700">
+                        <ArrowLeftRight className="h-3.5 w-3.5" /> Mirrored Entry
+                      </span>
+                    );
+                  }
+                  if (icSt.state === "MIRRORED") {
+                    return (
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-800">
+                        <CheckCircle2 className="h-3.5 w-3.5" /> Mirrored ✓{icSt.targetEntityCode ? ` → ${icSt.targetEntityCode}` : ""}
+                      </span>
+                    );
+                  }
+                  if (icSt.state === "PENDING_EWB_IRN") {
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setMirrorModalVoucherId(drillVoucher.voucher.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 px-2.5 py-1.5 text-[11px] font-bold text-amber-900"
+                      >
+                        <ArrowLeftRight className="h-3.5 w-3.5" /> Mirror Hold ({(icSt.missingDocs || ["EWB/IRN"]).join(" + ")})
+                      </button>
+                    );
+                  }
+                  return canCreateMirror ? (
+                    <button
+                      type="button"
+                      onClick={() => setMirrorModalVoucherId(drillVoucher.voucher.id)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 px-2.5 py-1.5 text-[11px] font-bold text-white"
+                    >
+                      <ArrowLeftRight className="h-3.5 w-3.5" /> Pass Mirror → {icSt.targetEntityCode || "Sub"}
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-100 px-2.5 py-1.5 text-[11px] font-semibold text-slate-500">
+                      <Lock className="h-3.5 w-3.5" /> Mirror Locked
+                    </span>
+                  );
+                })()}
                 {tenantId && drillVoucher.voucher.status !== "CANCELLED" && (
                   <button
                     type="button"
@@ -3149,6 +3249,22 @@ export function FinancialsAndRegistersPanel({
           if (onCreatedVoucher) onCreatedVoucher();
         }}
       />
+      {mirrorModalVoucherId && tenantId && (
+        <InterCompanyMirrorModal
+          tenantId={tenantId}
+          sourceVoucherId={mirrorModalVoucherId}
+          mode="manual"
+          onClose={() => setMirrorModalVoucherId(null)}
+          onMirrored={(_res, msg) => {
+            setRegActionMsg({ kind: "ok", text: msg });
+            setRegRefreshSeq((s) => s + 1);
+            if (drillVoucher && drillVoucher.voucher.id === mirrorModalVoucherId) {
+              void openVoucherDrilldown(mirrorModalVoucherId);
+            }
+            if (onCreatedVoucher) onCreatedVoucher();
+          }}
+        />
+      )}
     </div>
   );
 }

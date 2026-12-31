@@ -152,6 +152,7 @@ export type InvoiceLayoutArchetype =
   | "banner"
   | "mybillbook_ornate"
   | "tally_prime"
+  | "tally_prime_exact"
   | "tally_boxed"
   | "billbook_grid"
   | "sidebar_accent"

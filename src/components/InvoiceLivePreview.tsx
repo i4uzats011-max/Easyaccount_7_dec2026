@@ -9,9 +9,11 @@ import type {
 } from "@/lib/features";
 import {
   formatFullSellerAddress,
+  formatFullStatutoryAddress,
   formatSimpleAddress,
   getInvoiceTemplate,
   hexToRgbTuple,
+  inrAmountInWords,
   type PdfInvoiceData,
 } from "@/lib/invoice-pdf";
 import {
@@ -212,6 +214,454 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
       )}
     </div>
   );
+
+  // Exact 1:1 Authentic TallyPrime Classic Print Format (Pure B&W, CGST Sec 31 / Rule 46)
+  if (tpl.layoutStyle === "tally_prime_exact") {
+    const qtySum = data.items.reduce((s, it) => s + Number(it.qty || 0), 0);
+    const sellerCode = data.sellerGstin && /^\d{2}/.test(data.sellerGstin.trim()) ? data.sellerGstin.trim().slice(0, 2) : "";
+    const sellerAddrFull = formatFullStatutoryAddress(
+      data.sellerAddress,
+      data.sellerState,
+      data.sellerPincode,
+      data.sellerGstin,
+      data.isGstActive
+    );
+    const sellerAddrMissing = Boolean(data.isGstActive && !sellerAddrFull);
+
+    const hasCustomDispatch = Boolean((data.dispatchFromAddress || "").trim() || (data.dispatchFromName || "").trim());
+    const dispatchName = (hasCustomDispatch ? data.dispatchFromName : data.sellerName) || data.sellerName;
+    const dispatchGstin = data.dispatchFromGstin || data.sellerGstin || "";
+    const dispatchAddrFull = hasCustomDispatch
+      ? formatFullStatutoryAddress(
+          data.dispatchFromAddress,
+          data.dispatchFromState || data.sellerState,
+          data.dispatchFromPincode || data.sellerPincode,
+          dispatchGstin,
+          data.isGstActive
+        )
+      : sellerAddrFull;
+
+    const shipGstin = data.shipToGstin || data.partyGstin || "";
+    const shipCode = shipGstin && /^\d{2}/.test(shipGstin.trim()) ? shipGstin.trim().slice(0, 2) : "";
+    const shipAddrFull = formatFullStatutoryAddress(
+      data.shipToAddress || data.partyAddress,
+      data.shipToState || data.partyState,
+      data.shipToPincode || data.partyPincode,
+      shipGstin,
+      data.isGstActive
+    );
+
+    const billGstin = data.partyGstin || "";
+    const billCode = billGstin && /^\d{2}/.test(billGstin.trim()) ? billGstin.trim().slice(0, 2) : "";
+    const billAddrFull = formatFullStatutoryAddress(
+      data.partyAddress,
+      data.partyState,
+      data.partyPincode,
+      billGstin,
+      data.isGstActive
+    );
+
+    const transporterFull = [data.transporterName || "", data.transporterId ? `(${data.transporterId})` : ""].filter(Boolean).join(" ");
+    const metaGrid: Array<[string, string, string, string]> = [
+      ["Invoice No.", data.invoiceNumber, "Dated", formatDateDdMmYy(data.invoiceDate)],
+      ["e-Way Bill No.", data.ewayBillNo || "", "Mode/Terms of Payment", data.dueDate ? `Due ${formatDateDdMmYy(data.dueDate)}` : ""],
+      ["Reference No. & Date.", data.referenceNo || data.partyBillNo || "", "Other References", data.partyBillDate ? formatDateDdMmYy(data.partyBillDate) : ""],
+      ["Buyer's Order No.", data.referenceNo || "", "Dated", data.partyBillDate ? formatDateDdMmYy(data.partyBillDate) : ""],
+      ["Dispatch Doc No.", data.lrNo || "", "Delivery Note Date", data.ewayDate ? formatDateDdMmYy(data.ewayDate) : ""],
+      ["Dispatched through", transporterFull, "Destination", data.shipToState || data.placeOfSupply || ""],
+      ["Bill of Lading/LR-RR No.", data.lrNo || "", "Motor Vehicle No.", data.vehicleNo || ""],
+    ];
+
+    const hsnMap = new Map<string, { hsn: string; taxable: number; rate: number; tax: number }>();
+    for (const it of data.items) {
+      const k = `${it.hsnCode || "NA"}_${it.gstPct}`;
+      const ex = hsnMap.get(k) ?? { hsn: it.hsnCode || "NA", taxable: 0, rate: it.gstPct, tax: 0 };
+      ex.taxable += Number(it.taxable || 0);
+      ex.tax += Number(it.taxAmt || 0);
+      hsnMap.set(k, ex);
+    }
+    const hsnRows = Array.from(hsnMap.values());
+    const totHsnTaxable = hsnRows.reduce((s, h) => s + h.taxable, 0);
+    const totHsnTax = hsnRows.reduce((s, h) => s + h.tax, 0);
+    const bankLines: Array<{ k: string; v: string }> = [];
+    if (data.bankHolderName) bankLines.push({ k: "A/c Holder's Name", v: data.bankHolderName });
+    if (data.bankName) bankLines.push({ k: "Bank Name", v: data.bankName });
+    if (data.bankAccountNo) bankLines.push({ k: "A/c No.", v: data.bankAccountNo });
+    if (data.bankBranch || data.bankIfsc) {
+      bankLines.push({ k: "Branch & IFS Code", v: [data.bankBranch, data.bankIfsc].filter(Boolean).join(" & ") });
+    }
+    const irnQr = qrs.find((q) => q.key === "einvoice");
+    const secondaryQr = qrs.find((q) => q.key !== "einvoice");
+    const heading = data.docTitle || (data.isGstActive ? "Tax Invoice" : "Bill of Supply");
+
+    return (
+      <div className="w-full max-w-2xl mx-auto bg-white text-black shadow-lg p-3 text-[9.5px] font-sans leading-tight">
+        {/* Centered classic Tally heading ABOVE outer black frame */}
+        <div className="flex items-baseline justify-between mb-1">
+          <span className="text-[8.5px] font-bold min-w-[70px]">{data.irnNo?.trim() ? "e-Invoice" : ""}</span>
+          <span className="text-[13px] font-bold tracking-tight">{heading}</span>
+          <span className="text-[7.5px] italic min-w-[70px] text-right">{copyBadge ? `(${copyBadge})` : ""}</span>
+        </div>
+
+        {/* Optional e-Invoice header box (IRN left + Signed QR right) */}
+        {data.irnNo?.trim() && (
+          <div className="border border-b-0 border-black p-1.5 flex items-start justify-between gap-3 text-[8px]">
+            <div className="space-y-0.5 min-w-0 font-mono">
+              <div className="break-all"><strong className="font-sans">IRN :</strong> {data.irnNo.trim()}</div>
+              <div><strong className="font-sans">Ack No. :</strong> {data.irnAckNo || "—"}</div>
+              <div><strong className="font-sans">Ack Date :</strong> {data.irnAckDate ? formatDateDdMmYy(data.irnAckDate) : "—"}</div>
+            </div>
+            {irnQr?.url && (
+              <img src={irnQr.url} alt="e-Invoice QR" className="w-16 h-16 shrink-0 border border-slate-300" />
+            )}
+          </div>
+        )}
+
+        {/* Outer crisp black TallyPrime frame */}
+        <div className="border border-black">
+          {/* Top 50/50 Statutory Header */}
+          <div className="grid grid-cols-1 md:grid-cols-2 border-b border-black">
+            {/* Left 4 stacked boxes: Seller Registered | Dispatch From | Ship To | Bill To */}
+            <div className="md:border-r border-black divide-y divide-black">
+              <div className="p-1.5 flex items-start gap-2">
+                {hasLogo && (
+                  <img src={data.logoDataUrl} alt="Logo" className="w-9 h-9 object-contain shrink-0" />
+                )}
+                <div className="min-w-0 space-y-0.5">
+                  <div className="font-bold text-[10.5px]">{data.sellerName}</div>
+                  {sellerAddrFull ? (
+                    <div className="text-[8px]">Regd. Address: {sellerAddrFull}</div>
+                  ) : sellerAddrMissing ? (
+                    <div className="text-[8px] font-bold text-rose-700">REGISTERED ADDRESS MISSING — CGST Rule 46(a)</div>
+                  ) : null}
+                  {data.isGstActive && (
+                    <div className="text-[8px] font-mono">GSTIN/UIN: <strong>{data.sellerGstin || "—"}</strong></div>
+                  )}
+                  {data.isGstActive && (
+                    <div className="text-[8px]">State Name : {data.sellerState || "—"}{sellerCode ? `, Code : ${sellerCode}` : ""}</div>
+                  )}
+                  {(data.sellerPhone || data.sellerEmail) && (
+                    <div className="text-[7.5px]">
+                      {[data.sellerPhone ? `Contact : ${data.sellerPhone}` : "", data.sellerEmail ? `E-Mail : ${data.sellerEmail}` : ""].filter(Boolean).join(" | ")}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="p-1.5 space-y-0.5">
+                <div className="text-[7px] text-slate-700">Dispatch From</div>
+                <div className="font-bold text-[9px]">{dispatchName}</div>
+                <div className="text-[8px]">{dispatchAddrFull || "Same as Registered Address"}</div>
+                {data.isGstActive && dispatchGstin && (
+                  <div className="text-[7.5px] font-mono">GSTIN/UIN : {dispatchGstin}</div>
+                )}
+                {data.dispatchFromPhone && <div className="text-[7.5px]">Ph : {data.dispatchFromPhone}</div>}
+              </div>
+
+              <div className="p-1.5 space-y-0.5">
+                <div className="text-[7px] text-slate-700">Consignee (Ship to)</div>
+                <div className="font-bold text-[9.5px]">{data.shipToName || data.partyName}</div>
+                {shipAddrFull && <div className="text-[8px]">{shipAddrFull}</div>}
+                {data.isGstActive && (
+                  <div className="text-[8px] font-mono">GSTIN/UIN : {shipGstin || "Unregistered"}</div>
+                )}
+                {data.isGstActive && (
+                  <div className="text-[8px]">
+                    State Name : {data.shipToState || data.partyState || data.placeOfSupply || "—"}{shipCode ? `, Code : ${shipCode}` : ""}
+                  </div>
+                )}
+                {data.shipToPhone && <div className="text-[7.5px]">Ph : {data.shipToPhone}</div>}
+              </div>
+
+              <div className="p-1.5 space-y-0.5">
+                <div className="text-[7px] text-slate-700">Buyer (Bill to)</div>
+                <div className="font-bold text-[9.5px]">{data.partyName}</div>
+                {billAddrFull && <div className="text-[8px]">{billAddrFull}</div>}
+                {data.isGstActive && (
+                  <div className="text-[8px] font-mono">
+                    GSTIN/UIN : {billGstin || "Unregistered"}{data.partyPan ? ` | PAN: ${data.partyPan}` : ""}
+                  </div>
+                )}
+                {data.isGstActive && (
+                  <div className="text-[8px]">
+                    State Name : {data.partyState || data.placeOfSupply || "—"}{billCode ? `, Code : ${billCode}` : ""}
+                  </div>
+                )}
+                {data.isGstActive && (
+                  <div className="text-[8px]">Place of Supply : <strong>{data.placeOfSupply || data.partyState || "—"}</strong></div>
+                )}
+                {data.partyPhone && <div className="text-[7.5px]">Ph : {data.partyPhone}</div>}
+              </div>
+            </div>
+
+            {/* Right 2x7 Tally Meta Grid + Terms of Delivery */}
+            <div className="flex flex-col divide-y divide-black text-[8px]">
+              {metaGrid.map(([k1, v1, k2, v2], i) => (
+                <div key={i} className="grid grid-cols-2 divide-x divide-black">
+                  <div className="px-1.5 py-1 min-h-[26px]">
+                    <div className="text-[6.8px] text-slate-700">{k1}</div>
+                    <div className="font-bold font-mono truncate">{v1 || "\u00A0"}</div>
+                  </div>
+                  <div className="px-1.5 py-1 min-h-[26px]">
+                    <div className="text-[6.8px] text-slate-700">{k2}</div>
+                    <div className="font-bold font-mono truncate">{v2 || "\u00A0"}</div>
+                  </div>
+                </div>
+              ))}
+              <div className="px-1.5 py-1 flex-1 min-h-[34px]">
+                <div className="text-[6.8px] text-slate-700">Terms of Delivery</div>
+                <div className="text-[8px] mt-0.5">
+                  {data.terms || (data.isGstActive && data.placeOfSupply ? `Place of Supply: ${data.placeOfSupply}` : "")}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Classic Tally Item Table (vertical rules only — NO horizontal lines between items) */}
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-[8.5px]">
+              <thead>
+                <tr className="border-b border-black">
+                  <th className="p-1 border-r border-black text-center w-7">Sl No.</th>
+                  <th className="p-1 border-r border-black text-left">Description of Goods</th>
+                  <th className="p-1 border-r border-black text-center">HSN/SAC</th>
+                  <th className="p-1 border-r border-black text-right">Quantity</th>
+                  <th className="p-1 border-r border-black text-right">Rate</th>
+                  <th className="p-1 border-r border-black text-center">per</th>
+                  <th className="p-1 text-right">Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.items.map((it, idx) => (
+                  <tr key={idx} className="align-top">
+                    <td className="px-1 py-0.5 border-r border-black text-center">{idx + 1}</td>
+                    <td className="px-1 py-0.5 border-r border-black font-bold whitespace-pre-wrap break-words">{it.name}</td>
+                    <td className="px-1 py-0.5 border-r border-black text-center font-mono">{data.isGstActive ? it.hsnCode || "" : ""}</td>
+                    <td className="px-1 py-0.5 border-r border-black text-right font-mono">{it.qty} {it.unit}</td>
+                    <td className="px-1 py-0.5 border-r border-black text-right font-mono">{fmtInr(it.rate)}</td>
+                    <td className="px-1 py-0.5 border-r border-black text-center">{it.unit}</td>
+                    <td className="px-1 py-0.5 text-right font-mono font-bold">{fmtInr(it.taxable || it.total)}</td>
+                  </tr>
+                ))}
+                {data.additionalLedgers.map((add, i) => (
+                  <tr key={`add-${i}`}>
+                    <td className="px-1 py-0.5 border-r border-black" />
+                    <td className="px-1 py-0.5 border-r border-black text-right italic">{add.name}</td>
+                    <td className="px-1 py-0.5 border-r border-black" />
+                    <td className="px-1 py-0.5 border-r border-black" />
+                    <td className="px-1 py-0.5 border-r border-black" />
+                    <td className="px-1 py-0.5 border-r border-black" />
+                    <td className="px-1 py-0.5 text-right font-mono">{add.kind === "DISCOUNT" ? "(-)" : ""}{fmtInr(add.amount)}</td>
+                  </tr>
+                ))}
+                {data.isGstActive && (data.isInterState ? (
+                  data.igstTotal > 0 && (
+                    <tr>
+                      <td className="px-1 py-0.5 border-r border-black" />
+                      <td className="px-1 py-0.5 border-r border-black text-right font-bold italic">OUTPUT IGST</td>
+                      <td className="px-1 py-0.5 border-r border-black" />
+                      <td className="px-1 py-0.5 border-r border-black" />
+                      <td className="px-1 py-0.5 border-r border-black" />
+                      <td className="px-1 py-0.5 border-r border-black" />
+                      <td className="px-1 py-0.5 text-right font-mono font-bold">{fmtInr(data.igstTotal)}</td>
+                    </tr>
+                  )
+                ) : (
+                  <>
+                    {data.cgstTotal > 0 && (
+                      <tr>
+                        <td className="px-1 py-0.5 border-r border-black" />
+                        <td className="px-1 py-0.5 border-r border-black text-right font-bold italic">OUTPUT CGST</td>
+                        <td className="px-1 py-0.5 border-r border-black" />
+                        <td className="px-1 py-0.5 border-r border-black" />
+                        <td className="px-1 py-0.5 border-r border-black" />
+                        <td className="px-1 py-0.5 border-r border-black" />
+                        <td className="px-1 py-0.5 text-right font-mono font-bold">{fmtInr(data.cgstTotal)}</td>
+                      </tr>
+                    )}
+                    {data.sgstTotal > 0 && (
+                      <tr>
+                        <td className="px-1 py-0.5 border-r border-black" />
+                        <td className="px-1 py-0.5 border-r border-black text-right font-bold italic">OUTPUT SGST</td>
+                        <td className="px-1 py-0.5 border-r border-black" />
+                        <td className="px-1 py-0.5 border-r border-black" />
+                        <td className="px-1 py-0.5 border-r border-black" />
+                        <td className="px-1 py-0.5 border-r border-black" />
+                        <td className="px-1 py-0.5 text-right font-mono font-bold">{fmtInr(data.sgstTotal)}</td>
+                      </tr>
+                    )}
+                  </>
+                ))}
+                {Math.abs(data.roundOff) > 0.001 && (
+                  <tr>
+                    <td className="px-1 py-0.5 border-r border-black" />
+                    <td className="px-1 py-0.5 border-r border-black text-right italic">Round Off</td>
+                    <td className="px-1 py-0.5 border-r border-black" />
+                    <td className="px-1 py-0.5 border-r border-black" />
+                    <td className="px-1 py-0.5 border-r border-black" />
+                    <td className="px-1 py-0.5 border-r border-black" />
+                    <td className="px-1 py-0.5 text-right font-mono">{data.roundOff < 0 ? "(-)" : ""}{fmtInr(Math.abs(data.roundOff))}</td>
+                  </tr>
+                )}
+              </tbody>
+              <tfoot>
+                <tr className="border-t border-b border-black font-bold text-[9px]">
+                  <td className="p-1 border-r border-black" />
+                  <td className="p-1 border-r border-black text-right" colSpan={2}>Total</td>
+                  <td className="p-1 border-r border-black text-right font-mono">{Number(qtySum.toFixed(3))}</td>
+                  <td className="p-1 border-r border-black" colSpan={2} />
+                  <td className="p-1 text-right font-mono">{curSymbol} {fmtInr(data.grandTotal)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+
+          {/* Amount Chargeable (in words) */}
+          <div className="px-2 py-1 border-b border-black flex items-start justify-between gap-2">
+            <div>
+              <div className="text-[7px]">Amount Chargeable (in words)</div>
+              <div className="font-bold text-[8.8px]">{data.amountInWords || inrAmountInWords(data.grandTotal)}</div>
+            </div>
+            <span className="text-[7.5px] italic shrink-0">E. &amp; O.E</span>
+          </div>
+
+          {/* 2-Tier Authentic TallyPrime HSN/SAC Tax Analysis Table */}
+          {data.isGstActive && data.showHsnSummary !== false && hsnRows.length > 0 && (
+            <>
+              <div className="overflow-x-auto border-b border-black">
+                <table className="w-full border-collapse text-[7.8px]">
+                  <thead>
+                    <tr className="border-b border-black">
+                      <th rowSpan={2} className="p-1 border-r border-black text-left">HSN/SAC</th>
+                      <th rowSpan={2} className="p-1 border-r border-black text-right">Taxable Value</th>
+                      {data.isInterState ? (
+                        <th colSpan={2} className="p-1 border-r border-black text-center border-b border-black">Integrated Tax</th>
+                      ) : (
+                        <>
+                          <th colSpan={2} className="p-1 border-r border-black text-center border-b border-black">Central Tax</th>
+                          <th colSpan={2} className="p-1 border-r border-black text-center border-b border-black">State Tax</th>
+                        </>
+                      )}
+                      <th rowSpan={2} className="p-1 text-right">Total Tax Amount</th>
+                    </tr>
+                    <tr className="border-b border-black">
+                      {data.isInterState ? (
+                        <>
+                          <th className="p-0.5 border-r border-black text-center">Rate</th>
+                          <th className="p-0.5 border-r border-black text-right">Amount</th>
+                        </>
+                      ) : (
+                        <>
+                          <th className="p-0.5 border-r border-black text-center">Rate</th>
+                          <th className="p-0.5 border-r border-black text-right">Amount</th>
+                          <th className="p-0.5 border-r border-black text-center">Rate</th>
+                          <th className="p-0.5 border-r border-black text-right">Amount</th>
+                        </>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody className="font-mono">
+                    {hsnRows.map((h, i) => (
+                      <tr key={i} className="border-b border-black/40">
+                        <td className="p-0.5 border-r border-black text-left">{h.hsn}</td>
+                        <td className="p-0.5 border-r border-black text-right">{fmtInr(h.taxable)}</td>
+                        {data.isInterState ? (
+                          <>
+                            <td className="p-0.5 border-r border-black text-center">{h.rate}%</td>
+                            <td className="p-0.5 border-r border-black text-right">{fmtInr(h.tax)}</td>
+                          </>
+                        ) : (
+                          <>
+                            <td className="p-0.5 border-r border-black text-center">{h.rate / 2}%</td>
+                            <td className="p-0.5 border-r border-black text-right">{fmtInr(h.tax / 2)}</td>
+                            <td className="p-0.5 border-r border-black text-center">{h.rate / 2}%</td>
+                            <td className="p-0.5 border-r border-black text-right">{fmtInr(h.tax / 2)}</td>
+                          </>
+                        )}
+                        <td className="p-0.5 text-right">{fmtInr(h.tax)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot className="font-bold font-mono">
+                    <tr>
+                      <td className="p-1 border-r border-black text-left font-sans">Total</td>
+                      <td className="p-1 border-r border-black text-right">{fmtInr(totHsnTaxable)}</td>
+                      {data.isInterState ? (
+                        <>
+                          <td className="p-1 border-r border-black" />
+                          <td className="p-1 border-r border-black text-right">{fmtInr(totHsnTax)}</td>
+                        </>
+                      ) : (
+                        <>
+                          <td className="p-1 border-r border-black" />
+                          <td className="p-1 border-r border-black text-right">{fmtInr(totHsnTax / 2)}</td>
+                          <td className="p-1 border-r border-black" />
+                          <td className="p-1 border-r border-black text-right">{fmtInr(totHsnTax / 2)}</td>
+                        </>
+                      )}
+                      <td className="p-1 text-right">{fmtInr(totHsnTax)}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+              <div className="px-2 py-1 border-b border-black text-[8px]">
+                Tax Amount (in words) : <strong>{inrAmountInWords(totHsnTax)}</strong>
+              </div>
+            </>
+          )}
+
+          {/* Bottom 50/50 PAN + Bank Details + Declaration | for Seller + Authorised Signatory */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-black">
+            <div className="p-2 space-y-1">
+              {data.sellerPan && (
+                <div className="text-[7.8px]">Company&apos;s PAN : <strong className="font-mono">{data.sellerPan}</strong></div>
+              )}
+              {data.isGstActive && data.showReverseChargeLine !== false && (
+                <div className="text-[7.5px]">Tax Payable on Reverse Charge : <strong>{data.isRcm ? "Yes" : "No"}</strong></div>
+              )}
+              {data.showBankDetails !== false && bankLines.length > 0 && (
+                <div className="pt-0.5">
+                  <div className="text-[7.8px] font-bold">Company&apos;s Bank Details</div>
+                  {bankLines.map((b) => (
+                    <div key={b.k} className="text-[7.5px] font-mono">
+                      <span className="font-sans">{b.k} : </span><strong>{b.v}</strong>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="pt-1">
+                <div className="text-[7.8px] font-bold underline">Declaration</div>
+                <div className="text-[7.2px] leading-snug">
+                  {data.footerDeclaration ||
+                    "We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct."}
+                </div>
+              </div>
+            </div>
+            <div className="p-2 flex items-end justify-between gap-2 min-h-[78px]">
+              <div className="shrink-0">{secondaryQr && renderQrCard(secondaryQr, true)}</div>
+              <div className="text-right flex flex-col justify-between h-full min-h-[68px]">
+                <div className="font-bold text-[8.5px]">for {data.sellerName}</div>
+                <div>
+                  {data.showSignature !== false && data.signatureDataUrl?.startsWith("data:image/") && (
+                    <img src={data.signatureDataUrl} alt="Signature" className="h-8 ml-auto object-contain" />
+                  )}
+                  <div className="text-[8px] mt-1">Authorised Signatory</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Classic Tally Jurisdiction + Computer Generated Invoice footer */}
+        <div className="text-center pt-1.5 space-y-0.5">
+          {data.sellerState && (
+            <div className="text-[7.5px] font-bold">SUBJECT TO {data.sellerState.toUpperCase()} JURISDICTION</div>
+          )}
+          <div className="text-[7.2px]">This is a Computer Generated Invoice</div>
+        </div>
+      </div>
+    );
+  }
 
   // Authentic Colourful Tally Prime Tax Invoice / e-Invoice Grid (1:1 match to PDF)
   if (tpl.layoutStyle === "tally_prime") {

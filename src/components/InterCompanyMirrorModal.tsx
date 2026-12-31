@@ -4,6 +4,22 @@ import { useEffect, useState } from "react";
 import { ArrowLeftRight, CheckCircle2, Loader2, ShieldAlert, X } from "lucide-react";
 import { formatDateDdMmYy } from "@/lib/date-format";
 
+export interface IcMirrorStatus {
+  state: "IS_MIRROR" | "MIRRORED" | "READY" | "PENDING_EWB_IRN";
+  sourceVoucherId?: string;
+  targetEntityId?: string;
+  targetEntityCode?: string;
+  targetEntityName?: string;
+  mirrorVoucherId?: string;
+  mirrorVoucherNumber?: string;
+  mirrorVoucherType?: string;
+  requiresEwbAndIrn?: boolean;
+  hasEwayBill?: boolean;
+  hasIrn?: boolean;
+  missingDocs?: string[];
+  matchKind?: "EXACT_TAG" | "COUNTERPART_BILL";
+}
+
 export interface InterCompanyMirrorSuccess {
   ok: true;
   alreadyExisted?: boolean;

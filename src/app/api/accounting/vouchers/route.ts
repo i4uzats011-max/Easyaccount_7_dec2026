@@ -38,7 +38,7 @@ import { requireSessionUser } from "@/lib/auth/server";
 import { computePackingSummary, type PackingListData } from "@/lib/packing-list";
 import { saveUnstructuredArchive } from "@/lib/unstructured-store";
 import { parseEntityFeatures } from "@/lib/features";
-import { syncOrAutoMirrorAfterEwbIrn } from "@/lib/intercompany-mirror";
+import { computeIcMirrorStatuses, syncOrAutoMirrorAfterEwbIrn } from "@/lib/intercompany-mirror";
 import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { evaluateDuplicatePurchaseRisk } from "@/lib/duplicate-purchase-guard";
 import {
@@ -451,6 +451,8 @@ export async function GET(request: Request) {
         : undefined) ||
       null;
 
+    const icMirrorStatusMap = await computeIcMirrorStatuses(tenantId, [voucher]).catch(() => new Map());
+
     return NextResponse.json({
       voucher,
       journalLines: jLines,
@@ -460,6 +462,7 @@ export async function GET(request: Request) {
       attachments: attachRows,
       customsMeta,
       salesOrderMeta,
+      ic_mirror_status: icMirrorStatusMap.get(voucher.id) ?? null,
     });
   }
 
@@ -1251,6 +1254,8 @@ export async function GET(request: Request) {
     }
   }
 
+  const icMirrorStatusMap = await computeIcMirrorStatuses(tenantId, rows).catch(() => new Map());
+
   const enrichedRows = rows.map((r) => ({
     ...r,
     inventory_summary: invSummaryMap.get(r.id) ?? {
@@ -1259,6 +1264,7 @@ export async function GET(request: Request) {
       altUnits: [],
       primaryUnits: [],
     },
+    ic_mirror_status: icMirrorStatusMap.get(r.id) ?? null,
   }));
 
   const totalCount = agg?.totalCount ?? 0;
