@@ -1,6 +1,7 @@
 import { parseDelimitedRows } from "@/lib/boe-sheet-importer";
 import { matchEntityByDocument, type MatchableEntity } from "@/lib/entity-matcher";
 import { verifyGstinChecksum } from "@/lib/gstin-utils";
+import { stripIrrelevantSerialPrefix } from "@/lib/item-spelling-normalizer";
 import { readXlsxWorkbookFromBuffer } from "@/lib/xlsx-reader";
 import type { PdfExtractedPage } from "@/lib/pdf-ocr-extractor";
 
@@ -92,6 +93,12 @@ export interface ParsedBatchInvoice {
   placeOfSupply?: string;
   vehicleNo?: string;
   ewayBillNo?: string;
+  ewayDate?: string;
+  ewayValidUntil?: string;
+  transporterId?: string;
+  transporterName?: string;
+  transMode?: string;
+  distanceKm?: number;
   taxableAmount: number;
   cgstAmount: number;
   sgstAmount: number;
@@ -510,12 +517,33 @@ function extractEwayBillFields(text: string): {
   buyerGstin: string;
   buyerName: string;
   ewayBillNo: string;
+  ewayDate: string;
+  ewayValidUntil: string;
   vehicleNo: string;
+  transporterId: string;
+  transporterName: string;
+  transMode: string;
+  distanceKm: number;
   valueOfGoods: number;
   hsnCode: string;
 } {
-  const ewbNoM = text.match(/e-?\s*W\s*a\s*y\s*Bill\s*No\s*[:\-]?\s*([0-9][0-9\s]{10,18})/i);
+  const ewbNoM = text.match(/e-?\s*W\s*a\s*y\s*Bill\s*No\.?\s*[:\-]?\s*([0-9][0-9\s]{10,18})/i);
   const ewayBillNo = (ewbNoM?.[1] || "").replace(/\D/g, "").slice(0, 12);
+  const ewbDateM = text.match(/(?:e-?\s*Way\s*Bill\s*Date|Generated\s*Date|EWB\s*Date)\s*[:\-]?\s*(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{2,4})/i);
+  const ewayDate = ewbDateM ? normalizeInvoiceDate(ewbDateM[1]) : "";
+  const validM = text.match(/(?:Valid\s*Upto|Valid\s*Until|Validity)\s*[:\-]?\s*(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{2,4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?)?)/i);
+  const ewayValidUntil = validM ? validM[1].trim() : "";
+  const transIdM = text.match(/Transporter\s*ID\s*[:\-]?\s*([0-9A-Z]{10,15})/i);
+  const transporterId = transIdM ? transIdM[1].trim().toUpperCase() : "";
+  const transNameM = text.match(/Transporter\s*Name\s*[:\-]?\s*([^\r\n,|]{2,80})/i);
+  const transporterName = transNameM ? cleanEwbNameInline(transNameM[1]) : "";
+  const modeM = text.match(/(?:Mode\s*of\s*Transport|Transport\s*Mode|\bMode\b)\s*[:\-]?\s*(Road|Rail|Air|Ship)/i);
+  const transMode = modeM ? modeM[1].charAt(0).toUpperCase() + modeM[1].slice(1).toLowerCase() : "";
+  const distM = text.match(/(?:Approx\.?\s*)?Distance\s*(?:\(in\s*KM\)|km)?\s*[:\-]?\s*(\d{1,5})\s*(?:km)?/i);
+  const distanceKm = distM ? Number(distM[1]) : 0;
+  function cleanEwbNameInline(s: string) {
+    return s.replace(/\s{2,}/g, " ").trim();
+  }
   const docNoM =
     text.match(/Document\s+No\.?\s*[:\-]?\s*([A-Z0-9][A-Z0-9/\-_]{1,31})/i) ||
     text.match(/Doc\s+No\.?\s*[:\-]\s*(?:Tax\s*Invoice|Invoice|Bill|Credit\s*Note|Debit\s*Note|Challan)?\s*[-–:]?\s*([A-Z0-9][A-Z0-9/\-_]{1,31})/i);
@@ -549,7 +577,7 @@ function extractEwayBillFields(text: string): {
   const sellerGstin = supGstins[0] || fallbackGstins[0] || "";
   const buyerGstin = recGstins[0] || fallbackGstins.find((g) => g !== sellerGstin) || "";
 
-  return { docNo, docDate, sellerGstin, sellerName, buyerGstin, buyerName, ewayBillNo, vehicleNo, valueOfGoods, hsnCode };
+  return { docNo, docDate, sellerGstin, sellerName, buyerGstin, buyerName, ewayBillNo, ewayDate, ewayValidUntil, vehicleNo, transporterId, transporterName, transMode, distanceKm, valueOfGoods, hsnCode };
 }
 
 function quickExtractInvoiceNo(text: string): string {
@@ -1127,10 +1155,12 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
     );
 
   const cleanItemDesc = (s: string) =>
-    s
-      .replace(/\(\s*(?:HSN|SAC)(?:\s*CODE)?\s*[:\-]?\s*$/i, "")
-      .replace(/\s*\(\s*$/, "")
-      .trim();
+    stripIrrelevantSerialPrefix(
+      s
+        .replace(/\(\s*(?:HSN|SAC)(?:\s*CODE)?\s*[:\-]?\s*$/i, "")
+        .replace(/\s*\(\s*$/, "")
+        .trim()
+    ).cleaned;
 
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i].replace(/\s*\|\s*/g, "   ").trim();
@@ -1158,7 +1188,7 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
     //   "1  Tin shed remove and reinstall  40410386  798.0000 sqf  118.00  100.00  sqf  79,800.00"
     //   "1  Chain Block  84312010  1.00 Pcs  10,500.00  Pcs  10,500.00"
     const mTallyPer = line.match(
-      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{3,8})\)?\s+([\d,.]+)\s*(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|RUN|RUN_?FT|R_?FT|FOOT_RUN|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE)['’"]?\.?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+))?\s+(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|RUN|RUN_?FT|R_?FT|FOOT_RUN|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE)['’"]?\.?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\/-)?$/i
+      /^(?:(?!\d{1,3}\s*(?:INCH|IN|MM|CM|FT|MTR|ML|LTR|GM|GMS|KG|KGS|MT|WATT|VOLT|AMP|HP|GB|TB|MB|HZ|VA|KVA|KW|AH|CC|PLY|GSM|PIN|CORE|PORT|WAY|STEP|DEG|CBM|SQF|SQM|YR|YRS|")\b)\d{1,3}\s*[.)]?\s+)?([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{3,8})\)?\s+([\d,.]+)\s*(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|RUN|RUN_?FT|R_?FT|FOOT_RUN|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE)['’"]?\.?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+))?\s+(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|RUN|RUN_?FT|R_?FT|FOOT_RUN|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE)['’"]?\.?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\/-)?$/i
     );
     if (mTallyPer) {
       const desc = cleanItemDesc(mTallyPer[1]);
@@ -1203,7 +1233,7 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
 
     // Pattern 1: myBillBook / Vyapar / Busy row (supports "1 ." spacing, inch quotes `"`, ₹ before rate/amount & trailing unit dot "Pcs."):
     const mMyBill = line.match(
-      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{3,8})\)?\s+([\d,.]+)\s*(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|RUN|CBM|CFT|CUM|GMS|QTL|TON|MT|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN)\.?\s+(?:₹|Rs\.?\s*)?([\d,.]+)(?:\s+([\d,.]+)(?:\s*\(?(\d{1,2}(?:\.\d{1,2})?)%?\)?)?)?\s+(?:₹|Rs\.?\s*)?([\d,.]+)(?:\/-)?$/i
+      /^(?:(?!\d{1,3}\s*(?:INCH|IN|MM|CM|FT|MTR|ML|LTR|GM|GMS|KG|KGS|MT|WATT|VOLT|AMP|HP|GB|TB|MB|HZ|VA|KVA|KW|AH|CC|PLY|GSM|PIN|CORE|PORT|WAY|STEP|DEG|CBM|SQF|SQM|YR|YRS|")\b)\d{1,3}\s*[.)]?\s+)?([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{3,8})\)?\s+([\d,.]+)\s*(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|RUN|CBM|CFT|CUM|GMS|QTL|TON|MT|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN)\.?\s+(?:₹|Rs\.?\s*)?([\d,.]+)(?:\s+([\d,.]+)(?:\s*\(?(\d{1,2}(?:\.\d{1,2})?)%?\)?)?)?\s+(?:₹|Rs\.?\s*)?([\d,.]+)(?:\/-)?$/i
     );
     if (mMyBill) {
       const desc = cleanItemDesc(mMyBill[1]);
@@ -1295,7 +1325,7 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
 
     // Pattern 1e: Indian GST "S.N. | Description | HSN | Qty | Rate | per(Unit) | Amount" ("1 MS Pipe 3x1.5 11 length   7306   201.4   69.5   kg   13,997.30")
     const mRatePerAmt = line.match(
-      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{3,8})\)?\s+([\d,.]+)\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)\s+(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|RUN|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\/-)?$/i
+      /^(?:(?!\d{1,3}\s*(?:INCH|IN|MM|CM|FT|MTR|ML|LTR|GM|GMS|KG|KGS|MT|WATT|VOLT|AMP|HP|GB|TB|MB|HZ|VA|KVA|KW|AH|CC|PLY|GSM|PIN|CORE|PORT|WAY|STEP|DEG|CBM|SQF|SQM|YR|YRS|")\b)\d{1,3}\s*[.)]?\s+)?([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{3,8})\)?\s+([\d,.]+)\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)\s+(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|RUN|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?\s+(?:(?:₹|Rs\.?)\s*)?([\d,.]+)(?:\/-)?$/i
     );
     if (mRatePerAmt) {
       const desc = cleanItemDesc(mRatePerAmt[1]);
@@ -1389,7 +1419,7 @@ function extractLineItemsFromText(text: string, isOcr = false): ParsedInvoiceIte
     // "1  Iron metal sheet installation with  73082022  14,000.0000 SQFT  42.14  35.71  SQFT  5,00,000.00"
     // "2  Watter Gutter  9988  66.0000 foot_run  590.00  500.00  foot_run  33,000.00"
     const mTally = line.match(
-      /^\d{1,3}\s*[.)]?\s+([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{3,8})\)?\s+(?:(\d{1,2}(?:\.\d{1,2})?)\s*%\s+)?([\d,.]+)\s*(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|RUN|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?\s+(?:[\d,.]+\s+)?([\d,.]+)\s+(?:PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|RUN|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?(?:\s+([\d.]+)\s*%)?\s+(?:₹|Rs\.?\s*)?([\d,.]+)(?:\/-)?$/i
+      /^(?:(?!\d{1,3}\s*(?:INCH|IN|MM|CM|FT|MTR|ML|LTR|GM|GMS|KG|KGS|MT|WATT|VOLT|AMP|HP|GB|TB|MB|HZ|VA|KVA|KW|AH|CC|PLY|GSM|PIN|CORE|PORT|WAY|STEP|DEG|CBM|SQF|SQM|YR|YRS|")\b)\d{1,3}\s*[.)]?\s+)?([A-Za-z0-9][A-Za-z0-9\s\-/&,.()_#@*+:''"]{1,75}?)\s+(\d{3,8})\)?\s+(?:(\d{1,2}(?:\.\d{1,2})?)\s*%\s+)?([\d,.]+)\s*(PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|RUN|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?\s+(?:[\d,.]+\s+)?([\d,.]+)\s+(?:PCS|NOS?|KGS|KG|BOX|BOXES|CTN|CARTON|CARTOON|MTR|LTR|SET|SETS|PACK|PACKS|PKT|PKTS|BAG|BAGS|UNT|UNIT|UNITS|DOZ|D0Z|DZN|GRS|PAC|BTL|BOTTLE|CAN|DRM|DRUM|TIN|TUBE|JAR|CASE|CASES|STRIP|STRIPS|SHEET|SHEETS|ROL|ROLL|ROLLS|SQF|SQFT|SQM|SQMTR|RMT|RFT|RUN|CBM|CFT|CUM|GMS|QTL|TON|MT|MTS|HRS|HR|MON|DAY|JOB|LOT|PAIR|PAIRS|BKT|BDL|BUN|BUNDLE|FOOT_RUN|RUN_?FT|R_?FT)\.?(?:\s+([\d.]+)\s*%)?\s+(?:₹|Rs\.?\s*)?([\d,.]+)(?:\/-)?$/i
     );
     if (mTally) {
       let desc = cleanItemDesc(mTally[1]);
@@ -2195,6 +2225,23 @@ export function parseInvoiceTextSegment(opts: {
   const ewayBillNo =
     (vs?.ewayBillNo || ewayExtracted?.ewayBillNo || (ewbDirectMatch?.[1] || ewbGridMatch?.[1] || "").replace(/\s+/g, "")).trim() ||
     undefined;
+  const ewbDtRaw = (vs as { ewayDate?: string } | undefined)?.ewayDate || ewayExtracted?.ewayDate || text.match(/(?:e-?\s*Way\s*Bill\s*Date|EWB\s*Date)\s*[:\-]?\s*(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{2,4})/i)?.[1] || "";
+  const ewayDate = ewbDtRaw ? normalizeInvoiceDate(ewbDtRaw) || undefined : undefined;
+  const ewayValidUntil =
+    ((vs as { ewayValidUntil?: string } | undefined)?.ewayValidUntil || ewayExtracted?.ewayValidUntil || text.match(/(?:Valid\s*Upto|Valid\s*Until)\s*[:\-]?\s*(\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{2,4}(?:\s+\d{1,2}:\d{2})?)/i)?.[1] || "").trim() ||
+    undefined;
+  const transporterId =
+    ((vs as { transporterId?: string } | undefined)?.transporterId || ewayExtracted?.transporterId || text.match(/Transporter\s*ID\s*[:\-]?\s*([0-9A-Z]{10,15})/i)?.[1] || "").trim().toUpperCase() ||
+    undefined;
+  const transporterName =
+    ((vs as { transporterName?: string } | undefined)?.transporterName || ewayExtracted?.transporterName || text.match(/(?:Transporter\s*Name|Dispatched\s*through)\s*[:\-]?\s*([^\r\n,|]{2,80})/i)?.[1] || "").trim() ||
+    undefined;
+  const rawMode =
+    ((vs as { transportMode?: string; transMode?: string } | undefined)?.transportMode || (vs as { transMode?: string } | undefined)?.transMode || ewayExtracted?.transMode || text.match(/(?:Mode\s*of\s*Transport|Transport\s*Mode)\s*[:\-]?\s*(Road|Rail|Air|Ship)/i)?.[1] || "").trim();
+  const transMode = rawMode ? rawMode.charAt(0).toUpperCase() + rawMode.slice(1).toLowerCase() : undefined;
+  const rawDist =
+    Number((vs as { distanceKm?: number | string } | undefined)?.distanceKm || ewayExtracted?.distanceKm || text.match(/(?:Approx\.?\s*)?Distance\s*(?:\(in\s*KM\)|km)?\s*[:\-]?\s*(\d{1,5})/i)?.[1] || 0);
+  const distanceKm = Number.isFinite(rawDist) && rawDist > 0 ? rawDist : undefined;
 
   const numParse = opts.usedOcr || opts.isImage ? parseOcrNum : parseNum;
   const grabAmt = (re: RegExp, src = invoiceOnlyText): number => {
@@ -2589,6 +2636,12 @@ export function parseInvoiceTextSegment(opts: {
     placeOfSupply: vs?.placeOfSupply || billTo.placeOfSupply || undefined,
     vehicleNo,
     ewayBillNo,
+    ewayDate,
+    ewayValidUntil,
+    transporterId,
+    transporterName,
+    transMode,
+    distanceKm,
     taxableAmount: isEwayOnly && ewayExtracted?.valueOfGoods && taxableAmount === 0 ? ewayExtracted.valueOfGoods : taxableAmount,
     cgstAmount,
     sgstAmount,
@@ -2793,7 +2846,7 @@ export function parseExcelOrCsvInvoices(opts: {
     const parsedGstPct = rawGstCell !== "" ? parseNum(rawGstCell.replace(/%/g, "")) : Number.NaN;
     let cgst = round2(cgstCols.reduce((s, ci) => s + parseNum(row[ci]), 0));
     let sgst = round2(sgstCols.reduce((s, ci) => s + parseNum(row[ci]), 0));
-    let igst = round2(igstCols.reduce((s, ci) => s + parseNum(row[ci]), 0));
+    const igst = round2(igstCols.reduce((s, ci) => s + parseNum(row[ci]), 0));
     let lineTax = round2(cgst + sgst + igst || (cTax >= 0 ? parseNum(row[cTax]) : 0));
     const lineTaxable = round2(taxable || qty * rate);
     const declaredTotal = cTotal >= 0 ? parseNum(row[cTotal]) : 0;

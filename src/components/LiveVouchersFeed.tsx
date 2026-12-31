@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import { useLiveQuery } from "@neon/realtime-react";
 import type { SealedLiveQuery } from "@neon/realtime/client";
 import type { Voucher } from "@/db/schema";
@@ -51,7 +52,7 @@ function VoucherTable({
                   {v.voucher_type}
                 </span>
               </td>
-              <td className="py-2 pr-3 text-slate-300">{v.posting_date}</td>
+              <td className="py-2 pr-3 text-slate-300 whitespace-nowrap">{formatDateDdMmYy(v.posting_date)}</td>
               <td className="py-2 pr-3 text-slate-200">
                 {v.party_name || v.narration || "—"}
               </td>

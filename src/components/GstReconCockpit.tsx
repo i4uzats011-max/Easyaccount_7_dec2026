@@ -14,6 +14,7 @@ import {
   KeyRound,
   Layers,
   Loader2,
+  Menu,
   RefreshCw,
   ShieldAlert,
   Sparkles,
@@ -338,6 +339,19 @@ export function GstReconCockpit({
   const [partySortMode, setPartySortMode] = useState<"MISMATCH" | "VARIANCE" | "TAX" | "NAME">("MISMATCH");
   const [sectionFilter, setSectionFilter] = useState<string>("ALL");
   const [reconStage, setReconStage] = useState<"periods" | "summary" | "party" | "voucher">("summary");
+  const [selectedPartyLabel, setSelectedPartyLabel] = useState<string | null>(null);
+  const [focusedRowIdx, setFocusedRowIdx] = useState<number>(0);
+  const stageHistoryRef = useRef<
+    Array<{
+      stage: "periods" | "summary" | "party" | "voucher";
+      sectionFilter: string;
+      bucketFilter: ReconBucket | "ALL" | "NOT_MATCHED";
+      categoryFilter: MismatchCategory | "ALL";
+      searchQuery: string;
+      registerViewMode: "party" | "voucher";
+      selectedPartyLabel: string | null;
+    }>
+  >([]);
   const [periodFilter, setPeriodFilter] = useState<string>("ALL");
   const [allPeriodsMode, setAllPeriodsMode] = useState(false);
   const [customFrom, setCustomFrom] = useState<string | null>(null);
@@ -435,6 +449,19 @@ export function GstReconCockpit({
   };
   const [showApiPathGuide, setShowApiPathGuide] = useState(false);
   const [showMlExceptions, setShowMlExceptions] = useState(false);
+  useEffect(() => {
+    const openIfPending = () => {
+      if (typeof window !== "undefined" && (window as unknown as { __erpPendingExceptionsTab?: string }).__erpPendingExceptionsTab) {
+        setShowMlExceptions(true);
+      }
+    };
+    const t = window.setTimeout(openIfPending, 0);
+    window.addEventListener("erp:open-exceptions-hub", openIfPending);
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener("erp:open-exceptions-hub", openIfPending);
+    };
+  }, []);
   const [bulkSyncing, setBulkSyncing] = useState(false);
   const [bulkProgressText, setBulkProgressText] = useState("");
   const [bulkProgressPct, setBulkProgressPct] = useState(0);
@@ -445,6 +472,60 @@ export function GstReconCockpit({
   const [pendingResumeCount, setPendingResumeCount] = useState(0);
   // TallyPrime video view toggles: Party-wise (2-row Black/Blue) vs Voucher-wise (grouped categories)
   const [registerViewMode, setRegisterViewMode] = useState<"voucher" | "party">("voucher");
+  const pushReconView = useCallback(() => {
+    stageHistoryRef.current = [
+      ...stageHistoryRef.current.slice(-20),
+      {
+        stage: reconStage,
+        sectionFilter,
+        bucketFilter,
+        categoryFilter,
+        searchQuery,
+        registerViewMode,
+        selectedPartyLabel,
+      },
+    ];
+    setFocusedRowIdx(0);
+  }, [reconStage, sectionFilter, bucketFilter, categoryFilter, searchQuery, registerViewMode, selectedPartyLabel]);
+  const popReconView = useCallback(() => {
+    if (summaryDrillTab !== null) {
+      setSummaryDrillTab(null);
+      return true;
+    }
+    const h = stageHistoryRef.current;
+    if (h.length > 0) {
+      const prev = h[h.length - 1];
+      stageHistoryRef.current = h.slice(0, -1);
+      setReconStage(prev.stage);
+      setSectionFilter(prev.sectionFilter);
+      setBucketFilter(prev.bucketFilter);
+      setCategoryFilter(prev.categoryFilter);
+      setSearchQuery(prev.searchQuery);
+      setRegisterViewMode(prev.registerViewMode);
+      setSelectedPartyLabel(prev.selectedPartyLabel);
+      setFocusedRowIdx(0);
+      return true;
+    }
+    if (reconStage === "voucher" && sectionFilter !== "ALL") {
+      setReconStage("party");
+      setRegisterViewMode("party");
+      setSearchQuery("");
+      setSelectedPartyLabel(null);
+      setFocusedRowIdx(0);
+      return true;
+    }
+    if (reconStage === "party" || reconStage === "voucher" || reconStage === "periods") {
+      setReconStage("summary");
+      setSectionFilter("ALL");
+      setBucketFilter("ALL");
+      setCategoryFilter("ALL");
+      setSearchQuery("");
+      setSelectedPartyLabel(null);
+      setFocusedRowIdx(0);
+      return true;
+    }
+    return false;
+  }, [summaryDrillTab, reconStage, sectionFilter]);
   const [uncertainSubFilter, setUncertainSubFilter] = useState<"ALL" | "GSTIN" | "POS" | "BOE" | "MASTER" | "TAX">("ALL");
   const [statusModalRow, setStatusModalRow] = useState<GstReconItemRow | null>(null);
   const [effDateModalRow, setEffDateModalRow] = useState<GstReconItemRow | null>(null);
@@ -589,7 +670,7 @@ export function GstReconCockpit({
   async function handleSaveRegDate() {
     const parsed = parseGstDateToIso(regDateDraft);
     if (!parsed) {
-      onError("Enter a valid GST Registration Date on or after 01-07-2017 (DD-MM-YYYY or YYYY-MM-DD).");
+      onError("Enter a valid GST Registration Date on or after 01-07-2017 (DD-MM-YY or YYYY-MM-DD).");
       return;
     }
     setRegDateBusy(true);
@@ -1696,6 +1777,74 @@ export function GstReconCockpit({
     }
   }
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (alterVoucherId || effDateModalRow || statusModalRow || bulkSyncing || showMlExceptions || showExchangeDrawer) return;
+      const tag = (document.activeElement?.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+        if (e.key === "Escape") {
+          (document.activeElement as HTMLElement | null)?.blur();
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+        return;
+      }
+      if (e.key === "Escape") {
+        if (editingUncertainRow) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setEditingUncertainRow(null);
+          return;
+        }
+        if (popReconView()) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+        return;
+      }
+      if (tag === "BUTTON" || tag === "A") return;
+      const rows = document.querySelectorAll<HTMLElement>("[data-recon-row-idx]");
+      if (rows.length === 0) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setFocusedRowIdx((prev) => {
+          const next = Math.min(rows.length - 1, prev + 1);
+          rows[next]?.scrollIntoView({ block: "nearest" });
+          return next;
+        });
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setFocusedRowIdx((prev) => {
+          const next = Math.max(0, prev - 1);
+          rows[next]?.scrollIntoView({ block: "nearest" });
+          return next;
+        });
+      } else if (e.key === "Enter") {
+        const target = rows[Math.min(focusedRowIdx, rows.length - 1)];
+        if (target) {
+          e.preventDefault();
+          const btn = target.querySelector<HTMLElement>("[data-recon-enter-btn]");
+          if (btn) btn.click();
+          else target.click();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [
+    alterVoucherId,
+    effDateModalRow,
+    statusModalRow,
+    bulkSyncing,
+    showMlExceptions,
+    showExchangeDrawer,
+    editingUncertainRow,
+    focusedRowIdx,
+    popReconView,
+  ]);
+
   return (
     <div className="space-y-4">
       {/* Return Selector (or Focused Header when controlled by parent Return-Wise Tabs) + GST Exchange Bar */}
@@ -1891,7 +2040,7 @@ export function GstReconCockpit({
                   type="text"
                   value={regDateDraft}
                   onChange={(e) => setRegDateDraft(e.target.value)}
-                  placeholder="DD-MM-YYYY or YYYY-MM-DD"
+                  placeholder="DD-MM-YY or YYYY-MM-DD"
                   className="px-2 py-1 font-mono text-xs w-36 outline-none bg-transparent"
                 />
                 <button
@@ -2011,7 +2160,7 @@ export function GstReconCockpit({
                       }
                     }
                   }}
-                  placeholder="DD-MM-YYYY (e.g. 01-04-2026)"
+                  placeholder="DD-MM-YY (e.g. 01-04-26)"
                   className="w-full min-w-0 px-2.5 py-1.5 font-mono text-xs outline-none bg-transparent"
                 />
                 <button
@@ -2048,7 +2197,7 @@ export function GstReconCockpit({
               </div>
               <div className="text-[10px] mt-0.5 font-mono space-y-0.5">
                 <div className={regClampNotice ? "text-amber-700 font-semibold" : fromTextValid ? "text-slate-500" : "text-rose-600 font-semibold"}>
-                  {regClampNotice || (fromTextValid ? `Period: ${exchangeFromPeriod} (${mmYyyyToLabel(exchangeFromPeriod)})` : "Use DD-MM-YYYY, 1-4-26, Apr-26, or Pick")}
+                  {regClampNotice || (fromTextValid ? `Period: ${exchangeFromPeriod} (${mmYyyyToLabel(exchangeFromPeriod)})` : "Use DD-MM-YY, 1-4-26, Apr-26, or Pick")}
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-1 text-[9.5px] text-amber-900">
                   <span>
@@ -2102,7 +2251,7 @@ export function GstReconCockpit({
                       setExchangeToText(isoToDmy(capped));
                     }
                   }}
-                  placeholder={`DD-MM-YYYY (max ${isoToDmy(istPeriodDefaults.todayIso)})`}
+                  placeholder={`DD-MM-YY (max ${isoToDmy(istPeriodDefaults.todayIso)})`}
                   className="w-full min-w-0 px-2.5 py-1.5 font-mono text-xs outline-none bg-transparent"
                 />
                 <button
@@ -2134,7 +2283,7 @@ export function GstReconCockpit({
               </div>
               <div className="text-[10px] mt-0.5 font-mono space-y-0.5">
                 <div className={toClampNotice ? "text-amber-700 font-semibold" : toTextValid ? "text-slate-500" : "text-rose-600 font-semibold"}>
-                  {toClampNotice || (toTextValid ? `Period: ${exchangeToPeriod} (${mmYyyyToLabel(exchangeToPeriod)})` : "Use DD-MM-YYYY, 30-12-26, Dec-26, or Pick")}
+                  {toClampNotice || (toTextValid ? `Period: ${exchangeToPeriod} (${mmYyyyToLabel(exchangeToPeriod)})` : "Use DD-MM-YY, 30-12-26, Dec-26, or Pick")}
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-1 text-[9.5px] text-emerald-800">
                   <span>Max (Today): {isoToDmy(istPeriodDefaults.todayIso)}</span>
@@ -2480,33 +2629,86 @@ export function GstReconCockpit({
         const totPortalIgst = scopedSummary.portalIgst;
         const totPortalCgst = scopedSummary.portalCgst;
         const totPortalSgst = scopedSummary.portalSgst;
+        const isFullPageRecon = reconStage === "party" || reconStage === "voucher" || summaryDrillTab !== null;
         return (
-        <div className="bg-white border border-slate-300 rounded-xl shadow-sm overflow-hidden">
-          <div className="bg-[#1c1f2e] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div
+          className={
+            isFullPageRecon
+              ? "fixed inset-0 z-[55] flex flex-col bg-[#f5f7fb] overflow-hidden"
+              : "bg-white border border-slate-300 rounded-xl shadow-sm overflow-hidden"
+          }
+        >
+          <div className="bg-[#1c1f2e] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-              <button type="button" onClick={() => { setReconStage("summary"); setPeriodFilter("ALL"); setSectionFilter("ALL"); setCategoryFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); }} className={`font-bold hover:underline ${reconStage === "summary" ? "text-amber-300" : "text-indigo-200"}`}>
+              {isFullPageRecon && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => window.dispatchEvent(new CustomEvent("erp:toggle-menu"))}
+                    className="inline-flex items-center gap-1 rounded border border-indigo-400/60 bg-indigo-500/20 hover:bg-indigo-500/35 px-2 py-1 text-[10.5px] font-bold text-indigo-100"
+                    title="Show Navigation Menu"
+                  >
+                    <Menu className="h-3.5 w-3.5" /> Menu
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => popReconView()}
+                    className="inline-flex items-center gap-1 rounded border border-white/30 bg-white/10 hover:bg-white/20 px-2.5 py-1 text-[10.5px] font-bold text-white"
+                    title="Back one level (Esc)"
+                  >
+                    ← Back (Esc)
+                  </button>
+                  <span className="text-slate-500">|</span>
+                </>
+              )}
+              <button type="button" onClick={() => { stageHistoryRef.current = []; setSummaryDrillTab(null); setSelectedPartyLabel(null); setFocusedRowIdx(0); setReconStage("summary"); setPeriodFilter("ALL"); setSectionFilter("ALL"); setCategoryFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); }} className={`font-bold hover:underline ${reconStage === "summary" ? "text-amber-300" : "text-indigo-200"}`}>
                 {returnType} — Section-Wise ({periodFilter === "ALL" ? activePeriodLabel : mmYyyyToLabel(periodFilter)})
               </button>
               <span className="text-slate-400">›</span>
-              <button type="button" onClick={() => { setReconStage("periods"); setSectionFilter("ALL"); setCategoryFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); }} className={`font-semibold hover:underline ${reconStage === "periods" ? "text-white" : "text-indigo-200"}`}>
+              <button type="button" onClick={() => { pushReconView(); setSummaryDrillTab(null); setSelectedPartyLabel(null); setReconStage("periods"); setSectionFilter("ALL"); setCategoryFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); }} className={`font-semibold hover:underline ${reconStage === "periods" ? "text-white" : "text-indigo-200"}`}>
                 Months ({periodMatrix.length})
               </button>
               {activeSectionObj && (
                 <>
                   <span className="text-slate-400">›</span>
-                  <button type="button" onClick={() => { setReconStage("party"); setCategoryFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); setRegisterViewMode("party"); }} className={`font-semibold hover:underline ${reconStage === "party" ? "text-white" : "text-indigo-200"}`}>
+                  <button type="button" onClick={() => { pushReconView(); setSummaryDrillTab(null); setSelectedPartyLabel(null); setReconStage("party"); setCategoryFilter("ALL"); setBucketFilter("ALL"); setSearchQuery(""); setRegisterViewMode("party"); }} className={`font-semibold hover:underline ${reconStage === "party" ? "text-white" : "text-indigo-200"}`}>
                     {activeSectionObj.title}
                   </button>
+                </>
+              )}
+              {summaryDrillTab && (
+                <>
+                  <span className="text-slate-400">›</span>
+                  <span className="font-semibold text-amber-200">
+                    {summaryDrillTab === "HSN" ? "Table 12 — HSN Summary" : summaryDrillTab === "DOCS" ? "Table 13 — Documents Issued" : "Table 8 — Nil / Exempt"}
+                  </span>
                 </>
               )}
               {reconStage === "voucher" && (
                 <>
                   <span className="text-slate-400">›</span>
                   <span className="font-semibold text-amber-200">
-                    {bucketFilter === "RECONCILED" ? "Matched ✓" : bucketFilter === "NOT_MATCHED" ? "Not Matched ✗" : bucketFilter === "BOOKS_ONLY" ? "Only in Books" : bucketFilter === "PORTAL_ONLY" ? "Only on Portal" : bucketFilter === "PERIOD_MISMATCH" ? "Period Diff" : bucketFilter === "UNCERTAIN" ? "Uncertain (Needs Fix)" : "Voucher-wise"}
+                    {selectedPartyLabel
+                      ? selectedPartyLabel
+                      : bucketFilter === "RECONCILED"
+                        ? "Reconciled ✓"
+                        : bucketFilter === "NOT_MATCHED"
+                          ? "Mismatch"
+                          : bucketFilter === "BOOKS_ONLY"
+                            ? "Available Only in Book"
+                            : bucketFilter === "PORTAL_ONLY"
+                              ? "Available Only in Portal"
+                              : bucketFilter === "PERIOD_MISMATCH"
+                                ? "Period Diff"
+                                : bucketFilter === "UNCERTAIN"
+                                  ? "Uncertain (Needs Fix)"
+                                  : "Voucher-wise"}
                   </span>
                 </>
               )}
+              <span className="hidden xl:inline ml-2 rounded bg-white/10 px-1.5 py-0.5 text-[9.5px] font-mono text-indigo-100">
+                ↑/↓ Select • Enter Open • Esc Back
+              </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
               {returnType === "GSTR1A" && (
@@ -2753,7 +2955,7 @@ export function GstReconCockpit({
             </span>
           </div>
 
-          <div className="p-3 space-y-2.5">
+          <div className={isFullPageRecon ? "flex-1 min-h-0 overflow-auto p-3 sm:p-4 space-y-2.5 bg-[#f5f7fb]" : "p-3 space-y-2.5"}>
           {!portalLoaded && (
             <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-[11px] text-sky-950 flex flex-wrap items-center justify-between gap-2">
               <span>Portal data is not loaded yet for <strong>{activePeriodLabel}</strong> — click <strong>Get Data</strong> on any period row below, <strong>GST Exchange &amp; Range Sync</strong>, or <strong>Import JSON</strong>.</span>
@@ -2782,9 +2984,10 @@ export function GstReconCockpit({
                 <tbody className="divide-y divide-slate-200">
                   {periodMatrix.length === 0 ? (
                     <tr><td colSpan={11} className="px-4 py-8 text-center text-slate-400">No periods found for this range. Click <strong>Load All Periods</strong> or adjust the date filter.</td></tr>
-                  ) : periodMatrix.map((pm) => {
+                  ) : periodMatrix.map((pm, pmIdx) => {
                     const hasData = pm.booksCount > 0 || pm.portalCount > 0;
                     const isActive = periodFilter === pm.period;
+                    const isFocused = pmIdx === focusedRowIdx;
                     const diffClass = pm.portalCount === 0 && pm.booksCount === 0
                       ? "text-slate-400"
                       : Math.abs(pm.diffTax) <= 1
@@ -2793,14 +2996,17 @@ export function GstReconCockpit({
                     return (
                       <tr
                         key={pm.period}
+                        data-recon-row-idx={pmIdx}
                         onClick={() => {
+                          pushReconView();
                           setPeriodFilter(pm.period);
                           setSectionFilter("ALL");
                           setCategoryFilter("ALL");
                           setBucketFilter("ALL");
+                          setSelectedPartyLabel(null);
                           setReconStage("summary");
                         }}
-                        className={`cursor-pointer align-middle transition ${isActive ? "bg-indigo-50 ring-1 ring-inset ring-indigo-300" : hasData ? "hover:bg-amber-50/70" : "opacity-60 hover:opacity-100 hover:bg-slate-50"}`}
+                        className={`cursor-pointer align-middle transition ${isFocused ? "ring-2 ring-inset ring-[#4c3cce] bg-indigo-50/70" : isActive ? "bg-indigo-50 ring-1 ring-inset ring-indigo-300" : hasData ? "hover:bg-amber-50/70" : "opacity-60 hover:opacity-100 hover:bg-slate-50"}`}
                         title="Click row to open section-wise reconciliation for this period"
                       >
                         <td className="px-3 py-2 whitespace-nowrap">
@@ -2976,7 +3182,7 @@ export function GstReconCockpit({
                   })}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {reconStage === "summary" && (() => {
+                  {reconStage === "summary" && !summaryDrillTab && (() => {
                     const emptyCount = sectionMatrix.filter((s) => s.booksCount === 0 && s.portalCount === 0).length;
                     if (emptyCount === 0) return null;
                     return (
@@ -3064,7 +3270,7 @@ export function GstReconCockpit({
             );
           })()}
 
-          {reconStage === "summary" && (
+          {reconStage === "summary" && !summaryDrillTab && (
             <div className="space-y-2">
               {/* End-to-End Sync Pipeline: Billing → Ledger → Reco → Return Filing */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10.5px]">
@@ -3142,32 +3348,34 @@ export function GstReconCockpit({
                 <tbody className="divide-y divide-slate-200">
                   {sectionMatrix
                     .filter((sec) => showEmptySections || sec.booksCount > 0 || sec.portalCount > 0 || sectionFilter === sec.code)
-                    .map((sec) => {
+                    .map((sec, secIdx) => {
                     const hasData = sec.booksCount > 0 || sec.portalCount > 0;
+                    const isFocused = secIdx === focusedRowIdx;
                     return (
                       <tr
                         key={sec.code}
+                        data-recon-row-idx={secIdx}
                         onClick={() => {
                           if ((returnType === "GSTR1" || returnType === "GSTR1A") && sec.code === "NIL" && gstr1ExtraTables) {
-                            setSummaryDrillTab((prev) => {
-                              const next = prev === "NIL" ? null : "NIL";
-                              if (next) requestAnimationFrame(() => document.getElementById("gst-summary-drilldown-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
-                              return next;
-                            });
+                            setSummaryDrillTab("NIL");
                             return;
                           }
+                          pushReconView();
                           setSectionFilter(sec.code);
                           setBucketFilter("ALL");
                           setSearchQuery("");
+                          setSelectedPartyLabel(null);
                           setReconStage("party");
                           setRegisterViewMode("party");
                         }}
                         className={`cursor-pointer align-top transition ${
-                          hasData && sec.matched > 0 && sec.notMatched === 0 && sec.periodDiff === 0 && sec.onlyBooks === 0 && sec.onlyPortal === 0 && sec.uncertain === 0
-                            ? "bg-emerald-50/55 hover:bg-emerald-100/60"
-                            : hasData
-                              ? "hover:bg-amber-50/70"
-                              : "opacity-65 hover:opacity-100 hover:bg-slate-50"
+                          isFocused
+                            ? "ring-2 ring-inset ring-[#4c3cce] bg-indigo-50/70"
+                            : hasData && sec.matched > 0 && sec.notMatched === 0 && sec.periodDiff === 0 && sec.onlyBooks === 0 && sec.onlyPortal === 0 && sec.uncertain === 0
+                              ? "bg-emerald-50/55 hover:bg-emerald-100/60"
+                              : hasData
+                                ? "hover:bg-amber-50/70"
+                                : "opacity-65 hover:opacity-100 hover:bg-slate-50"
                         }`}
                         title={sec.code === "NIL" && (returnType === "GSTR1" || returnType === "GSTR1A") ? "Click to open Table 8 Nil / Exempt reconciliation below" : "Click row for Party-wise Books vs Portal summary"}
                       >
@@ -3334,40 +3542,44 @@ export function GstReconCockpit({
                 </tfoot>
               </table>
               </div>
-              {/* Inline drilldown when user clicks Table 8 (Nil), Table 12 (HSN), or Table 13 (Docs) inside the exact sequence above */}
-              {(returnType === "GSTR1" || returnType === "GSTR1A") && gstr1ExtraTables && summaryDrillTab && (
-                <div id="gst-summary-drilldown-card" className="mt-3 space-y-1.5">
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => setSummaryDrillTab(null)}
-                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10.5px] font-bold text-slate-700 hover:bg-slate-100"
-                    >
-                      Close Table {summaryDrillTab === "HSN" ? "12 (HSN)" : summaryDrillTab === "DOCS" ? "13 (Docs)" : "8 (Nil)"} Drilldown ✕
-                    </button>
-                  </div>
-                  <GstGstr1SummaryReconCard
-                    returnType={returnType}
-                    data={gstr1ExtraTables}
-                    tenantId={tenantId}
-                    entityId={entityId}
-                    fromDate={effectiveFrom}
-                    toDate={effectiveTo}
-                    allPeriods={allPeriodsMode}
-                    initialTab={summaryDrillTab}
-                    onOpenAlterVoucher={(voucherId) => openVoucherAlterInStudio(voucherId)}
-                    syncBusy={bulkSyncing}
-                    onSyncPortalTables={() => {
-                      setExchangeCycle("GSTR1_EXTRAS");
-                      setShowExchangeDrawer(true);
-                    }}
-                  />
-                </div>
-              )}
             </div>
           )}
 
-          {reconStage !== "summary" && reconStage !== "periods" && (() => {
+          {/* Full-page drilldown when user clicks Table 8 (Nil), Table 12 (HSN), or Table 13 (Docs) */}
+          {(returnType === "GSTR1" || returnType === "GSTR1A") && gstr1ExtraTables && summaryDrillTab && (
+            <div id="gst-summary-drilldown-card" className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSummaryDrillTab(null)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  ← Back to Summary (Esc)
+                </button>
+                <span className="text-xs font-bold text-[#4c3cce]">
+                  Table {summaryDrillTab === "HSN" ? "12 (HSN Summary)" : summaryDrillTab === "DOCS" ? "13 (Documents Issued)" : "8 (Nil / Exempt)"} — Full-Page Reconciliation
+                </span>
+              </div>
+              <GstGstr1SummaryReconCard
+                returnType={returnType}
+                data={gstr1ExtraTables}
+                tenantId={tenantId}
+                entityId={entityId}
+                fromDate={effectiveFrom}
+                toDate={effectiveTo}
+                allPeriods={allPeriodsMode}
+                initialTab={summaryDrillTab}
+                onOpenAlterVoucher={(voucherId) => openVoucherAlterInStudio(voucherId)}
+                syncBusy={bulkSyncing}
+                onSyncPortalTables={() => {
+                  setExchangeCycle("GSTR1_EXTRAS");
+                  setShowExchangeDrawer(true);
+                }}
+              />
+            </div>
+          )}
+
+          {!summaryDrillTab && reconStage !== "summary" && reconStage !== "periods" && (() => {
             const bCounts = {
               ALL: sectionScopedRows.length,
               RECONCILED: 0,
@@ -3404,8 +3616,8 @@ export function GstReconCockpit({
             )}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex flex-wrap items-center gap-1.5">
-              <button type="button" onClick={() => { if (reconStage === "voucher" && activeSectionObj) { setReconStage("party"); setRegisterViewMode("party"); setSearchQuery(""); } else { setReconStage("summary"); setSectionFilter("ALL"); setBucketFilter("ALL"); setCategoryFilter("ALL"); setSearchQuery(""); } }} className="rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 px-2.5 py-1 font-bold text-slate-800">
-                ← Back
+              <button type="button" onClick={() => popReconView()} className="rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 px-2.5 py-1 font-bold text-slate-800">
+                ← Back (Esc)
               </button>
               {([
                 ["PORTAL_ONLY", `Only Portal (${bCounts.PORTAL_ONLY})`],
@@ -3534,7 +3746,7 @@ export function GstReconCockpit({
             </div>
           )}
 
-          {reconStage !== "summary" && reconStage !== "periods" && (
+          {!summaryDrillTab && reconStage !== "summary" && reconStage !== "periods" && (
           <>
           {/* TallyPrime F5 View Toggle (Party-wise 2-Row Black/Blue ↔ Grouped Voucher-wise) + Actions */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -3603,7 +3815,7 @@ export function GstReconCockpit({
           </div>
 
           {registerViewMode === "party" ? (
-            <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-[28rem]">
+            <div className={isFullPageRecon ? "overflow-x-auto border border-slate-300 bg-white rounded-xl shadow-xs flex-1 min-h-0" : "overflow-x-auto border border-slate-200 rounded-xl max-h-[28rem]"}>
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] sticky top-0 border-b border-slate-200">
                   <tr>
@@ -3621,34 +3833,42 @@ export function GstReconCockpit({
                 <tbody className="divide-y divide-slate-200">
                   {partyRows.length === 0 ? (
                     <tr><td colSpan={9} className="px-4 py-8 text-center text-slate-400">No parties match this filter.</td></tr>
-                  ) : partyRows.map((p) => {
+                  ) : partyRows.map((p, pIdx) => {
                     const pMismatchPills = MISMATCH_CATEGORY_ORDER.filter((c) => c !== "MATCHED" && (p.catCounts[c] || 0) > 0);
+                    const isFocused = pIdx === focusedRowIdx;
                     return (
                     <tr
                       key={p.key}
+                      data-recon-row-idx={pIdx}
                       onClick={() => {
+                        pushReconView();
                         if (p.specialBucket === "PORTAL_ONLY") {
                           setBucketFilter("PORTAL_ONLY");
                           setCategoryFilter("ALL");
                           setSearchQuery("");
+                          setSelectedPartyLabel("Only in Portal — Unbooked BOEs");
                         } else if (p.specialBucket === "BOOKS_ONLY") {
                           setBucketFilter("BOOKS_ONLY");
                           setCategoryFilter("ALL");
                           setSearchQuery("");
+                          setSelectedPartyLabel("Only in Books — Unmapped BOEs");
                         } else {
                           setSearchQuery(p.gstin !== "—" ? p.gstin : p.partyName);
+                          setSelectedPartyLabel(p.partyName);
                         }
                         setRegisterViewMode("voucher");
                         setReconStage("voucher");
                       }}
                       className={`cursor-pointer align-top transition ${
-                        p.specialBucket === "PORTAL_ONLY"
-                          ? "bg-sky-50/70 hover:bg-sky-100/70 border-l-4 border-l-sky-500"
-                          : p.specialBucket === "BOOKS_ONLY"
-                            ? "bg-amber-50/70 hover:bg-amber-100/70 border-l-4 border-l-amber-500"
-                            : p.mismatchCount === 0 && p.periodDiffCount === 0 && p.onlyBooksCount === 0 && p.onlyPortalCount === 0
-                              ? "bg-emerald-50/50 hover:bg-emerald-100/60 border-l-4 border-l-emerald-500"
-                              : "hover:bg-indigo-50/50"
+                        isFocused
+                          ? "ring-2 ring-inset ring-[#4c3cce] bg-indigo-50/80"
+                          : p.specialBucket === "PORTAL_ONLY"
+                            ? "bg-sky-50/70 hover:bg-sky-100/70 border-l-4 border-l-sky-500"
+                            : p.specialBucket === "BOOKS_ONLY"
+                              ? "bg-amber-50/70 hover:bg-amber-100/70 border-l-4 border-l-amber-500"
+                              : p.mismatchCount === 0 && p.periodDiffCount === 0 && p.onlyBooksCount === 0 && p.onlyPortalCount === 0
+                                ? "bg-emerald-50/50 hover:bg-emerald-100/60 border-l-4 border-l-emerald-500"
+                                : "hover:bg-indigo-50/50"
                       }`}
                       title="Click to open this party's voucher-wise reconciliation"
                     >
@@ -3754,7 +3974,7 @@ export function GstReconCockpit({
               </table>
             </div>
           ) : (
-          <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-[28rem]">
+          <div className={isFullPageRecon ? "overflow-x-auto border border-slate-300 bg-white rounded-xl shadow-xs flex-1 min-h-0" : "overflow-x-auto border border-slate-200 rounded-xl max-h-[28rem]"}>
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 text-slate-600 uppercase text-[10px] sticky top-0 border-b border-slate-200">
                 <tr>
@@ -3789,6 +4009,7 @@ export function GstReconCockpit({
                       { bucket: "RECONCILED", heading: "7. Reconciled — Matched ✓ (Books Black / Portal Blue)", cls: "bg-emerald-100 text-emerald-950" },
                     ];
                     const PER_GROUP_CAP = 250;
+                    let flatVchIdx = 0;
                     return GROUPS.flatMap((g) => {
                       const allItems = filteredRows.filter((r) => r.bucket === g.bucket);
                       if (allItems.length === 0) return [];
@@ -3803,9 +4024,16 @@ export function GstReconCockpit({
                           </td>
                         </tr>,
                         ...items.map((row) => {
+                          const thisIdx = flatVchIdx++;
                           const isReconciled = row.bucket === "RECONCILED";
+                          const isFocused = thisIdx === focusedRowIdx;
                           return (
-                          <tr key={row.id} className={`${isReconciled ? "bg-emerald-50/90 hover:bg-emerald-100/80 border-l-4 border-l-emerald-600" : row.bucket === "PORTAL_ONLY" ? "bg-sky-50/50 hover:bg-sky-100/55 border-l-4 border-l-sky-500" : row.bucket === "BOOKS_ONLY" ? "bg-amber-50/50 hover:bg-amber-100/55 border-l-4 border-l-amber-500" : row.bucket === "PERIOD_MISMATCH" ? "bg-purple-50/45 hover:bg-purple-100/50 border-l-4 border-l-purple-500" : "bg-rose-50/30 hover:bg-rose-50/60 border-l-4 border-l-rose-400"} align-top`}>
+                          <tr
+                            key={row.id}
+                            data-recon-row-idx={thisIdx}
+                            onClick={() => setFocusedRowIdx(thisIdx)}
+                            className={`${isFocused ? "ring-2 ring-inset ring-[#4c3cce] " : ""}${isReconciled ? "bg-emerald-50/90 hover:bg-emerald-100/80 border-l-4 border-l-emerald-600" : row.bucket === "PORTAL_ONLY" ? "bg-sky-50/50 hover:bg-sky-100/55 border-l-4 border-l-sky-500" : row.bucket === "BOOKS_ONLY" ? "bg-amber-50/50 hover:bg-amber-100/55 border-l-4 border-l-amber-500" : row.bucket === "PERIOD_MISMATCH" ? "bg-purple-50/45 hover:bg-purple-100/50 border-l-4 border-l-purple-500" : "bg-rose-50/30 hover:bg-rose-50/60 border-l-4 border-l-rose-400"} align-top`}
+                          >
                             <td className="px-2.5 py-1.5 font-mono text-[11px] whitespace-nowrap">
                               <div className={isReconciled ? "text-emerald-950 font-semibold" : "text-slate-900"}>{row.invoiceDate ? formatDateDdMmYy(row.invoiceDate) : "—"}</div>
                               {row.source === "BOTH" && (
@@ -3901,7 +4129,7 @@ export function GstReconCockpit({
                                 {row.voucherId && (
                                   <>
                                     <button type="button" onClick={() => { setAlterModalMode("view"); setAlterVoucherId(row.voucherId!); }} className="rounded border border-slate-300 bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-slate-100" title="Read-Only Inspection">View</button>
-                                    <button type="button" onClick={() => openVoucherAlterInStudio(row.voucherId!, row)} className="rounded border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-100" title="Open Full Voucher Entry Studio (Alter Mode — ML highlights fields to fix)">Alter</button>
+                                    <button type="button" data-recon-enter-btn="1" onClick={() => openVoucherAlterInStudio(row.voucherId!, row)} className="rounded border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-100" title="Open Full Voucher Entry Studio (Alter Mode — ML highlights fields to fix)">Alter</button>
                                     <button type="button" onClick={() => { setEffDateModalRow(row); setEffDateInput(row.invoiceDate || ""); }} className="rounded border border-sky-300 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-900" title="Set Effective Date for Return (L)">Eff Date</button>
                                     <button type="button" onClick={() => setStatusModalRow(row)} className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-700" title="Set GST Status (S)">Status</button>
                                     <button type="button" disabled={rowBusyId === row.voucherId} onClick={() => void handleVoucherCancelOrDel(row, "cancel")} className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 disabled:opacity-40">Cancel</button>

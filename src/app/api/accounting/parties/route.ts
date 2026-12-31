@@ -162,6 +162,7 @@ export async function GET(request: Request) {
       .where(fuzzyWhere(effectiveEntityId))
       .orderBy(
         sql`CASE
+          WHEN upper(trim(coalesce(${partyProfiles.gstin}, ''))) = ${qLower.toUpperCase()} AND ${qLower.length >= 5} THEN -1
           WHEN regexp_replace(lower(${partyProfiles.name}), '[^a-z0-9]+', '', 'g') = ${qCompact} THEN 0
           WHEN regexp_replace(lower(${partyProfiles.name}), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike} THEN 1
           WHEN lower(${partyProfiles.name}) LIKE ${qLike} THEN 2
@@ -423,7 +424,13 @@ export async function POST(request: Request) {
 
   const resolvedPartyCode = (d.partyCode.trim() || d.name.trim());
   const existingParties = await db
-    .select({ id: partyProfiles.id, name: partyProfiles.name, party_code: partyProfiles.party_code })
+    .select({
+      id: partyProfiles.id,
+      entity_id: partyProfiles.entity_id,
+      name: partyProfiles.name,
+      party_code: partyProfiles.party_code,
+      gstin: partyProfiles.gstin,
+    })
     .from(partyProfiles)
     .where(eq(partyProfiles.tenant_id, d.tenantId));
 
@@ -442,6 +449,28 @@ export async function POST(request: Request) {
   const resolvedGstin = d.gstRegistrationType && d.gstRegistrationType !== "Regular" && d.gstRegistrationType !== "Composition" && d.gstRegistrationType !== "SEZ"
     ? ""
     : d.gstin.trim().toUpperCase();
+  const allowDupGstin = Boolean((body as Record<string, unknown>)?.allowDuplicateGstin);
+  if (resolvedGstin.length === 15 && !allowDupGstin) {
+    const dupGstin = existingParties.find(
+      (p) =>
+        (p.entity_id ?? null) === (d.entityId ?? null) &&
+        (p.gstin || "").trim().toUpperCase() === resolvedGstin
+    );
+    if (dupGstin) {
+      return NextResponse.json(
+        {
+          error: `Party with GSTIN "${resolvedGstin}" already exists as "${dupGstin.name}" (ID: ${dupGstin.party_code || dupGstin.id}). Select the existing party instead of creating a duplicate.`,
+          duplicateParty: {
+            id: dupGstin.id,
+            name: dupGstin.name,
+            party_code: dupGstin.party_code,
+            gstin: dupGstin.gstin,
+          },
+        },
+        { status: 409 }
+      );
+    }
+  }
   const resolvedPan = resolvePanFromInputs(d.pan, resolvedGstin);
   const resolvedRegType =
     d.gstRegistrationType ??
@@ -642,7 +671,41 @@ export async function PATCH(request: Request) {
   }
   if (d.groupLedgerName !== undefined) updates.group_ledger_name = d.groupLedgerName.trim();
   if (d.gstin !== undefined) {
-    updates.gstin = d.gstin.trim().toUpperCase();
+    const nextGstin = d.gstin.trim().toUpperCase();
+    const allowDupGstin = Boolean((body as Record<string, unknown>)?.allowDuplicateGstin);
+    if (nextGstin.length === 15 && !allowDupGstin) {
+      const sameEntParties = await db
+        .select({
+          id: partyProfiles.id,
+          entity_id: partyProfiles.entity_id,
+          name: partyProfiles.name,
+          party_code: partyProfiles.party_code,
+          gstin: partyProfiles.gstin,
+        })
+        .from(partyProfiles)
+        .where(eq(partyProfiles.tenant_id, d.tenantId));
+      const dupGstin = sameEntParties.find(
+        (p) =>
+          p.id !== d.partyId &&
+          (p.entity_id ?? null) === (existingParty.entity_id ?? null) &&
+          (p.gstin || "").trim().toUpperCase() === nextGstin
+      );
+      if (dupGstin) {
+        return NextResponse.json(
+          {
+            error: `GSTIN "${nextGstin}" is already assigned to "${dupGstin.name}" (ID: ${dupGstin.party_code || dupGstin.id}).`,
+            duplicateParty: {
+              id: dupGstin.id,
+              name: dupGstin.name,
+              party_code: dupGstin.party_code,
+              gstin: dupGstin.gstin,
+            },
+          },
+          { status: 409 }
+        );
+      }
+    }
+    updates.gstin = nextGstin;
   }
   if (d.pan !== undefined || d.gstin !== undefined) {
     const resolved = resolvePanFromInputs(d.pan, d.gstin);

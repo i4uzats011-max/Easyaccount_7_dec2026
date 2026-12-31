@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { matchEntityByDocument } from "@/lib/entity-matcher";
 import { csvSafeCell } from "@/lib/csv-safe";
-import { formatDateDdMmYy } from "@/lib/date-format";
+import { formatDateDdMmYy, formatDateTimeDdMmYyIst } from "@/lib/date-format";
 import { PeriodPickerModal } from "@/components/PeriodPickerModal";
 import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 import type { ReconAlterHighlight } from "@/lib/gst-recon-ml";
@@ -40,6 +40,7 @@ import {
   ShoppingBag,
   Sliders,
   Sparkles,
+  Star,
   TrendingUp,
   Upload,
   Users,
@@ -305,6 +306,95 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [activeTab, setActiveTab] = useState<TabId>("dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [menuSearchQuery, setMenuSearchQuery] = useState("");
+  const [showFavoritesMenu, setShowFavoritesMenu] = useState(false);
+  const [navFavStats, setNavFavStats] = useState<
+    Record<string, { label: string; tabId: TabId; subKey?: string; count: number; pinned?: boolean }>
+  >({});
+  const NAV_FAV_STORAGE_KEY = "erp_nav_fav_stats_v1";
+  const saveNavFavStats = useCallback(
+    (next: Record<string, { label: string; tabId: TabId; subKey?: string; count: number; pinned?: boolean }>) => {
+      setNavFavStats(next);
+      try {
+        window.localStorage.setItem(NAV_FAV_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota / privacy mode errors
+      }
+    },
+    []
+  );
+  const recordNavClick = useCallback(
+    (key: string, label: string, tabId: TabId, subKey?: string) => {
+      if (tabId === "dashboard" && !subKey) return;
+      setNavFavStats((prev) => {
+        const existing = prev[key];
+        const next = {
+          ...prev,
+          [key]: {
+            label,
+            tabId,
+            ...(subKey ? { subKey } : {}),
+            count: (existing?.count ?? 0) + 1,
+            ...(existing?.pinned ? { pinned: true } : {}),
+          },
+        };
+        try {
+          window.localStorage.setItem(NAV_FAV_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage errors
+        }
+        return next;
+      });
+    },
+    []
+  );
+  const togglePinFavorite = useCallback(
+    (key: string, label: string, tabId: TabId, subKey?: string) => {
+      setNavFavStats((prev) => {
+        const existing = prev[key];
+        const nextPinned = !existing?.pinned;
+        const next = {
+          ...prev,
+          [key]: {
+            label,
+            tabId,
+            ...(subKey ? { subKey } : {}),
+            count: existing?.count ?? 0,
+            pinned: nextPinned,
+          },
+        };
+        try {
+          window.localStorage.setItem(NAV_FAV_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage errors
+        }
+        return next;
+      });
+    },
+    []
+  );
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const raw = window.localStorage.getItem(NAV_FAV_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object") setNavFavStats(parsed);
+        }
+      } catch {
+        // Ignore corrupt localStorage payload
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+  const sortedFavorites = useMemo(
+    () =>
+      Object.entries(navFavStats)
+        .filter(([, v]) => v && (v.pinned || v.count > 0))
+        .sort((a, b) => Number(Boolean(b[1].pinned)) - Number(Boolean(a[1].pinned)) || b[1].count - a[1].count || a[1].label.localeCompare(b[1].label))
+        .slice(0, 12),
+    [navFavStats]
+  );
   const [selectedEntityId, setSelectedEntityId] = useState<string>("ALL");
   const [selectedVoucher, setSelectedVoucher] = useState<Voucher | null>(
     initialData.workspace?.vouchers[0] ?? null
@@ -718,6 +808,8 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     page: 1,
   });
   const [listPage, setListPage] = useState(1);
+  const [listSelectedIdx, setListSelectedIdx] = useState(0);
+  const [ledgerSelectedIdx, setLedgerSelectedIdx] = useState(0);
   const [listLoading, setListLoading] = useState(false);
 
   // Additional Ledger Create/Edit directly in Accounting tab
@@ -1004,6 +1096,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   }, [ledgerViewer, data.activeTenant?.id, selectedEntityId, ledgerViewerTick, ledgerFilterFrom, ledgerFilterTo]);
 
   useEffect(() => {
+    const onToggleMenu = () => setSidebarOpen((v) => !v);
+    window.addEventListener("erp:toggle-menu", onToggleMenu);
+    return () => window.removeEventListener("erp:toggle-menu", onToggleMenu);
+  }, []);
+
+  useEffect(() => {
     if (activeTab === lastTrackedTabRef.current) return;
     if (activeTab === "vouchers") {
       prevTabForStudioRef.current = lastTrackedTabRef.current;
@@ -1013,6 +1111,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     if (h[h.length - 1] !== activeTab) {
       tabHistoryRef.current = [...h, activeTab].slice(-25);
     }
+    // Auto-hide menu when entering any working section; restore on Dashboard overview
+    if (activeTab === "dashboard") {
+      setSidebarOpen(true);
+    } else {
+      setSidebarOpen(false);
+    }
+    setMobileMenuOpen(false);
+    setListSelectedIdx(0);
   }, [activeTab]);
 
   const stepBackTab = useCallback(() => {
@@ -1878,13 +1984,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
       setLedgerCode("");
       setLedgerGroupOfCompany("");
       setLedgerEffectiveFrom(defaultBooksDate);
-      const ledgerMsg = `${isEdit ? "Updated" : "Created"} Ledger "${json.account.name}" (${json.account.gl_code}) • Effective: ${json.account.effective_from || defaultBooksDate}${uploadedDocCount > 0 ? ` • ${uploadedDocCount} doc(s) attached ✓` : ""}`;
+      const ledgerMsg = `${isEdit ? "Updated" : "Created"} Ledger "${json.account.name}" (${json.account.gl_code}) • Effective: ${formatDateDdMmYy(json.account.effective_from || defaultBooksDate)}${uploadedDocCount > 0 ? ` • ${uploadedDocCount} doc(s) attached ✓` : ""}`;
       setStatusBanner(ledgerMsg);
       dispatch(
         notifySaveSuccess({
           kind: "LEDGER",
           title: `Ledger "${json.account.name}" Saved ✓`,
-          subtitle: `Code: ${json.account.gl_code} • Effective: ${json.account.effective_from || defaultBooksDate}`,
+          subtitle: `Code: ${json.account.gl_code} • Effective: ${formatDateDdMmYy(json.account.effective_from || defaultBooksDate)}`,
           nextStepLabel: "Ready for Voucher & Reporting",
         })
       );
@@ -2445,16 +2551,54 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         return;
       }
       if (e.defaultPrevented) return;
+      if (e.key === "Escape" && (mobileMenuOpen || (activeTab !== "dashboard" && sidebarOpen))) {
+        e.preventDefault();
+        setMobileMenuOpen(false);
+        if (activeTab !== "dashboard") setSidebarOpen(false);
+        return;
+      }
       if (e.key === "Escape" && document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       if (e.key === "Escape" && showPeriodModal) {
         e.preventDefault();
         setShowPeriodModal(false);
         return;
       }
-      if (e.key === "Escape" && ledgerViewer) {
-        e.preventDefault();
-        setLedgerViewer(null);
-        return;
+      if (ledgerViewer) {
+        const tagL = (document.activeElement?.tagName || "").toUpperCase();
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setLedgerViewer(null);
+          return;
+        }
+        if (tagL !== "INPUT" && tagL !== "TEXTAREA" && tagL !== "SELECT" && tagL !== "BUTTON" && tagL !== "A") {
+          const domRows = document.querySelectorAll<HTMLElement>("[data-ledger-row-idx]");
+          if (domRows.length > 0 && e.key === "ArrowDown") {
+            e.preventDefault();
+            setLedgerSelectedIdx((prev) => {
+              const next = Math.min(domRows.length - 1, prev + 1);
+              domRows[next]?.scrollIntoView({ block: "nearest" });
+              return next;
+            });
+            return;
+          }
+          if (domRows.length > 0 && e.key === "ArrowUp") {
+            e.preventDefault();
+            setLedgerSelectedIdx((prev) => {
+              const next = Math.max(0, prev - 1);
+              domRows[next]?.scrollIntoView({ block: "nearest" });
+              return next;
+            });
+            return;
+          }
+          if (domRows.length > 0 && e.key === "Enter") {
+            const btn = domRows[Math.min(ledgerSelectedIdx, domRows.length - 1)]?.querySelector<HTMLButtonElement>("[data-ledger-alter-btn]");
+            if (btn) {
+              e.preventDefault();
+              btn.click();
+            }
+            return;
+          }
+        }
       }
       if (e.key === "Escape" && showEditLogModal) {
         e.preventDefault();
@@ -2479,6 +2623,36 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         }
         return;
       }
+      if ((activeTab === "sales_list" || activeTab === "purchases_list") && tag !== "BUTTON" && tag !== "A") {
+        const listRows = document.querySelectorAll<HTMLElement>("[data-voucher-list-idx]");
+        if (listRows.length > 0 && e.key === "ArrowDown") {
+          e.preventDefault();
+          setListSelectedIdx((prev) => {
+            const next = Math.min(listRows.length - 1, prev + 1);
+            listRows[next]?.scrollIntoView({ block: "nearest" });
+            return next;
+          });
+          return;
+        }
+        if (listRows.length > 0 && e.key === "ArrowUp") {
+          e.preventDefault();
+          setListSelectedIdx((prev) => {
+            const next = Math.max(0, prev - 1);
+            listRows[next]?.scrollIntoView({ block: "nearest" });
+            return next;
+          });
+          return;
+        }
+        if (listRows.length > 0 && e.key === "Enter") {
+          const idx = Math.min(listSelectedIdx, listRows.length - 1);
+          const trigger = listRows[idx]?.querySelector<HTMLButtonElement>("[data-voucher-enter-btn]");
+          if (trigger) {
+            e.preventDefault();
+            trigger.click();
+          }
+          return;
+        }
+      }
       if (e.key === "Escape") {
         if (activeTab !== "dashboard") {
           e.preventDefault();
@@ -2499,7 +2673,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     }
     window.addEventListener("keydown", onGlobalKeyDown);
     return () => window.removeEventListener("keydown", onGlobalKeyDown);
-  }, [activeTab, showPeriodModal, showGatewaySearch, showEditLogModal, showSubCoRecoModal, ledgerViewer, stepBackTab, alteringVoucher, selectedVoucher, data.workspace, openCreateInvoice]);
+  }, [activeTab, sidebarOpen, mobileMenuOpen, listSelectedIdx, ledgerSelectedIdx, showPeriodModal, showGatewaySearch, showEditLogModal, showSubCoRecoModal, ledgerViewer, stepBackTab, alteringVoucher, selectedVoucher, data.workspace, openCreateInvoice]);
 
   if (!data.activeTenant) {
     return (
@@ -3037,11 +3211,30 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
 
   return (
     <div className="min-h-screen bg-[#f5f7fb] text-slate-800 flex">
-      {/* LEFT SIDEBAR — Clean Charcoal-Indigo Sidebar (Collapsible) */}
+      {/* Backdrop when slide-over Menu Drawer is open over a full-page section or on mobile */}
+      {(mobileMenuOpen || (activeTab !== "dashboard" && sidebarOpen)) && (
+        <div
+          className="fixed inset-0 z-[75] bg-slate-950/45 backdrop-blur-[1px]"
+          onClick={() => {
+            setMobileMenuOpen(false);
+            if (activeTab !== "dashboard") setSidebarOpen(false);
+          }}
+        />
+      )}
+
+      {/* LEFT SIDEBAR — Docked on Dashboard; Auto-Hidden Slide-Over Drawer in Every Working Section */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-64 bg-[#1c1f2e] text-slate-200 flex-col transition-all ${
-          mobileMenuOpen ? "flex translate-x-0" : "-translate-x-full"
-        } ${sidebarOpen ? "lg:sticky lg:top-0 lg:h-screen lg:flex lg:translate-x-0 shrink-0" : "lg:hidden"}`}
+        className={`fixed inset-y-0 left-0 z-[80] w-64 bg-[#1c1f2e] text-slate-200 flex flex-col transition-transform duration-200 shadow-2xl ${
+          activeTab === "dashboard"
+            ? mobileMenuOpen
+              ? "translate-x-0"
+              : sidebarOpen
+                ? "-translate-x-full lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 lg:shadow-none shrink-0"
+                : "-translate-x-full lg:hidden"
+            : sidebarOpen || mobileMenuOpen
+              ? "translate-x-0"
+              : "-translate-x-full pointer-events-none"
+        }`}
       >
         {/* Brand + Business Switcher */}
         <div className="p-4 border-b border-white/10 space-y-3">
@@ -3055,7 +3248,15 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 <div className="text-[10px] text-indigo-300">GST • Accounting • Compliance</div>
               </div>
             </div>
-            <button type="button" onClick={() => setMobileMenuOpen(false)} className="lg:hidden text-slate-400">
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                if (activeTab !== "dashboard") setSidebarOpen(false);
+              }}
+              className={`${activeTab === "dashboard" ? "lg:hidden" : ""} text-slate-400 hover:text-white`}
+              title="Hide Menu (Esc)"
+            >
               <X className="h-5 w-5" />
             </button>
           </div>
@@ -3094,7 +3295,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 <span className="truncate">Auto Master Active</span>
                 <button
                   type="button"
-                  onClick={() => setActiveTab("master_ledger")}
+                  onClick={() => {
+                    setActiveTab("master_ledger");
+                    setSidebarOpen(false);
+                    setMobileMenuOpen(false);
+                  }}
                   className="underline font-semibold whitespace-nowrap shrink-0"
                 >
                   Combined Ledger
@@ -3113,9 +3318,162 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           </button>
         </div>
 
+        {/* Menu Search + Alt+G Shortcut + Clickable Favorites Menu */}
+        <div className="px-3 pt-2.5 pb-2 border-b border-white/10 space-y-1.5 shrink-0">
+          <div className="flex items-center gap-1.5">
+            <div className="relative flex-1 min-w-0">
+              <Search className="h-3.5 w-3.5 text-indigo-300 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={menuSearchQuery}
+                onChange={(e) => setMenuSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && menuSearchQuery.trim()) {
+                    setGatewayQuery(menuSearchQuery.trim());
+                    setShowGatewaySearch(true);
+                    if (activeTab !== "dashboard") setSidebarOpen(false);
+                    setMobileMenuOpen(false);
+                  }
+                }}
+                placeholder="Menu search..."
+                aria-label="Search menu options"
+                className="w-full rounded-lg bg-white/10 border border-white/15 pl-8 pr-6 py-1.5 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-indigo-400"
+              />
+              {menuSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setMenuSearchQuery("")}
+                  aria-label="Clear menu search"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setGatewayQuery(menuSearchQuery.trim());
+                setShowGatewaySearch(true);
+                if (activeTab !== "dashboard") setSidebarOpen(false);
+                setMobileMenuOpen(false);
+              }}
+              title="Open Global Search (Alt+G)"
+              className="shrink-0 rounded-lg border border-indigo-400/50 bg-[#5c4ee5]/30 hover:bg-[#5c4ee5]/60 px-2 py-1.5 text-[10px] font-mono font-bold text-indigo-100"
+            >
+              Alt+G
+            </button>
+          </div>
+          <div>
+            <button
+              type="button"
+              onClick={() => setShowFavoritesMenu((v) => !v)}
+              className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-semibold border transition ${
+                showFavoritesMenu
+                  ? "bg-amber-400/20 border-amber-400/50 text-amber-200"
+                  : "bg-white/5 border-white/10 text-slate-200 hover:bg-white/10"
+              }`}
+              title="Frequently used & pinned menus"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Star className="h-3.5 w-3.5 text-amber-400" />
+                Favorites
+              </span>
+              <span className="inline-flex items-center gap-1 text-[10px] font-mono text-amber-300">
+                {sortedFavorites.length > 0 ? sortedFavorites.length : "0"} {showFavoritesMenu ? "▾" : "▸"}
+              </span>
+            </button>
+            {showFavoritesMenu && (
+              <div className="mt-1 max-h-44 overflow-y-auto rounded-lg border border-amber-400/25 bg-black/25 p-1 space-y-0.5">
+                {sortedFavorites.length === 0 ? (
+                  <div className="px-2 py-1.5 text-[10px] text-slate-400">
+                    Jis menu par baar-baar click karenge, woh yahan automatic aa jayega (ya ★ se pin karein).
+                  </div>
+                ) : (
+                  sortedFavorites.map(([favKey, fav]) => (
+                    <div key={favKey} className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (favKey === "special:exceptions_hub") {
+                            setGstSubSection("reconciliation");
+                            setActiveTab("gst");
+                            if (typeof window !== "undefined") {
+                              (window as unknown as { __erpPendingExceptionsTab?: string }).__erpPendingExceptionsTab = "UNIFIED";
+                              window.dispatchEvent(new CustomEvent("erp:open-exceptions-hub"));
+                            }
+                          } else if (fav.tabId === "gst" && fav.subKey) {
+                            setGstSubSection(fav.subKey as GstSection);
+                            setActiveTab("gst");
+                          } else if (fav.tabId === "statutory" && fav.subKey) {
+                            setItSubSection(fav.subKey as ItTab);
+                            setActiveTab("statutory");
+                          } else if (fav.tabId === "payroll" && fav.subKey) {
+                            setPayrollSubSection(fav.subKey as PayrollTab);
+                            setActiveTab("payroll");
+                          } else if (fav.tabId === "financials" && fav.subKey) {
+                            setReportsViewMode("hub");
+                            setDisplayReportId(fav.subKey);
+                            setActiveTab("financials");
+                          } else {
+                            setActiveTab(fav.tabId);
+                          }
+                          recordNavClick(favKey, fav.label, fav.tabId, fav.subKey);
+                          setMobileMenuOpen(false);
+                          if (fav.tabId !== "dashboard") setSidebarOpen(false);
+                        }}
+                        className="flex-1 min-w-0 flex items-center justify-between gap-1.5 rounded-md px-2 py-1 text-left text-[11px] text-slate-100 hover:bg-white/10"
+                      >
+                        <span className="truncate">{fav.label}</span>
+                        <span className="shrink-0 text-[9.5px] font-mono text-amber-300/90">
+                          {fav.count > 0 ? `${fav.count}×` : "pin"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => togglePinFavorite(favKey, fav.label, fav.tabId, fav.subKey)}
+                        title={fav.pinned ? "Unpin favorite" : "Pin favorite"}
+                        className={`shrink-0 rounded p-0.5 ${fav.pinned ? "text-amber-400" : "text-slate-500 hover:text-amber-300"}`}
+                      >
+                        <Star className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))
+                )}
+                {sortedFavorites.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => saveNavFavStats({})}
+                    className="w-full text-right px-2 py-0.5 text-[9.5px] text-slate-400 hover:text-rose-300"
+                  >
+                    Reset history
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
         {/* Navigation Links */}
         <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-5">
-          {navSections.map((sec) => (
+          {navSections
+            .map((sec) => {
+              const qMenu = menuSearchQuery.trim().toLowerCase();
+              if (!qMenu) return sec;
+              return {
+                ...sec,
+                items: sec.items.filter(
+                  (it) =>
+                    it.label.toLowerCase().includes(qMenu) ||
+                    sec.title.toLowerCase().includes(qMenu) ||
+                    (it.id === "gst" && "exceptions gstr eway einvoice portal recon".includes(qMenu)) ||
+                    (it.id === "financials" && "report exception negative stock trial balance sheet pnl".includes(qMenu)) ||
+                    (it.id === "ai" && "ml orchestrator chatbot".includes(qMenu))
+                ),
+              };
+            })
+            .filter((sec) => sec.items.length > 0)
+            .map((sec) => (
             <div key={sec.title} className="space-y-1">
               <div className="px-2.5 text-[10px] font-bold tracking-wider text-slate-400">
                 {sec.title}
@@ -3247,8 +3605,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       <button
                         type="button"
                         onClick={() => {
+                          recordNavClick(`tab:${item.id}`, item.label, item.id);
                           setActiveTab(item.id);
                           setMobileMenuOpen(false);
+                          if (item.id !== "dashboard") setSidebarOpen(false);
                         }}
                         className={`flex-1 min-w-0 flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition ${
                           active
@@ -3264,6 +3624,21 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           <span className="text-[10px] text-indigo-300 shrink-0">{active ? "▾" : "▸"}</span>
                         )}
                       </button>
+                      {item.id !== "dashboard" && (
+                        <button
+                          type="button"
+                          onClick={() => togglePinFavorite(`tab:${item.id}`, item.label, item.id)}
+                          title={navFavStats[`tab:${item.id}`]?.pinned ? "Unpin from Favorites" : "Pin to Favorites"}
+                          aria-label={`Toggle favorite for ${item.label}`}
+                          className={`rounded-md p-1.5 shrink-0 transition ${
+                            navFavStats[`tab:${item.id}`]?.pinned
+                              ? "text-amber-400 hover:bg-white/10"
+                              : "text-slate-500 hover:text-amber-300 hover:bg-white/10"
+                          }`}
+                        >
+                          <Star className="h-3 w-3" />
+                        </button>
+                      )}
                       {(item.id === "gst" || item.id === "statutory" || item.id === "payroll" || item.id === "resources" || item.id === "news") && (
                         <a
                           href={
@@ -3312,11 +3687,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                                     <div key={sub.key} className="flex items-center gap-0.5">
                                       <button
                                         type="button"
-                                        onClick={() => {
-                                          sub.run();
-                                          setActiveTab(item.id);
-                                          setMobileMenuOpen(false);
-                                        }}
+                                          onClick={() => {
+                                            sub.run();
+                                            recordNavClick(`${item.id}:${sub.key}`, sub.label, item.id, sub.key);
+                                            setActiveTab(item.id);
+                                            setMobileMenuOpen(false);
+                                            setSidebarOpen(false);
+                                          }}
                                         className={`flex-1 text-left rounded-md px-2 py-1 text-[11px] transition truncate ${
                                           sub.activeSub
                                             ? "bg-[#5c4ee5] text-white font-semibold"
@@ -3353,8 +3730,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                               type="button"
                               onClick={() => {
                                 sub.run();
+                                recordNavClick(`${item.id}:${sub.key}`, sub.label, item.id, sub.key);
                                 setActiveTab(item.id);
                                 setMobileMenuOpen(false);
+                                setSidebarOpen(false);
                               }}
                               className={`flex-1 min-w-0 text-left rounded-md px-2.5 py-1.5 text-[11px] transition truncate ${
                                 sub.activeSub
@@ -3391,6 +3770,20 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               })}
             </div>
           ))}
+          {menuSearchQuery.trim() && (
+            <button
+              type="button"
+              onClick={() => {
+                setGatewayQuery(menuSearchQuery.trim());
+                setShowGatewaySearch(true);
+                if (activeTab !== "dashboard") setSidebarOpen(false);
+                setMobileMenuOpen(false);
+              }}
+              className="w-full rounded-lg border border-indigo-400/40 bg-[#5c4ee5]/25 hover:bg-[#5c4ee5]/45 px-2.5 py-2 text-[11px] font-semibold text-indigo-100 text-left"
+            >
+              Search &ldquo;{menuSearchQuery.trim()}&rdquo; across all ledgers, parties &amp; options (Alt+G) →
+            </button>
+          )}
         </nav>
 
         {/* Bottom Postgres & User Info */}
@@ -3412,20 +3805,45 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 flex items-center gap-1"
-            >
-              <Menu className="h-4 w-4" /> Menu
-            </button>
-            <button
-              type="button"
-              onClick={() => setSidebarOpen((v) => !v)}
-              className="hidden lg:inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-700"
-              title={sidebarOpen ? "Hide Sidebar for Full Width" : "Show Sidebar"}
+              onClick={() => {
+                if (activeTab !== "dashboard") {
+                  setSidebarOpen((v) => !v);
+                  setMobileMenuOpen(false);
+                } else {
+                  setMobileMenuOpen(true);
+                }
+              }}
+              className={`${activeTab === "dashboard" ? "lg:hidden " : ""}inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${
+                sidebarOpen
+                  ? "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                  : "border-[#4c3cce] bg-indigo-50 text-[#4c3cce] hover:bg-indigo-100 shadow-xs"
+              }`}
+              title={sidebarOpen ? "Hide Menu for Full-Page View" : "Show Menu to Navigate"}
             >
               <Menu className="h-4 w-4 text-[#4c3cce]" />
-              {sidebarOpen ? "Hide Menu" : "Show Menu"}
+              <span>{sidebarOpen ? "Hide Menu" : "Menu"}</span>
             </button>
+            {activeTab === "dashboard" && (
+              <button
+                type="button"
+                onClick={() => setSidebarOpen((v) => !v)}
+                className="hidden lg:inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+                title={sidebarOpen ? "Hide Sidebar for Full Width" : "Show Sidebar"}
+              >
+                <Menu className="h-4 w-4 text-[#4c3cce]" />
+                {sidebarOpen ? "Hide Menu" : "Show Menu"}
+              </button>
+            )}
+            {activeTab !== "dashboard" && (
+              <button
+                type="button"
+                onClick={stepBackTab}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 px-2.5 py-1.5 text-xs font-bold text-slate-700"
+                title="Go Back (Esc)"
+              >
+                ← Back <kbd className="hidden sm:inline rounded bg-slate-100 border border-slate-300 px-1 py-0 text-[9.5px] font-mono text-slate-500">Esc</kbd>
+              </button>
+            )}
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-base font-bold text-slate-900">
@@ -3603,6 +4021,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
         )}
 
         {/* 4-Stage ERP Workflow Progress Stepper (Dashboard -> Master Creation -> Transaction -> Reporting) */}
+        {activeTab === "dashboard" && (
         <div className="bg-white border-b border-slate-200 px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
             {[
@@ -3663,15 +4082,18 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             SAP • Busy • Tally • Zoho 4-Stage Flow
           </span>
         </div>
+        )}
 
         {/* Knowledge-Guided Preventive Tip Strip */}
-        <ContextualKnowledgeBar
-          activeTab={activeTab}
-          onOpenFullCoach={() => setActiveTab("ai")}
-        />
+        {activeTab === "dashboard" && (
+          <ContextualKnowledgeBar
+            activeTab={activeTab}
+            onOpenFullCoach={() => setActiveTab("ai")}
+          />
+        )}
 
         {/* MAIN WORKSPACE CONTENT */}
-        <main className="flex-1 p-4 lg:p-6 pb-28 space-y-6">
+        <main className={`flex-1 pb-24 ${activeTab === "dashboard" ? "p-4 lg:p-6 space-y-6" : "p-2 sm:p-3 lg:p-4 space-y-3"}`}>
           {/* ===================== 1. DASHBOARD ===================== */}
           {activeTab === "dashboard" && (
             <div className="space-y-4">
@@ -4416,10 +4838,15 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               </div>
 
               <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
-                <span>
-                  {listLoading
-                    ? "Loading all vouchers from PostgreSQL..."
-                    : `Showing ${(listVouchers ?? []).length} entries on page ${listMeta.page} of ${listMeta.totalPages} (${listMeta.totalCount.toLocaleString("en-IN")} total)`}
+                <span className="flex flex-wrap items-center gap-2">
+                  <span>
+                    {listLoading
+                      ? "Loading all vouchers from PostgreSQL..."
+                      : `Showing ${(listVouchers ?? []).length} entries on page ${listMeta.page} of ${listMeta.totalPages} (${listMeta.totalCount.toLocaleString("en-IN")} total)`}
+                  </span>
+                  <span className="hidden sm:inline rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-mono text-[#4c3cce]">
+                    ↑/↓ Select • Enter Open • Esc Back
+                  </span>
                 </span>
                 {listMeta.totalPages > 1 && (
                   <div className="flex items-center gap-1.5">
@@ -4476,10 +4903,17 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             (v.party_name || "").toLowerCase().includes(listSearch.toLowerCase())
                         )
                         .map((v) => ({ ...v, inventory_summary: undefined })))
-                      .map((v) => {
+                      .map((v, rowIdx) => {
                         const invSum = v.inventory_summary;
+                        const isFocused = rowIdx === listSelectedIdx;
                         return (
-                          <tr key={v.id} className="hover:bg-slate-50">
+                          <tr
+                            key={v.id}
+                            data-voucher-list-idx={rowIdx}
+                            onClick={() => setListSelectedIdx(rowIdx)}
+                            onDoubleClick={() => void openVoucherInStudio(v)}
+                            className={`cursor-pointer ${isFocused ? "bg-indigo-50/70 ring-2 ring-inset ring-[#4c3cce]" : "hover:bg-slate-50"}`}
+                          >
                             <td className="py-2.5 px-4 font-mono whitespace-nowrap">
                               <div>{formatDateDdMmYy(v.posting_date)}</div>
                               {activeTab === "purchases_list" && (
@@ -4565,6 +4999,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                               </button>
                               <button
                                 type="button"
+                                data-ledger-alter-btn="1"
                                 onClick={() => {
                                   setSelectedVoucher(v);
                                   setEditLogTargetVoucher(v);
@@ -5472,7 +5907,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             )}
                           </td>
                           <td className="py-2 px-3 font-mono text-slate-600">
-                            {a.effective_from || (a.created_at ? new Date(a.created_at).toISOString().slice(0, 10) : "2026-04-01")}
+                            {formatDateDdMmYy(a.effective_from || (a.created_at ? new Date(a.created_at).toISOString().slice(0, 10) : "2026-04-01"))}
                           </td>
                           <td className="py-2 px-3 text-right">
                             <div className="inline-flex items-center gap-1.5">
@@ -5493,6 +5928,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                               </button>
                               <button
                                 type="button"
+                                data-ledger-alter-btn="1"
                                 onClick={() => {
                                   setEditingLedgerId(a.id);
                                   setLedgerName(a.name);
@@ -7882,7 +8318,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               <div className="rounded-xl bg-slate-900 p-4 space-y-6">
                 <AccountantKnowledgeCoachPanel />
                 <RegulationAuditorPanel tenantId={data.activeTenant.id} />
-                <MlOrchestratorPanel />
+                <MlOrchestratorPanel
+                  tenantId={data.activeTenant.id}
+                  entityId={selectedEntityId}
+                  onNavigateTab={(t) => setActiveTab(t as TabId)}
+                />
               </div>
             </div>
           )}
@@ -8008,7 +8448,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   <div className="text-[10px] text-slate-500 uppercase">Timestamp</div>
                   <div className="font-mono text-[11px] text-slate-900">
                     {editLogTargetVoucher.created_at
-                      ? new Date(editLogTargetVoucher.created_at).toLocaleString("en-IN")
+                      ? formatDateTimeDdMmYyIst(editLogTargetVoucher.created_at)
                       : editLogTargetVoucher.posting_date}
                   </div>
                 </div>
@@ -8195,6 +8635,14 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.dispatchEvent(new CustomEvent("erp:toggle-menu"))}
+                    className="inline-flex items-center gap-1 rounded border border-indigo-400/60 bg-indigo-500/20 px-2.5 py-1 text-[11px] font-bold text-indigo-100 hover:bg-indigo-500/35"
+                    title="Show Navigation Menu"
+                  >
+                    <Menu className="h-3.5 w-3.5" /> Menu
+                  </button>
                   <select
                     defaultValue=""
                     onChange={(e) => {
@@ -8500,16 +8948,21 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                       {displayRows.map((row, i) => {
                         const targetVchId = row.voucherId || row.id || "";
                         const rowEnt = row.entityId ? entityMap.get(row.entityId) : undefined;
+                        const isRowSel = i === ledgerSelectedIdx;
                         return (
                         <tr
                           key={`${targetVchId}_${i}`}
-                          className={
-                            row.gstOk
-                              ? "bg-emerald-50/90 hover:bg-emerald-100/80 border-l-4 border-l-emerald-500"
-                              : "hover:bg-slate-50"
-                          }
+                          data-ledger-row-idx={i}
+                          onClick={() => setLedgerSelectedIdx(i)}
+                          className={`cursor-pointer ${
+                            isRowSel
+                              ? "bg-indigo-50 ring-2 ring-inset ring-[#4c3cce]"
+                              : row.gstOk
+                                ? "bg-emerald-50/90 hover:bg-emerald-100/80 border-l-4 border-l-emerald-500"
+                                : "hover:bg-slate-50"
+                          }`}
                         >
-                          <td className="py-2 px-3 font-mono text-slate-600">{row.postingDate}</td>
+                          <td className="py-2 px-3 font-mono text-slate-600 whitespace-nowrap">{formatDateDdMmYy(row.postingDate)}</td>
                           <td className="py-2 px-3 font-mono font-bold text-[#4c3cce]">
                             <div>{row.voucherNo}</div>
                             {rowEnt && (
@@ -8550,6 +9003,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                             <div className="inline-flex items-center gap-1">
                               <button
                                 type="button"
+                                data-ledger-alter-btn="1"
                                 onClick={() => {
                                   const v =
                                     (data.workspace?.vouchers ?? []).find((x) => x.id === targetVchId) ??
@@ -8662,7 +9116,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
           role="dialog"
           aria-modal="true"
           aria-label="Go To Command Palette"
-          className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/60 p-4 pt-20"
+          className="fixed inset-0 z-[90] flex items-start justify-center bg-slate-950/60 p-4 pt-20"
           onClick={() => setShowGatewaySearch(false)}
         >
           <div
@@ -8896,6 +9350,34 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 );
               })()}
               {[
+                {
+                  label: "EXCEP • Unified Exceptions Hub (Docs, Negative Stock, Incomplete Masters, GST)",
+                  group: "Exceptions Hub",
+                  run: () => {
+                    recordNavClick("special:exceptions_hub", "Unified Exceptions Hub", "gst");
+                    setGstSubSection("reconciliation");
+                    setActiveTab("gst");
+                    if (typeof window !== "undefined") {
+                      (window as unknown as { __erpPendingExceptionsTab?: string }).__erpPendingExceptionsTab = "UNIFIED";
+                      window.dispatchEvent(new CustomEvent("erp:open-exceptions-hub"));
+                    }
+                  },
+                },
+                {
+                  label: "DUP • Duplicate Transactions Exception Report (ML ≥90% Hard Block)",
+                  group: "Exceptions Hub",
+                  run: () => {
+                    recordNavClick("special:duplicate_exceptions", "Duplicate Transactions (ML)", "gst");
+                    setGstSubSection("reconciliation");
+                    setActiveTab("gst");
+                    if (typeof window !== "undefined") {
+                      (window as unknown as { __erpPendingExceptionsTab?: string }).__erpPendingExceptionsTab = "DUPLICATES";
+                      window.dispatchEvent(new CustomEvent("erp:open-exceptions-hub"));
+                    }
+                  },
+                },
+                { label: "EXCEP-RPT • Exception Reports (Display More Reports → Audit)", group: "Audit & Exceptions", run: () => { recordNavClick("financials:exceptions", "Exception Reports", "financials", "exceptions"); setActiveTab("financials"); setReportsViewMode("hub"); setDisplayReportId("exceptions"); } },
+                { label: "ML-HUB • Master ML Workflow Orchestrator (GST / ITR / TDS / Audit / Payroll / Customs)", group: "AI & ML Hub", run: () => { recordNavClick("tab:ai", "AI Copilot & ML Hub", "ai"); setActiveTab("ai"); } },
                 { label: "LEDGER • Open Fast All Ledgers (Same-GSTIN + Fuzzy + F1/F4)", group: "Quick Ledger", run: () => { setActiveTab("financials"); setReportsViewMode("hub"); setDisplayReportId("all_ledgers"); } },
                 { label: "HOME • Reporting Home (All Ledgers, Stock, Negative Stock, Exceptions)", group: "Quick Reports", run: () => { setActiveTab("financials"); setReportsViewMode("hub"); setDisplayReportId("reports_home"); } },
                 { label: "GST A+B+C • Liability (GSTR-1) / Credit (2A/2B) Auto-Map", group: "GST Ledgers", run: () => { setActiveTab("financials"); setReportsViewMode("hub"); setDisplayReportId("all_ledgers"); } },

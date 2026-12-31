@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import {
   Bell,
   ChevronRight,
@@ -262,7 +263,7 @@ export function PracticeHomeShell({
               {openTasks.map((t) => (
                 <div key={t.id} className="rounded-lg border border-slate-100 bg-slate-50 px-2.5 py-1.5 text-[10px]">
                   <div className="font-bold text-slate-800 truncate">{t.title}</div>
-                  <div className="font-mono text-slate-500">{t.dueDate} • {t.category}</div>
+                  <div className="font-mono text-slate-500">{formatDateDdMmYy(t.dueDate)} • {t.category}</div>
                 </div>
               ))}
             </div>

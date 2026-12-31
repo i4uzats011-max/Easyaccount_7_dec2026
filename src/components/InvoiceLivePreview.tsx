@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import type {
   InvoiceBackgroundTheme,
   InvoiceBorderStyle,
@@ -217,7 +218,7 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
     const totHsnTax = hsnRows.reduce((s, h) => s + h.tax, 0);
     const metaGrid: Array<[string, string, string, string]> = [
       ["Invoice No.", data.invoiceNumber, "Dated", data.invoiceDate],
-      ["e-Way Bill No.", data.ewayBillNo || "—", "Mode/Terms of Payment", data.dueDate ? `Due ${data.dueDate}` : "—"],
+      ["e-Way Bill No.", data.ewayBillNo || "—", "Mode/Terms of Payment", data.dueDate ? `Due ${formatDateDdMmYy(data.dueDate)}` : "—"],
       ["Reference No. & Date", data.referenceNo || data.partyBillNo || "—", "Other References", data.partyBillDate || "—"],
       ["Buyer's Order No.", data.referenceNo || "—", "Dated", data.partyBillDate || "—"],
       ["Dispatch Doc No.", data.lrNo || "—", "Delivery Note Date", data.ewayDate || "—"],
@@ -518,7 +519,7 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
           {data.sellerAddress && <div className="text-[9.5px] text-slate-600">{data.sellerAddress}</div>}
           {data.isGstActive && data.sellerGstin && <div className="text-[9.5px]">GSTIN: {data.sellerGstin}</div>}
           <div className="font-bold pt-1">{data.docTitle} • {data.invoiceNumber}</div>
-          <div className="text-[9px] text-slate-600">Dt: {data.invoiceDate} | {data.partyName}</div>
+          <div className="text-[9px] text-slate-600">Dt: {formatDateDdMmYy(data.invoiceDate)} | {data.partyName}</div>
         </div>
         <div className="space-y-1.5 border-b border-dashed border-slate-400 pb-2">
           {data.items.map((it, i) => (
@@ -683,8 +684,8 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
                 <div className="font-extrabold text-sm uppercase">{data.docTitle}</div>
                 {copyBadge && <div className="text-[8.5px] opacity-85 uppercase tracking-wide">{copyBadge}</div>}
                 <div className="font-mono text-[10px] font-semibold mt-1">No: {data.invoiceNumber}</div>
-                <div className="font-mono text-[9.5px] opacity-90">Date: {data.invoiceDate}</div>
-                <div className="font-mono text-[9.5px] opacity-90">Due: {data.dueDate}</div>
+                <div className="font-mono text-[9.5px] opacity-90">Date: {formatDateDdMmYy(data.invoiceDate)}</div>
+                <div className="font-mono text-[9.5px] opacity-90">Due: {formatDateDdMmYy(data.dueDate)}</div>
               </div>
               {topRightQrs.length > 0
                 ? renderQrCard(topRightQrs[0], true)
@@ -762,11 +763,11 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
               </div>
               <div>
                 <div className="font-bold text-slate-500">Invoice Date</div>
-                <div className="font-mono">{data.invoiceDate}</div>
+                <div className="font-mono">{formatDateDdMmYy(data.invoiceDate)}</div>
               </div>
               <div>
                 <div className="font-bold text-slate-500">Due Date</div>
-                <div className="font-mono">{data.dueDate}</div>
+                <div className="font-mono">{formatDateDdMmYy(data.dueDate)}</div>
               </div>
               <div>
                 <div className="font-bold text-slate-500">E-Way Bill</div>
@@ -808,7 +809,7 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
               >
                 <span>Inv. No.: {data.invoiceNumber}</span>
                 <span>Reverse Charge (Y/N): {data.isRcm ? "YES" : "NO"}</span>
-                <span>Date: {data.invoiceDate}</span>
+                <span>Date: {formatDateDdMmYy(data.invoiceDate)}</span>
                 {data.vehicleNo && <span>Veh: {data.vehicleNo}</span>}
                 {data.lrNo && <span>LR: {data.lrNo}</span>}
                 {data.referenceNo && <span>PO/Ref: {data.referenceNo}</span>}
@@ -849,7 +850,7 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
                 <div className="font-extrabold text-sm uppercase" style={{ color: accentCss }}>{data.docTitle}</div>
                 {copyBadge && <div className="text-[8.5px] font-semibold text-slate-500">{copyBadge}</div>}
                 <div className="font-mono text-[10px] font-bold mt-1">No: {data.invoiceNumber}</div>
-                <div className="font-mono text-[9px] text-slate-600">Date: {data.invoiceDate} | Due: {data.dueDate}</div>
+                <div className="font-mono text-[9px] text-slate-600">Date: {formatDateDdMmYy(data.invoiceDate)} | Due: {formatDateDdMmYy(data.dueDate)}</div>
                 {(data.vehicleNo || data.lrNo || data.referenceNo || data.ewayBillNo || servicePeriodText) && (
                   <div className="font-mono text-[8.5px] text-slate-700 mt-0.5 space-x-2">
                     {servicePeriodText && <span className="font-semibold text-[#4c3cce]">Service Period: {servicePeriodText}</span>}

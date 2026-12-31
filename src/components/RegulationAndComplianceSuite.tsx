@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import {
   AlertTriangle,
   BookOpen,
@@ -691,7 +692,7 @@ export function EnterpriseComplianceSuite({
                       <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px]">{q.status}</span>
                       <span className="rounded bg-amber-500/20 text-amber-300 px-2 py-0.5 text-[10px]">{q.severity}</span>
                     </div>
-                    <div className="text-slate-300">{q.partyName} • {q.postingDate} • ₹{q.totalAmount.toLocaleString("en-IN")}</div>
+                    <div className="text-slate-300">{q.partyName} • {formatDateDdMmYy(q.postingDate)} • ₹{q.totalAmount.toLocaleString("en-IN")}</div>
                     <div className="text-[11px] text-amber-300">{q.triggerReason}</div>
                   </div>
                   <div className="flex gap-2">

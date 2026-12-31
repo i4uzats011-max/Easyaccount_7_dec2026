@@ -224,9 +224,8 @@ export async function trainBankModelFromConfirmedEntries(params: {
     const prevSamples = Number(row.samples_trained);
     const nextSamples = (Number.isFinite(prevSamples) && prevSamples >= 0 ? Math.trunc(prevSamples) : 0) + learned;
     const prevAcc = Number(row.accuracy_score);
-    const safePrevAcc = Number.isFinite(prevAcc) ? Math.min(0.992, Math.max(0.5, prevAcc)) : 0.91;
-    const hitGain = learned > 0 ? Math.min(0.004, learned * 0.0006) : 0;
-    const nextAccuracy = Math.min(0.992, safePrevAcc + hitGain);
+    // Anti-overfitting guard: do NOT artificially bump accuracy on every user click without a held-out eval split.
+    const nextAccuracy = Number.isFinite(prevAcc) ? Math.min(0.95, Math.max(0.5, prevAcc)) : 0.78;
     const nextVersion = (Number(row.version) || 1) + 1;
 
     const [updated] = await tx

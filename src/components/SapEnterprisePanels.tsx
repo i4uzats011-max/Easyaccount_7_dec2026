@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import { csvSafeCell } from "@/lib/csv-safe";
 import { TRADE_COUNTRIES, normalizeCountryOption } from "@/lib/countries";
 import { AlertTriangle, BookOpen, Download, ExternalLink, Factory, FileSpreadsheet, History, Lock, Package, Paperclip, Plus, RefreshCw, Shield, Sparkles, Trash2, Truck, Unlock, Users } from "lucide-react";
@@ -494,7 +495,7 @@ export function InventoryPanel({
       setDescription("");
       setEffectiveFrom(companyBooksStart);
       const itemMsg = isEdit
-        ? `Updated SKU ${json.item.sku} (Effective from ${json.item.effective_from || effectiveFrom})`
+        ? `Updated SKU ${json.item.sku} (Effective from ${formatDateDdMmYy(json.item.effective_from || effectiveFrom)})`
         : `Created SKU ${json.item.sku} (${json.item.unit})${Number(openingQty) > 0 ? " — Unit Locked after Opening Stock" : " — Unit editable until first entry"}`;
       onNotify(itemMsg);
       dispatch(setRecentSavedIds({ itemId: json.item.id }));
@@ -1308,7 +1309,7 @@ export function InventoryPanel({
                     })()}
                     {" • "}Effective:{" "}
                     <span className="font-mono text-sky-300">
-                      {it.effective_from || (it.created_at ? new Date(it.created_at).toISOString().slice(0, 10) : companyBooksStart)}
+                      {formatDateDdMmYy(it.effective_from || (it.created_at ? new Date(it.created_at).toISOString().slice(0, 10) : companyBooksStart))}
                     </span>
                   </div>
                   {(gstHist.length > 1 || hsnHist.length > 1 || rateHist.length > 1) && (
@@ -1917,7 +1918,7 @@ export function PartiesAgingPanel({
                         {sched.rows.slice(0, 12).map((r) => (
                           <tr key={r.installmentNo}>
                             <td className="px-2 py-0.5">{r.installmentNo}</td>
-                            <td className="px-2 py-0.5">{r.dueDate}</td>
+                            <td className="px-2 py-0.5 whitespace-nowrap">{formatDateDdMmYy(r.dueDate)}</td>
                             <td className="px-2 py-0.5 text-right">₹{r.principal.toLocaleString("en-IN")}</td>
                             <td className="px-2 py-0.5 text-right text-amber-300">₹{r.interest.toLocaleString("en-IN")}</td>
                             <td className="px-2 py-0.5 text-right text-rose-300">{r.tds194a > 0 ? `₹${r.tds194a.toLocaleString("en-IN")}` : "—"}</td>
@@ -2173,7 +2174,7 @@ export function PartiesAgingPanel({
                     </div>
                     <div className="text-white">{item.partyName}</div>
                     <div className="text-[11px] text-slate-400">
-                      Due: {item.dueDate} • Age: {item.ageDays}d • Status: {item.paymentStatus}
+                      Due: {formatDateDdMmYy(item.dueDate)} • Age: {item.ageDays}d • Status: {item.paymentStatus}
                     </div>
                   </div>
                   <div className="text-right space-y-1">
@@ -2560,7 +2561,7 @@ export function ExceptionsPanel({
                   {list180.map((row) => (
                     <tr key={row.id} className="hover:bg-slate-900/60">
                       <td className="py-2 pr-3 font-mono font-semibold text-white">{row.voucherNumber}</td>
-                      <td className="py-2 pr-3 text-slate-300">{row.postingDate}</td>
+                      <td className="py-2 pr-3 text-slate-300 whitespace-nowrap">{formatDateDdMmYy(row.postingDate)}</td>
                       <td className="py-2 pr-3">{row.partyName}</td>
                       <td className="py-2 pr-3">
                         <span className={`inline-block rounded border px-2 py-0.5 text-[10px] font-bold ${badgeClass(row.severity)}`}>
@@ -2974,7 +2975,15 @@ export function Gstr9CompliancePanel({
   );
 }
 
-export function MlOrchestratorPanel() {
+export function MlOrchestratorPanel({
+  tenantId,
+  entityId,
+  onNavigateTab,
+}: {
+  tenantId?: string;
+  entityId?: string;
+  onNavigateTab?: (tab: string) => void;
+} = {}) {
   const [models, setModels] = useState<
     Array<{
       id: string;
@@ -2986,6 +2995,22 @@ export function MlOrchestratorPanel() {
       parameters_json: string;
     }>
   >([]);
+  const [workflowHub, setWorkflowHub] = useState<{
+    overallHealthScore: number | null;
+    evaluatedDomainsCount: number;
+    antiOverfitStatus: { riskLevel: string; note: string };
+    gstWorkflow: { postedGstVouchers: number; unreconciledPortalCount: number; missingBoeImportCount: number; invalidGstinCount: number; status: string };
+    incomeTaxWorkflow: { aisImported: boolean; result: { itrReadinessScore: number; blockers: string[]; warnings: string[]; estimatedDisallowanceInr: number } };
+    auditReportWorkflow: { missingAttachmentCount: number; incompleteMasterCount: number; form3cdReady: boolean; result: { readinessScore: number; readyForSignOff: boolean; blockers: string[] } };
+    tdsWorkflow: { complianceScore: number; estimatedMissedTdsInr: number; sec40aiaExposureInr: number; unlinkedChallanCount: number };
+    crossTaxCoordination: { dataAvailable: Record<string, boolean>; result: { alignmentScore: number; status: string } };
+    payrollWorkflow: { employeeCount: number; latestMonthKey: string; unpaidEpfEsiPastDue: boolean; pfEsiAlerts: string[]; result: { epfApplicable: boolean; esiApplicable: boolean; gratuityAccrualInr: number; bonusMinMonthlyInr: number } };
+    customsImportExport: { importCount: number; exportCount: number; nonCompliantCount: number; nonInrVoucherCount: number; dutySplitChecked: boolean; sampleAlerts: string[] };
+    bankingWorkflow: { suspenseOpenCount: number; suspenseReconciledCount: number; duplicateFingerprintGroups: number };
+    ledgerMatchingWorkflow: { openCandidatesEvaluated: number; autoSafeSuggestionsCount: number; reviewSuggestionsCount: number };
+    conflicts: Array<{ code: string; statutes: string[]; severity: string; summary: string; amountAtRiskInr: number; targetTab: string }>;
+    fixQueue: Array<{ id: string; task: string; module: string; severity: string; issue: string; amountAtRiskInr: number; targetTab: string; actionLabel: string }>;
+  } | null>(null);
   const [queryText, setQueryText] = useState("Cash consulting fee payment without PAN for laptop audit");
   const [amount, setAmount] = useState("45000");
   const [paymentMode, setPaymentMode] = useState<"BANK" | "CASH" | "UPI">("CASH");
@@ -2994,10 +3019,14 @@ export function MlOrchestratorPanel() {
 
   async function loadModels() {
     try {
-      const res = await fetch("/api/ml/orchestrate");
+      const qs = new URLSearchParams();
+      if (tenantId) qs.set("tenantId", tenantId);
+      if (entityId) qs.set("entityId", entityId);
+      const res = await fetch(`/api/ml/orchestrate${qs.toString() ? `?${qs.toString()}` : ""}`);
       if (res.ok) {
         const j = await res.json().catch(() => ({}));
         setModels(j.models ?? []);
+        if (j.workflowHub) setWorkflowHub(j.workflowHub);
       }
     } catch {
       // ignore transient fetch failure
@@ -3037,11 +3066,16 @@ export function MlOrchestratorPanel() {
       const res = await fetch("/api/ml/orchestrate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "retrain" }),
+        body: JSON.stringify({
+          action: "retrain",
+          ...(tenantId ? { tenantId } : {}),
+          ...(entityId ? { entityId } : {}),
+        }),
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok && Array.isArray(json.modelsUpdated)) {
         setModels(json.modelsUpdated);
+        if (json.workflowHub) setWorkflowHub(json.workflowHub);
       } else if (!res.ok) {
         setAnalysis({ error: json?.error || `Retrain failed (HTTP ${res.status})` });
       }
@@ -3052,22 +3086,25 @@ export function MlOrchestratorPanel() {
     }
   }
 
+  const realTrainedModels = models.filter((m) => Number(m.samples_trained || 0) >= 15);
+  const hasRealAntiOverfit = Boolean(workflowHub?.antiOverfitStatus);
+
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-base font-semibold text-white flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-emerald-400" /> Centralized Multi-Domain ML Orchestrator
+            <Sparkles className="h-4 w-4 text-emerald-400" /> Master Meta-Orchestrator &amp; Multi-Domain ML Hub (Tasks 11–20)
           </h3>
           <p className="text-xs text-slate-400">
-            Coordinates Income Tax, GST, TDS, TCS &amp; HSN models + Nightly Retraining (00:00–02:00 IST via VPS PostgreSQL Cron).
+            Live PostgreSQL readiness across GST, ITR, Audit/3CD, TDS, Cross-Tax, Payroll, Customs/Import-Export, Banking/BRS &amp; Ledger Matching.
           </p>
         </div>
         <div className="flex gap-2 text-xs">
-          <button type="button" onClick={loadModels} className="rounded border border-slate-700 bg-slate-800 px-3 py-1.5 text-white">
-            Load Registry
+          <button type="button" onClick={loadModels} className="rounded border border-slate-700 bg-slate-800 px-3 py-1.5 text-white hover:bg-slate-700">
+            Load Live Hub
           </button>
-          <button type="button" disabled={busy} onClick={retrainNow} className="rounded bg-emerald-500 px-3 py-1.5 font-semibold text-slate-950">
+          <button type="button" disabled={busy} onClick={retrainNow} className="rounded bg-emerald-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50">
             Run Central Re-Tune Now
           </button>
         </div>
@@ -3076,20 +3113,126 @@ export function MlOrchestratorPanel() {
       <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 p-3 text-xs space-y-1">
         <div className="font-bold text-amber-300 flex items-center gap-1.5">
           <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span>IMPORTANT MESSAGE — OVERFITTING &amp; SUFFICIENT LEARNING GUARD</span>
+          <span>ANTI-OVERFITTING &amp; HONEST METRICS GUARD</span>
         </div>
         <div className="text-amber-100/90 leading-relaxed">
-          {models.length > 0 && models.every((m) => Number(m.accuracy_score) >= 0.88) ? (
+          {hasRealAntiOverfit ? (
             <span>
-              <strong>Model Convergence Reached — Sufficient Training.</strong> Active models average ~{(models.reduce((a, b) => a + Number(b.accuracy_score || 0), 0) / models.length * 100).toFixed(1)}% accuracy. Avoid repeated re-tuning without new voucher or party data to prevent overfitting.
+              Risk: <strong>{workflowHub?.antiOverfitStatus.riskLevel}</strong> — {workflowHub?.antiOverfitStatus.note}
+            </span>
+          ) : realTrainedModels.length > 0 ? (
+            <span>
+              {realTrainedModels.length} model(s) trained on live samples (&gt;=15 rows). Click <strong>Load Live Hub</strong> to evaluate live Tasks 11–20 readiness without synthetic score inflation.
             </span>
           ) : (
             <span>
-              Run Re-Tune only after adding new voucher or party records. Once train vs validation accuracy stabilizes above ~88%, pause retraining to prevent overfitting.
+              Click <strong>Load Live Hub</strong> to run live PostgreSQL workflow checks (seeded defaults are not treated as converged accuracy).
             </span>
           )}
         </div>
       </div>
+
+      {workflowHub && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-500/40 bg-indigo-950/40 px-3.5 py-2.5 text-xs">
+            <div className="text-indigo-100">
+              <strong className="text-white">Task 18 — Meta-Orchestrator Health:</strong>{" "}
+              {workflowHub.overallHealthScore !== null
+                ? `${workflowHub.overallHealthScore}/100 across ${workflowHub.evaluatedDomainsCount} live domain(s)`
+                : "NO DATA (import vouchers/portal data first)"}
+            </div>
+            <div className="flex gap-2 font-mono text-[11px]">
+              <span className="rounded bg-rose-500/20 border border-rose-400/40 px-2 py-0.5 text-rose-200">
+                Conflicts: {workflowHub.conflicts.length}
+              </span>
+              <span className="rounded bg-amber-500/20 border border-amber-400/40 px-2 py-0.5 text-amber-200">
+                Fix Queue: {workflowHub.fixQueue.length}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-[11px]">
+            <div className="rounded-lg border border-slate-700 bg-slate-950 p-3 space-y-1">
+              <div className="font-bold text-emerald-300">Task 11 — GST Workflow ({workflowHub.gstWorkflow.status})</div>
+              <div className="text-slate-300">Vch: {workflowHub.gstWorkflow.postedGstVouchers} • Unreconciled Portal: {workflowHub.gstWorkflow.unreconciledPortalCount}</div>
+              <div className="text-slate-400">Missing BOE: {workflowHub.gstWorkflow.missingBoeImportCount} • Bad GSTIN: {workflowHub.gstWorkflow.invalidGstinCount}</div>
+            </div>
+            <div className="rounded-lg border border-slate-700 bg-slate-950 p-3 space-y-1">
+              <div className="font-bold text-sky-300">Task 12 — Income Tax / ITR ({workflowHub.incomeTaxWorkflow.result.itrReadinessScore}/100)</div>
+              <div className="text-slate-300">AIS/26AS: {workflowHub.incomeTaxWorkflow.aisImported ? "Imported ✓" : "Not Imported"}</div>
+              <div className="text-slate-400">Blockers: {workflowHub.incomeTaxWorkflow.result.blockers.length} • Warnings: {workflowHub.incomeTaxWorkflow.result.warnings.length}</div>
+            </div>
+            <div className="rounded-lg border border-slate-700 bg-slate-950 p-3 space-y-1">
+              <div className="font-bold text-purple-300">Task 13 — Audit / 3CD ({workflowHub.auditReportWorkflow.result.readinessScore}/100)</div>
+              <div className="text-slate-300">Missing Docs: {workflowHub.auditReportWorkflow.missingAttachmentCount} • Incomplete Masters: {workflowHub.auditReportWorkflow.incompleteMasterCount}</div>
+              <div className="text-slate-400">Sign-Off Ready: {workflowHub.auditReportWorkflow.result.readyForSignOff ? "Yes ✓" : "Blockers Open"}</div>
+            </div>
+            <div className="rounded-lg border border-slate-700 bg-slate-950 p-3 space-y-1">
+              <div className="font-bold text-amber-300">Task 14 — TDS Workflow ({workflowHub.tdsWorkflow.complianceScore}/100)</div>
+              <div className="text-slate-300">40(a)(ia): ₹{workflowHub.tdsWorkflow.sec40aiaExposureInr.toLocaleString("en-IN")}</div>
+              <div className="text-slate-400">Unlinked Challans: {workflowHub.tdsWorkflow.unlinkedChallanCount} • Est. Missed: ₹{workflowHub.tdsWorkflow.estimatedMissedTdsInr.toLocaleString("en-IN")}</div>
+            </div>
+            <div className="rounded-lg border border-slate-700 bg-slate-950 p-3 space-y-1">
+              <div className="font-bold text-cyan-300">Task 15 — Cross-Tax ({workflowHub.crossTaxCoordination.result.status})</div>
+              <div className="text-slate-300">Alignment: {workflowHub.crossTaxCoordination.result.alignmentScore}/100</div>
+              <div className="text-slate-400">
+                Sources: {[
+                  workflowHub.crossTaxCoordination.dataAvailable.gstr1Portal ? "1✓" : "1—",
+                  workflowHub.crossTaxCoordination.dataAvailable.gstr2bPortal ? "2B✓" : "2B—",
+                  workflowHub.crossTaxCoordination.dataAvailable.gstr3bSnapshot ? "3B✓" : "3B—",
+                  workflowHub.crossTaxCoordination.dataAvailable.ais26as ? "AIS✓" : "AIS—",
+                ].join(" ")}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-700 bg-slate-950 p-3 space-y-1">
+              <div className="font-bold text-pink-300">Task 16 — Payroll ({workflowHub.payrollWorkflow.employeeCount} emp)</div>
+              <div className="text-slate-300">Latest: {workflowHub.payrollWorkflow.latestMonthKey} • Overdue: {workflowHub.payrollWorkflow.unpaidEpfEsiPastDue ? "Yes ⚠" : "No"}</div>
+              <div className="text-slate-400">Gratuity Accrual: ₹{workflowHub.payrollWorkflow.result.gratuityAccrualInr.toLocaleString("en-IN")}</div>
+            </div>
+            <div className="rounded-lg border border-slate-700 bg-slate-950 p-3 space-y-1">
+              <div className="font-bold text-orange-300">Task 17 — Customs / Import-Export</div>
+              <div className="text-slate-300">Imp: {workflowHub.customsImportExport.importCount} • Exp: {workflowHub.customsImportExport.exportCount} • Forex: {workflowHub.customsImportExport.nonInrVoucherCount}</div>
+              <div className="text-slate-400">Non-compliant: {workflowHub.customsImportExport.nonCompliantCount} (BCD/SWS split: manual BOE)</div>
+            </div>
+            <div className="rounded-lg border border-slate-700 bg-slate-950 p-3 space-y-1">
+              <div className="font-bold text-teal-300">Task 19 — Banking Dedup &amp; BRS</div>
+              <div className="text-slate-300">Suspense Open: {workflowHub.bankingWorkflow.suspenseOpenCount} • Rec: {workflowHub.bankingWorkflow.suspenseReconciledCount}</div>
+              <div className="text-slate-400">Dup Fingerprint Groups: {workflowHub.bankingWorkflow.duplicateFingerprintGroups}</div>
+            </div>
+            <div className="rounded-lg border border-slate-700 bg-slate-950 p-3 space-y-1">
+              <div className="font-bold text-lime-300">Task 20 — Ledger Matching</div>
+              <div className="text-slate-300">Evaluated: {workflowHub.ledgerMatchingWorkflow.openCandidatesEvaluated} • Auto-Safe: {workflowHub.ledgerMatchingWorkflow.autoSafeSuggestionsCount}</div>
+              <div className="text-slate-400">Review Queue: {workflowHub.ledgerMatchingWorkflow.reviewSuggestionsCount} (read-only)</div>
+            </div>
+          </div>
+
+          {(workflowHub.conflicts.length > 0 || workflowHub.fixQueue.length > 0) && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-950/20 p-3 space-y-2 text-[11px]">
+              <div className="font-bold text-rose-200">Unified Cross-Statute Conflicts &amp; Fix Queue</div>
+              {workflowHub.conflicts.map((c) => (
+                <div key={c.code} className="flex flex-wrap items-center justify-between gap-2 border-t border-rose-500/20 pt-1.5 text-rose-100">
+                  <span>[{c.statutes.join(" ↔ ")}] {c.summary}</span>
+                  {onNavigateTab && (
+                    <button type="button" onClick={() => onNavigateTab(c.targetTab)} className="rounded bg-rose-500/25 border border-rose-400/40 px-2 py-0.5 font-semibold text-rose-100 hover:bg-rose-500/40">
+                      Open →
+                    </button>
+                  )}
+                </div>
+              ))}
+              {workflowHub.fixQueue.map((f) => (
+                <div key={f.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-700/60 pt-1.5 text-slate-200">
+                  <span><strong className="text-amber-300">{f.task}</strong> ({f.module}): {f.issue}</span>
+                  {onNavigateTab && (
+                    <button type="button" onClick={() => onNavigateTab(f.targetTab)} className="rounded bg-indigo-500/25 border border-indigo-400/40 px-2 py-0.5 font-semibold text-indigo-100 hover:bg-indigo-500/40">
+                      {f.actionLabel} →
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {models.length > 0 && (
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
@@ -4572,7 +4715,7 @@ export function EntityModulesConfigCard({
             masterHist.map((item, idx) => (
               <div key={idx} className="rounded border border-slate-800 bg-slate-950 px-2.5 py-1.5 flex justify-between gap-2">
                 <span className="text-slate-200">{item.summary}</span>
-                <span className="font-mono text-emerald-300 shrink-0">Eff: {item.effectiveFrom}</span>
+                <span className="font-mono text-emerald-300 shrink-0">Eff: {formatDateDdMmYy(item.effectiveFrom)}</span>
               </div>
             ))
           )}

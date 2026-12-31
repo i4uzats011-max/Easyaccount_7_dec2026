@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import {
   Archive,
   ArrowLeftRight,
@@ -854,7 +855,7 @@ export function ComplianceSuiteHub({
                     <tr key={r.id}>
                       <td className="py-1.5 px-2 font-mono font-bold text-[#4c3cce]">{r.formCode}</td>
                       <td className="py-1.5 px-2 font-mono">{r.fy}</td>
-                      <td className="py-1.5 px-2 font-mono">{r.dueDate}</td>
+                      <td className="py-1.5 px-2 font-mono whitespace-nowrap">{formatDateDdMmYy(r.dueDate)}</td>
                       <td className="py-1.5 px-2 font-mono">{r.srn || "—"}</td>
                       <td className="py-1.5 px-2"><span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${r.status === "FILED" ? "bg-emerald-100 text-emerald-800" : r.status === "LATE_FEE" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800"}`}>{r.status}</span></td>
                       <td className="py-1.5 px-2 text-slate-600">{r.remarks}</td>
@@ -1048,7 +1049,7 @@ export function ComplianceSuiteHub({
                 {sftRows.map((r, i) => (
                   <tr key={`${r.voucherId}_${i}`}>
                     <td className="py-1.5 px-2.5 font-mono font-bold text-rose-700">{r.sftCode}</td>
-                    <td className="py-1.5 px-2.5 font-mono">{r.voucherType} {r.voucherNo} ({r.postingDate})</td>
+                    <td className="py-1.5 px-2.5 font-mono">{r.voucherType} {r.voucherNo} ({formatDateDdMmYy(r.postingDate)})</td>
                     <td className="py-1.5 px-2.5 font-semibold">{r.partyName}</td>
                     <td className="py-1.5 px-2.5 text-right font-mono font-bold">₹{fmt(r.amount)}</td>
                     <td className="py-1.5 px-2.5 text-slate-600">{r.rule}</td>
@@ -1184,7 +1185,7 @@ export function ComplianceSuiteHub({
                     .filter((t) => taskFilter === "ALL" || t.status === taskFilter)
                     .map((t) => (
                       <tr key={t.id} className={t.status === "DONE" ? "opacity-60" : ""}>
-                        <td className="py-1.5 px-2.5 font-mono whitespace-nowrap">{t.dueDate}</td>
+                        <td className="py-1.5 px-2.5 font-mono whitespace-nowrap">{formatDateDdMmYy(t.dueDate)}</td>
                         <td className="py-1.5 px-2.5"><span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce]">{t.category}</span></td>
                         <td className="py-1.5 px-2.5">
                           <div className={`font-semibold ${t.status === "DONE" ? "line-through text-slate-400" : "text-slate-900"}`}>{t.title}</div>

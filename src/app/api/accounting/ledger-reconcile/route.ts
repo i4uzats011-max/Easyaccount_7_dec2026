@@ -5,6 +5,7 @@ import { chartOfAccounts, db, entities, journalLines, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import { reconcileStatementAgainstBooks, type ReconRowInput } from "@/lib/ledger-reconciliation";
+import { matchLedgerEntriesWithConfidence } from "@/lib/ml-anti-overfit";
 import { parseAnyBankStatementFile } from "@/lib/bank-statement-parser";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -187,10 +188,34 @@ export async function POST(request: Request) {
       accountId: resolvedAccountId,
     });
     const result = reconcileStatementAgainstBooks({ externalRows, bookRows, mode });
+    const bookCandidates = bookRows.map((b, i) => ({
+      id: String(b.id || `book_${i}`),
+      date: b.date,
+      amount: Math.max(Math.abs(Number(b.debit || 0)), Math.abs(Number(b.credit || 0))),
+      refNo: b.refNo,
+      partyName: b.narration,
+    }));
+    const mlConfidencePreview = externalRows.slice(0, 100).map((ext, i) => ({
+      extIndex: i,
+      refNo: ext.refNo || "",
+      date: ext.date,
+      amount: Math.max(Math.abs(Number(ext.debit || 0)), Math.abs(Number(ext.credit || 0))),
+      ...matchLedgerEntriesWithConfidence(
+        {
+          id: `ext_${i}`,
+          date: ext.date,
+          amount: Math.max(Math.abs(Number(ext.debit || 0)), Math.abs(Number(ext.credit || 0))),
+          refNo: ext.refNo,
+          partyName: ext.narration,
+        },
+        bookCandidates
+      ),
+    }));
     return NextResponse.json({
       ok: true,
       fileName: file.name,
       parsedCount: externalRows.length,
+      mlConfidencePreview,
       ...result,
     });
   }
@@ -220,5 +245,28 @@ export async function POST(request: Request) {
     maxDateDiffDays: d.maxDateDiffDays,
     amountTolerance: d.amountTolerance,
   });
-  return NextResponse.json({ ok: true, ...result });
+  const bookCandidatesJson = bookRows.map((b, i) => ({
+    id: String(b.id || `book_${i}`),
+    date: b.date,
+    amount: Math.max(Math.abs(Number(b.debit || 0)), Math.abs(Number(b.credit || 0))),
+    refNo: b.refNo,
+    partyName: b.narration,
+  }));
+  const mlConfidencePreview = d.externalRows.slice(0, 100).map((ext, i) => ({
+    extIndex: i,
+    refNo: ext.refNo || "",
+    date: ext.date,
+    amount: Math.max(Math.abs(Number(ext.debit || 0)), Math.abs(Number(ext.credit || 0))),
+    ...matchLedgerEntriesWithConfidence(
+      {
+        id: `ext_${i}`,
+        date: ext.date,
+        amount: Math.max(Math.abs(Number(ext.debit || 0)), Math.abs(Number(ext.credit || 0))),
+        refNo: ext.refNo,
+        partyName: ext.narration,
+      },
+      bookCandidatesJson
+    ),
+  }));
+  return NextResponse.json({ ok: true, mlConfidencePreview, ...result });
 }

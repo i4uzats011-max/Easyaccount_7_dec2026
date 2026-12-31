@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -1445,7 +1446,7 @@ export function GstPortalApiHub({
                         <td className="py-2 px-2 text-right font-mono font-bold">₹{fmt(totalDem)}</td>
                         <td className="py-2 px-2 text-center font-mono">
                           <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${urgent ? "bg-rose-100 text-rose-800" : "bg-slate-100 text-slate-700"}`}>
-                            {n.dueDate} {du !== null ? `(${du < 0 ? `${Math.abs(du)}d overdue` : `${du}d left`})` : ""}
+                            {formatDateDdMmYy(n.dueDate)} {du !== null ? `(${du < 0 ? `${Math.abs(du)}d overdue` : `${du}d left`})` : ""}
                           </span>
                         </td>
                         <td className="py-2 px-2 text-center font-bold">{n.status}</td>
@@ -1872,7 +1873,7 @@ export function GstPortalApiHub({
                     <tr key={r.id} className="border-t border-slate-100">
                       <td className="py-2 px-3">
                         <strong className="text-slate-900">{r.category}</strong>
-                        <div className="text-[10px] font-mono text-slate-500">{r.periodFrom} → {r.periodTo}</div>
+                        <div className="text-[10px] font-mono text-slate-500">{formatDateDdMmYy(r.periodFrom)} → {formatDateDdMmYy(r.periodTo)}</div>
                       </td>
                       <td className="py-2 px-2 font-mono">{r.arn || "Pending ARN"}</td>
                       <td className="py-2 px-2 text-right font-mono font-bold">₹{fmt(r.totalClaimed)}</td>
@@ -2205,7 +2206,7 @@ export function GstPortalApiHub({
                       <td className="py-2 px-2.5 font-mono font-bold text-[#4c3cce] whitespace-nowrap">{s.form_code}</td>
                       <td className="py-2 px-2.5 font-mono font-semibold whitespace-nowrap">{s.version}</td>
                       <td className="py-2 px-2.5 font-mono text-[10px] text-slate-600 whitespace-nowrap">
-                        {s.effective_from} → {s.effective_to || "Present"}
+                        {formatDateDdMmYy(s.effective_from)} → {s.effective_to ? formatDateDdMmYy(s.effective_to) : "Present"}
                       </td>
                       <td className="py-2 px-2.5 whitespace-nowrap">
                         <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
@@ -2316,7 +2317,7 @@ export function GstPortalApiHub({
                       {ex.issueType}
                     </span>
                     <span className="font-mono font-bold text-slate-900">{ex.voucherType} {ex.voucherNo}</span>
-                    <span className="font-mono text-[10px] text-slate-600">({ex.postingDate})</span>
+                    <span className="font-mono text-[10px] text-slate-600">({formatDateDdMmYy(ex.postingDate)})</span>
                     <span className="text-slate-700 font-medium">{ex.partyName}</span>
                   </div>
                   <div className="font-mono text-[11px] font-bold">

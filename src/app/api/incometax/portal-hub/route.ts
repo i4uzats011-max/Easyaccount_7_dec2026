@@ -4,6 +4,7 @@ import { db, entities, mlModelRegistry, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { askAccountingCopilotDetailed } from "@/lib/ai";
 import { requireSessionUser } from "@/lib/auth/server";
+import { computeBayesianSmoothedAccuracy } from "@/lib/ml-anti-overfit";
 import { mutateMlRegistryJsonLocked } from "@/lib/ml-registry-upsert";
 import {
   emptyItNoticeReplyMlState,
@@ -301,9 +302,10 @@ export async function POST(request: Request) {
                 .slice(0, 500)
             ),
           };
+          const approvedSamples = Object.values(updated.byForm).reduce((sum, f) => sum + (Number(f?.approved) || 0), 0);
           return {
             next: updated,
-            accuracyScore: Math.min(0.98, 0.74 + Math.min(0.22, updated.totalSamples * 0.01)).toFixed(4),
+            accuracyScore: computeBayesianSmoothedAccuracy(approvedSamples, updated.totalSamples, 0.72, 12, 0.96).toFixed(4),
             samplesTrained: updated.totalSamples,
             result: updated,
           };

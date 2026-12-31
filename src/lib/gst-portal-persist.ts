@@ -1623,6 +1623,8 @@ export async function persistVoucherEinvoiceOrEwbToDb(params: {
   irnAckDate?: string;
   irnSignedQr?: string;
   irnStatus?: string;
+  vehicleNo?: string;
+  ewayPartBUpdated?: boolean;
 }): Promise<boolean> {
   if (!params.voucherId || !UUID_RE.test(params.voucherId) || !UUID_RE.test(params.tenantId) || !UUID_RE.test(params.entityId)) {
     return false;
@@ -1632,6 +1634,8 @@ export async function persistVoucherEinvoiceOrEwbToDb(params: {
   if (params.ewayDate) updates.eway_date = params.ewayDate.trim().slice(0, 40);
   if (params.ewayValidUntil) updates.eway_valid_until = params.ewayValidUntil.trim().slice(0, 40);
   if (params.ewayQrPayload) updates.eway_qr_payload = params.ewayQrPayload.trim().slice(0, 25000);
+  if (params.vehicleNo) updates.vehicle_no = params.vehicleNo.trim().toUpperCase().slice(0, 32);
+  if (params.ewayPartBUpdated !== undefined) updates.eway_part_b_updated = params.ewayPartBUpdated;
   if (params.irnNo) updates.irn_no = params.irnNo.trim().slice(0, 80);
   if (params.irnAckNo) updates.irn_ack_no = params.irnAckNo.trim().slice(0, 40);
   if (params.irnAckDate) updates.irn_ack_date = params.irnAckDate.trim().slice(0, 40);

@@ -1,4 +1,5 @@
 import { NextResponse, connection } from "next/server";
+import { buildBankTxDedupeFingerprint } from "@/lib/ml-anti-overfit";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
@@ -856,30 +857,74 @@ export async function POST(request: Request) {
       .limit(1);
     if (!ent) return NextResponse.json({ error: "Company not found" }, { status: 404 });
 
-    const inserted = await db
-      .insert(bankSuspenseEntries)
-      .values(
-        rows.map((r) => {
-          const parts = [
-            r.narration || `${r.type === "RECEIPT" ? "Receipt" : "Payment"} ${r.partyName}`,
-            r.refNo ? `[Ref: ${r.refNo}]` : "",
-            r.partyName ? `[Party: ${r.partyName}]` : "",
-          ].filter(Boolean);
-          return {
-            tenant_id: tenantId,
-            entity_id: entityId,
-            txn_date: r.date,
-            description: parts.join(" ").slice(0, 480),
-            debit: r.type === "PAYMENT" ? r.amount.toFixed(2) : "0.00",
-            credit: r.type === "RECEIPT" ? r.amount.toFixed(2) : "0.00",
-            source_format: sourceFormat,
-            status: "SUSPENSE",
-          };
+    const existingSuspense = await db
+      .select({
+        txn_date: bankSuspenseEntries.txn_date,
+        description: bankSuspenseEntries.description,
+        debit: bankSuspenseEntries.debit,
+        credit: bankSuspenseEntries.credit,
+      })
+      .from(bankSuspenseEntries)
+      .where(and(eq(bankSuspenseEntries.tenant_id, tenantId), eq(bankSuspenseEntries.entity_id, entityId)))
+      .limit(5000);
+    const seenFingerprints = new Set(
+      existingSuspense.map((s) =>
+        buildBankTxDedupeFingerprint({
+          date: s.txn_date,
+          amount: Math.max(Number(s.debit || 0), Number(s.credit || 0)),
+          type: Number(s.debit || 0) >= Number(s.credit || 0) ? "DR" : "CR",
+          narration: s.description,
         })
       )
-      .returning();
+    );
+    const uniqueRows: typeof rows = [];
+    let skippedDuplicatesCount = 0;
+    for (const r of rows) {
+      const fp = buildBankTxDedupeFingerprint({
+        date: r.date,
+        amount: r.amount,
+        type: r.type === "PAYMENT" ? "DR" : "CR",
+        utrOrRef: r.refNo || undefined,
+        narration: r.narration || r.partyName || undefined,
+      });
+      if (seenFingerprints.has(fp)) {
+        skippedDuplicatesCount += 1;
+        continue;
+      }
+      seenFingerprints.add(fp);
+      uniqueRows.push(r);
+    }
 
-    return NextResponse.json({ ok: true, stagedCount: inserted.length, entries: inserted }, { status: 201 });
+    const inserted =
+      uniqueRows.length > 0
+        ? await db
+            .insert(bankSuspenseEntries)
+            .values(
+              uniqueRows.map((r) => {
+                const parts = [
+                  r.narration || `${r.type === "RECEIPT" ? "Receipt" : "Payment"} ${r.partyName}`,
+                  r.refNo ? `[Ref: ${r.refNo}]` : "",
+                  r.partyName ? `[Party: ${r.partyName}]` : "",
+                ].filter(Boolean);
+                return {
+                  tenant_id: tenantId,
+                  entity_id: entityId,
+                  txn_date: r.date,
+                  description: parts.join(" ").slice(0, 480),
+                  debit: r.type === "PAYMENT" ? r.amount.toFixed(2) : "0.00",
+                  credit: r.type === "RECEIPT" ? r.amount.toFixed(2) : "0.00",
+                  source_format: sourceFormat,
+                  status: "SUSPENSE",
+                };
+              })
+            )
+            .returning()
+        : [];
+
+    return NextResponse.json(
+      { ok: true, stagedCount: inserted.length, skippedDuplicatesCount, entries: inserted },
+      { status: 201 }
+    );
   }
 
   // 2c) Bulk post — STRICT 100% USER CONFIRMATION ENFORCED

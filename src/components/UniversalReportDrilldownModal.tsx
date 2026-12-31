@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { csvSafeCell } from "@/lib/csv-safe";
-import { ArrowLeft, ChevronRight, Download, ExternalLink, Layers, RefreshCw, X } from "lucide-react";
+import { ArrowLeft, ChevronRight, Download, ExternalLink, Layers, Menu, RefreshCw, X } from "lucide-react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import { downloadLedgerStatementPdf, downloadTabularReportPdf } from "@/lib/ledger-pdf";
 import { cancelOrDeleteVoucher, type VoucherRowAction } from "@/lib/voucher-actions";
 import { VoucherAlterationModal } from "./VoucherAlterationModal";
@@ -540,6 +541,14 @@ export function UniversalReportDrilldownModal({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent("erp:toggle-menu"))}
+              className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/60 bg-indigo-500/20 hover:bg-indigo-500/35 px-2.5 py-1.5 text-[11px] font-bold text-indigo-100"
+              title="Show Navigation Menu"
+            >
+              <Menu className="h-3.5 w-3.5" /> Menu
+            </button>
             <select
               defaultValue=""
               onChange={(e) => {
@@ -998,7 +1007,7 @@ export function UniversalReportDrilldownModal({
                                   : "hover:bg-slate-50"
                             }`}
                           >
-                            <td className="px-2.5 py-2 font-mono whitespace-nowrap align-top">{v.postingDate}</td>
+                            <td className="px-2.5 py-2 font-mono whitespace-nowrap align-top">{formatDateDdMmYy(v.postingDate)}</td>
                             <td className="px-2.5 py-2 font-mono font-bold text-[#4c3cce] whitespace-nowrap align-top">{v.voucherNumber}</td>
                             <td className="px-2 py-2 align-top space-y-1">
                               <span className="rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 whitespace-nowrap">

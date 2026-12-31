@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { and, eq } from "drizzle-orm";
-import { db, entities, inventoryItems } from "@/db";
+import { and, eq, ne } from "drizzle-orm";
+import { db, entities, inventoryItems, vouchers } from "@/db";
+import { evaluateDuplicatePurchaseRisk } from "@/lib/duplicate-purchase-guard";
 import { ensureErpSchemaReady, ensureTenantAccess } from "@/lib/accounting";
 import type { ImportArchiveDocument } from "@/lib/import-archive";
 import { saveUnstructuredArchive } from "@/lib/unstructured-store";
@@ -477,6 +478,50 @@ export async function POST(request: Request) {
           // Reference JSON+vector archive failure never blocks bill parsing
         }
       }
+      let duplicateCheck: ReturnType<typeof evaluateDuplicatePurchaseRisk> | null = null;
+      if (hasTenantAccess && tenantId && (parsed.draft.boeOrShippingBillNo || parsed.draft.invoiceNo || parsed.draft.blNo)) {
+        const chkEntId = entHit?.entity.id || allowedRequestedEntityId;
+        if (chkEntId) {
+          const peers = await db
+            .select({
+              id: vouchers.id,
+              voucher_number: vouchers.voucher_number,
+              voucher_type: vouchers.voucher_type,
+              party_name: vouchers.party_name,
+              party_gstin: vouchers.party_gstin,
+              supplier_invoice_no: vouchers.supplier_invoice_no,
+              supplier_invoice_date: vouchers.supplier_invoice_date,
+              bill_of_entry_no: vouchers.bill_of_entry_no,
+              bill_of_entry_date: vouchers.bill_of_entry_date,
+              port_code: vouchers.port_code,
+              bill_of_lading_no: vouchers.bill_of_lading_no,
+              posting_date: vouchers.posting_date,
+              total_amount: vouchers.total_amount,
+              is_import: vouchers.is_import,
+            })
+            .from(vouchers)
+            .where(and(eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, chkEntId), ne(vouchers.status, "CANCELLED")))
+            .limit(1500)
+            .catch(() => []);
+          duplicateCheck = evaluateDuplicatePurchaseRisk(
+            {
+              voucherType: "PURCHASE",
+              partyName: parsed.draft.partyName || "",
+              partyGstin: "",
+              supplierInvoiceNo: parsed.draft.invoiceNo || "",
+              supplierInvoiceDate: parsed.invoice?.invoiceDate || parsed.draft.postingDate || "",
+              postingDate: parsed.draft.postingDate || parsed.draft.boeOrShippingBillDate || "",
+              grandTotal: Number(parsed.draft.totalBasicInr || 0) + Number(parsed.draft.totalIgstInr || 0),
+              isImport: true,
+              billOfEntryNo: parsed.boe?.boeNo || parsed.draft.boeOrShippingBillNo || "",
+              billOfEntryDate: parsed.boe?.boeDate || parsed.draft.boeOrShippingBillDate || "",
+              portCode: parsed.boe?.portCode || parsed.draft.portCode || "",
+              billOfLadingNo: parsed.draft.blNo || "",
+            },
+            peers
+          );
+        }
+      }
       batchBills.push({
         fileName: singleFile.name,
         partyName: parsed.draft.partyName,
@@ -489,6 +534,7 @@ export async function POST(request: Request) {
         newItemsCount: mappings.filter((m) => !m.matchedMasterItemId).length,
         archiveId,
         archiveVectorInfo,
+        duplicateCheck: duplicateCheck?.isDuplicate ? duplicateCheck : null,
         matchedEntity: entHit
           ? { id: entHit.entity.id, name: entHit.entity.name, gstin: entHit.entity.gstin, reason: entHit.label }
           : null,
@@ -839,8 +885,50 @@ export async function POST(request: Request) {
     }
   }
 
+  let singleDuplicateCheck: ReturnType<typeof evaluateDuplicatePurchaseRisk> | null = null;
+  if (hasTenantAccess && tenantId && effectiveEntityId && (boe?.boeNo || draft.boeOrShippingBillNo || draft.invoiceNo || draft.blNo)) {
+    const peers = await db
+      .select({
+        id: vouchers.id,
+        voucher_number: vouchers.voucher_number,
+        voucher_type: vouchers.voucher_type,
+        party_name: vouchers.party_name,
+        party_gstin: vouchers.party_gstin,
+        supplier_invoice_no: vouchers.supplier_invoice_no,
+        supplier_invoice_date: vouchers.supplier_invoice_date,
+        bill_of_entry_no: vouchers.bill_of_entry_no,
+        bill_of_entry_date: vouchers.bill_of_entry_date,
+        port_code: vouchers.port_code,
+        bill_of_lading_no: vouchers.bill_of_lading_no,
+        posting_date: vouchers.posting_date,
+        total_amount: vouchers.total_amount,
+        is_import: vouchers.is_import,
+      })
+      .from(vouchers)
+      .where(and(eq(vouchers.tenant_id, tenantId), eq(vouchers.entity_id, effectiveEntityId), ne(vouchers.status, "CANCELLED")))
+      .limit(1500)
+      .catch(() => []);
+    singleDuplicateCheck = evaluateDuplicatePurchaseRisk(
+      {
+        voucherType: "PURCHASE",
+        partyName: draft.partyName || "",
+        supplierInvoiceNo: draft.invoiceNo || "",
+        supplierInvoiceDate: invoice?.invoiceDate || draft.postingDate || "",
+        postingDate: draft.postingDate || draft.boeOrShippingBillDate || "",
+        grandTotal: Number(draft.totalBasicInr || 0) + Number(draft.totalIgstInr || 0),
+        isImport: true,
+        billOfEntryNo: boe?.boeNo || draft.boeOrShippingBillNo || "",
+        billOfEntryDate: boe?.boeDate || draft.boeOrShippingBillDate || "",
+        portCode: boe?.portCode || draft.portCode || "",
+        billOfLadingNo: draft.blNo || "",
+      },
+      peers
+    );
+  }
+
   return NextResponse.json({
     ok: true,
+    duplicateCheck: singleDuplicateCheck?.isDuplicate ? singleDuplicateCheck : null,
     archiveId,
     archiveVectorInfo,
     unifiedMlMeta,

@@ -1,0 +1,270 @@
+================================================================================
+EASYACCOUNT ERP — GST COMPLETE WORK & ARCHITECTURE NOTES
+Updated: 2026-12-31 (IST)
+Workspace: c:\Users\USER\Desktop\myaccount
+Live URL: https://erp.easyaccountindia.tech
+Server: Hostinger Ubuntu VPS (/var/www/myaccount-erp-v2, PM2: myaccount-v2)
+Database: PostgreSQL 17 (myaccount_erp)
+GitHub: https://github.com/i4uzats011-max/Easyaccount_7_dec2026.git
+NOTE: eta-usi PM2 processes (id 0/1, port 3000) are NEVER touched.
+      No secrets, API keys, or .env values are stored in this file.
+================================================================================
+
+1. MAIN SIDEBAR STRUCTURE (SPLIT)
+--------------------------------------------------------------------------------
+- "GST Return Reconciliation"  -> Sequential table-by-table Books vs Portal recon
+                                  (Black = ERP Books, Blue = GST Portal)
+- "GST Ledger Reconciliation"  -> Dedicated Electronic Ledgers workbench
+                                  (Credit, Cash, Liability, Reversal, RCM)
+
+
+2. GSTR-1 & GSTR-1A FILING WORKBENCH (ALL 18 OFFICIAL GSTN SECTIONS)
+--------------------------------------------------------------------------------
+File: src/components/GstGstr1FilingWorkbench.tsx
+Wired in: src/components/GstWorkspacePanel.tsx (Monthly & Quarterly tabs)
+
+- Dedicated tabs: GSTR-1 (Sales) | IFF (M1/M2 B2B) | GSTR-1A (Amendments)
+- Pre-Filing Zero-Miss Audit Report (shown right at the TOP while filing):
+  1. Non-posted vouchers (Draft / Cancelled)
+  2. Explicitly EXCLUDED vouchers (gst_return_section = EXCLUDED)
+  3. IFF skipped B2C/Export bills
+  4. Duplicate invoice numbers
+  5. Invalid Party GSTIN format / checksum
+  6. Export bills missing Shipping Bill No. / Port Code
+  7. Unregistered Credit/Debit Notes (routed to 9B-UR CDNUR)
+  8. Missing Place of Supply (POS)
+  9. Zero or negative taxable values
+  10. Invoice serial number gaps (Table 13 audit)
+  + Books Net Taxable/GST vs Generated GST3.2 JSON Reconciliation Guard
+  + Direct "Alter" button on every flagged row + "Export Missing Bills CSV"
+
+- All 18 GSTR-1/1A table preview rows (expandable):
+  4A   B2B Regular Taxable
+  4B   B2B Reverse Charge (RCM)
+  5    B2C (Large) Inter-State
+  6A   Exports (WPAY / WOPAY)
+  6B   Supplies to SEZ Units / Developers (SEWP / SEWOP)
+  6C   Deemed Exports (DE)
+  7    B2C (Others / Small) Consolidated
+  8    Nil Rated, Exempted & Non-GST Supplies
+  9A   Amended B2B / B2CL / Export (B2BA / B2CLA / EXPA)
+  9B   Credit / Debit Notes — Registered (CDNR)
+  9B-UR Credit / Debit Notes — Unregistered (CDNUR)
+  9C   Amended Credit / Debit Notes (CDNRA / CDNURA)
+  10   Amended B2C Others (B2CSA)
+  11A  Tax Liability on Advances Received (AT)
+  11B  Adjustment of Advances (TXPD)
+  12   HSN-Wise Summary of Outward Supplies (expandable)
+  13   Documents Issued & Serial Gap Audit (expandable)
+  14/15 Supplies through E-Commerce Operators (ECO / Sec 9(5))
+
+- JSON Export & API Filing:
+  * cleanBooksGstr1Json includes: b2b (incl. SEWP/SEWOP/DE), b2cl, b2cs, exp,
+    cdnr, cdnur, nil, hsn, doc_issue.
+  * GSTR-1A JSON includes: b2b, b2cl, b2cs, exp, cdnr, cdnur, hsn + 3B delta.
+  * Outward date fix: uses posting_date before supplier_invoice_date so stale
+    Tally reference dates (like HMO/26-27/68) never drop bills from filing.
+  * GSP endpoints verified: /v1/gstr1/save, /v1/gstr1/file,
+    /v1/gstr1a/save, /v1/gstr1a/file.
+
+
+3. GSTR-9 — OFFICIAL GST PORTAL VIEW (FULL SUB-SECTIONS)
+--------------------------------------------------------------------------------
+File: src/components/GstGstr9And9cTables.tsx
+Mounted in BOTH:
+  - GST Return Reconciliation -> GSTR-9 / 9C Annual (GstReconCockpit.tsx)
+  - GST Return Filing -> GSTR-9 Annual (GstWorkspacePanel.tsx)
+
+- Portal-styled 12-tile dashboard (Parts II to VI) + "Portal Tiles | All Tables" toggle
+- Every table shows columns: Taxable | IGST | CGST | SGST/UT | Cess | Portal (3B/2B)
+- Individual statutory sub-sections:
+  * Table 4: 4A (B2C), 4B (B2B), 4C (Exp WPAY), 4D (SEZ WPAY), 4E (Deemed Exp),
+             4F (Advances), 4G (RCM), 4G1 (ECO 9(5)), 4H (Sub-total), 4I (CN -),
+             4J (DN +), 4K (Amend +), 4L (Amend -), 4M (Sub-total), 4N (Total)
+  * Table 5: 5A to 5N (Exports WOP, SEZ WOP, RCM, Exempt, Nil, Non-GST, CN/DN, Total)
+  * Table 6: 6A to 6O (3B auto, 6B Inputs/Cap/Svc, 6C/6D RCM, 6E Import BOE,
+             6F-6N, 6O Total ITC)
+  * Table 7: 7A to 7J (Rule 37/39/42/43, Sec 17(5), TRAN, 7I Reversed, 7J Net ITC)
+  * Table 8: 8A (2B Auto) to 8K (8B, 8C, 8D Diff, 8G/8H Import IGST, 8K Lapsed)
+  * Table 9: Tax Payable vs Paid via Credit/Cash Ledger (3B 6.1), Interest/Fee/Penalty
+  * Tables 10-13: Next FY Apr-Nov Amendments & ITC
+  * Table 14: Differential tax paid (14A-14E)
+  * Table 15: Demands & Refunds (15A-15G)
+  * Table 16: Composition, Sec 143 Job Work, Approval basis (16A-16C)
+  * Table 17: Live HSN-Wise Summary of Outward Supplies (linked to Books HSN)
+  * Table 18: HSN-Wise Summary of Inward Supplies (Optional)
+- Export GSTR-9 JSON & per-table CSV.
+
+
+4. GSTR-9C — OFFICIAL EXCEL UTILITY WORKBOOK (14 TABS)
+--------------------------------------------------------------------------------
+File: src/components/GstGstr9And9cTables.tsx
+Mounted in BOTH Reconciliation & Filing (GSTR-9C tab).
+
+- Top AND bottom synchronized Excel worksheet tab strips:
+  1. Home (PT I)        — Basic Details + LIVE side-by-side snapshot of:
+                          * Part II Turnover Recon (Tables 5 & 7)
+                          * Part III Rate-Wise Tax (Table 9: 5%, 12%, 18%, 28%, 3%, Others)
+                          * Part IV Net & Expense ITC (Tables 12 & 14)
+  2. PT II (5) Turnover — 5A (Books) + editable 5B-5O adjustments -> 5P, 5Q, 5R
+  3. PT II (6) Reasons  — Editable reason rows for 5R variance
+  4. PT II (7) Taxable  — 7A..7D editable -> 7E, 7F, 7G
+  5. PT II (8) Reasons  — Editable reason rows for 7G variance
+  6. PT III (9) Rate-Wise — 5%, 5%(RC), 12%, 12%(RC), 18%, 18%(RC), 28%, 28%(RC),
+                            3%, 0.25%, 0.10%, Others, Interest, Late Fee, Penalty
+                            with Taxable | CGST | SGST | IGST | Cess -> 9P, 9Q, 9R
+                            (auto-populated by actual GST rate from vouchers/HSN!)
+  7. PT III (10) Reasons — Editable reason rows for 9R variance
+  8. PT III (11) Addl Tax — Additional payable but not paid (rate-wise)
+  9. PT IV (12) Net ITC  — 12A (Books) + editable 12B/12C -> 12D, 12E, 12F
+  10. PT IV (13) Reasons — Editable reason rows for 12F variance
+  11. PT IV (14) Exp ITC — 14A-14Q expense heads (Purchases, Freight, Power,
+                           Imported Goods, Rent, Lost/Gift, Royalties, etc.)
+                           with Value | Total ITC | Eligible ITC -> 14R-S, 14T, 14U
+  12. PT IV (15) Reasons — Editable reason rows for 14U variance
+  13. PT IV (16) ITC Tax — Tax payable on unreconciled ITC diff
+  14. Part V             — Additional liability recommended (DRC-03) + Signatory
+- Auto-saves manual edits in browser localStorage (key: gstr9c_wb_v2_*).
+- Buttons: "Reset Auto-Books" and "Export Full 9C (CSV)".
+
+
+5. HSN TABLE 12 DRILL-DOWN, GSTR-1A SCOPING & GSTR-3B RECON
+--------------------------------------------------------------------------------
+- src/app/api/gst/reconciliation/route.ts:
+  * Added GET ?mode=hsn_drilldown returning exact contributing SALES / CREDIT_NOTE /
+    outward DEBIT_NOTE inventory lines.
+- src/components/GstGstr1SummaryReconCard.tsx:
+  * Clicking any Table 12 HSN row expands inline voucher lines with totals,
+    CSV export, and "Alter" button opening SalesInvoiceStudio.
+- src/lib/gst-recon.ts:
+  * GSTR-1A strict scoping: only shows vouchers matching GSTR-1A portal rows
+    or explicitly tagged 1A / AMEND / original_invoice_no.
+  * Added CDNA (3(IV)/9C) and SUPECO (14/15) support.
+- src/components/GstReconCockpit.tsx:
+  * Direct "Fetch GSTR-1A (API)" button in dark header bar.
+  * GSTR-3B compares ERP Books vs filed gstr3bSummaries (3.1, 3.1(d), 4A(1),
+    4B, 4C, 6.1) instead of showing "Only Available in Books".
+
+
+6. OTHER 10 STATUTORY RETURNS & ELECTRONIC LEDGERS
+--------------------------------------------------------------------------------
+- src/lib/gst-extra-returns-recon.ts & src/components/GstExtraReturnsReconPanel.tsx:
+  CMP-08, GSTR-4, GSTR-5, GSTR-5A, GSTR-6 (ISD), GSTR-7 (TDS), GSTR-8 (TCS),
+  GSTR-10, GSTR-11, ITC-04.
+- src/components/GstElectronicLedgersImportCard.tsx:
+  5 electronic ledgers: Credit (PMT-02), Cash, Liability, Reversal, RCM.
+  GSP live fetch serves Credit & Cash; Liability/Reversal/RCM use portal CSV/JSON.
+
+
+7. GSP API TABLE NAMES & CACHE LOCK (gst-portal-persist.ts / gsp/route.ts)
+--------------------------------------------------------------------------------
+- GSTR-1 / 1A MUST use "hsnsum" (not "hsn") and "dociss" (not "doc_issue").
+- GSTR-2A uses: b2b, b2ba, cdn, cdna, impg, impgsez, tcs, tds, amdhist, ecom,
+  ecoma, isd (NO invalid isda/tdsa).
+- All-or-nothing completeness cache lock:
+  * GSTR-1 requires all 12 tables incl. hsnsum & dociss; if ANY table missing
+    or errored, period auto-unlocks for full re-fetch.
+  * GSTR-2B requires 200 snapshot + DB rows.
+  * GSTR-3B requires sup_details + itc_elg + tx_pmt.
+  * GSTR-2A is dynamic (always fetched live).
+  * No paid GSP calls are ever run in background without user action/OTP.
+
+
+8. VERIFIED LIVE DB FACTS (HUNDRED MILES OVERSEAS INC / 07ETSPK2298M1ZP)
+--------------------------------------------------------------------------------
+- Books HSN total === Voucher taxable total (2026-04-01 to 2026-12-30):
+  Rs. 9,52,17,988.82 === Rs. 9,52,17,988.82 (Rs. 0.00 difference).
+- Latest GSTR-1 DB snapshot (2026-12-30 22:52:56 IST) was before the hsnsum /
+  dociss API name fix, so 0 ok=true hsnsum/dociss snapshots existed yet.
+- GSTR-3B live JSON (042026/092026/102026/112026): pdcash = [], paid 100% via ITC.
+- GSTR-1 (042026-122026): 144/144 invoice rows matched Portal.
+  HMO/26-27/01..177: 142 POSTED + 16 CANCELLED = 158 (19 serial gaps).
+  CN/001..004: 2 POSTED + 2 CANCELLED = 4.
+- GSTR-2A: B2B 180, IMPG 52.  GSTR-2B: B2B 163, IMPG 48.
+- Flagged (NOT deleted): KQS BOE 4806564 (duplicate entry in Watchdog);
+  20 unbooked IMPG BOEs (approx Rs. 48.85L) pending user verification.
+
+
+9. RECENT COMMITS ON GITHUB (origin/main)
+--------------------------------------------------------------------------------
+- 949da17 : Live GSP table name fixes (hsnsum/dociss), HSN/Docs/Nil recon engine
+- 27080a2 : gstr1_fetch_extras, ledger fetch, Credit Ledger PMT-02 bridge
+- a703707 : Split Return Recon vs Ledger Recon sidebar; official table order; HMO/68 fix
+- 3f37673 : CDNA/SUPECO + 10 remaining statutory returns recon panels
+- ffd3cac : All-or-nothing completeness cache lock & default ALL scope
+- ce9b10b : HSN Table 12 drilldown, GSTR-1A scoping/fetch, GSTR-3B Books vs Portal,
+            initial GSTR-9 Portal View, GSTR-9C Excel tabs, GSTR-1/1A workbench
+- d0a8ba2 : All 18 GSTR-1 & 1A filing sections + CDNR/CDNUR/Nil/DocIssue JSON
+- 83118e9 : Full individual Table 4A-4N / 5A-5N / 6A-6O / 7A-7J / 8A-8K columns
+            in GSTR-9, TOP Excel tab strip + Home snapshot + auto rate-wise
+            Table 9 in GSTR-9C, mounted in BOTH Filing and Reconciliation views.
+- 31dee83 : Tasks 1-20 — zero-drop portal extraction (b2cla, b2csa, cdnura, ata,
+            txpa, txpda, supeco, ecom, CDNA/CDNURA sign flip), fuzzy-search
+            LIMIT 80, E-Way Bill fields (ewayDate/validUntil/transporter/distance),
+            serial-prefix normalization preserving specs, 4-identical-line
+            preservation in mergeMultiPageImageInvoices, document-learning-ml
+            apples-to-apples fixes, unified Exceptions UI tab ("Docs, Stock &
+            Masters"), ml-anti-overfit.ts (Tasks 11-20 + k-fold/Bayesian guard),
+            and removal of fake +0.001 accuracy loop in ml-orchestrator.ts.
+- f22996c : Fix B2CSA synthetic POS+rate key (9/9 extended sections test PASS).
+- cb7b9b0 : Tally PDF Invoice No. regex fix (374.pdf "17TH"->"374", 34->"34",
+            1.pdf->1; 46/65 -> 52/65, +9.2%), party/item remote fuzzy hits no
+            longer dropped client-side, grouped SalesInvoiceStudio toolbar &
+            deduplicated EWB toggle (ZERO fields removed; Dual Currency &
+            Item-Wise GST intact), clean Ledger Vouchers chips & overflow-x-auto.
+- 0d42013 : Fix Donut DocVQA decoder_start_token_id / pad_token_id / eos_token_id
+            for transformers 4.57.6.
+- 76a7daa : Add Sec 40A(3) cash >10k, Sec 269ST cash >=2L & invalid GSTIN length
+            (!=15) penalty-risk alerts to /api/gst/exceptions & Exceptions Hub UI.
+
+
+10. OVERNIGHT VERIFIED LIVE METRICS & ANTI-OVERFITTING AUDIT (2026-12-31 IST)
+--------------------------------------------------------------------------------
+- ML Registry: ZERO fake 0.9950 rows remaining across all domain models!
+  * 22 orchestrator models retrained with honest Bayesian scores (gst_ml=0.8804,
+    statutory law models capped at 0.9500, antiOverfitGuard=true).
+  * academy_qa_ml calibrated 0.9950 -> 0.7769 (grounded in 16-query RAG bench:
+    Recall@1=13/16 [81.3%], Recall@3=16/16 [100%]).
+  * tally_xml_item_normalizer_ml capped 0.9950 -> 0.9500.
+  * universal_document_ml adjusted 0.9600 -> 0.9000 (flagged MODERATE: 36 clean
+    template specs != noisy OCR scans).
+  * document_extraction_learner stays honestly at 0.3889 (17 real samples).
+  * invoice_layout_v3.pt verified: 1,150 train / 267 hold-out,
+    valEntityAcc=94.92%, valFmtAcc=94.01%, overfitGapPct=3.52%, alarm=false.
+  * Donut DocVQA fine-tuned (commit 0d42013 fixed decoder_start_token_id):
+    Epoch 1 trainLoss=9.6777 / valLoss=7.2586 ->
+    Epoch 2 trainLoss=5.4764 / valLoss=4.9245 (val < train, zero overfit!),
+    767 MB model.safetensors saved (9 train / 3 hold-out PDFs, CPU-safe).
+    (Note: LayoutLMv3 weights are NOT cached on VPS.)
+  * fake_0995_rows verified = 0 in ml_model_registry.
+  * Tenant chatbots retrained: ABC Company v3 (82,807), abcd v5 (77,609).
+- Final Live Deploy: BUILD_ID=Vp2O8F6Sliq4ANuw-YwZh | HTTP=200 | HTTPS=200
+  (Design Gate 71/71 | 109/109 static pages | myaccount-v2 pid=104427).
+- VPS Storage & Archive Audit (read-only, zero deletions):
+  * storage/uploads: 8,569 files total; 8,538 matched by file_id prefix;
+    31 unmatched staging/batch files across 4 tenant dirs.
+  * import_document_archives: 1,010 total; 937 linked; 73 unlinked (66 unbooked
+    staging bills, 3 party+date exact matches pending review, 4 collisions).
+  * Flagged (NOT deleted): Garg Brothers 1420.pdf linked to PUR-002 (Rs. 105)
+    instead of 26-27/1420 (Rs. 40,145); KQS BOE 4806564 & 72 dup BOE groups
+    across tenants; 20 unbooked IMPG BOEs.
+- Live Statutory Penalty-Risk Audit (ABC Company, 61,473 posted vouchers):
+  * unbalanced_gl = 0 | exports_missing_port_sb = 0
+  * invalid_gstin_len (!=15) = 11 (NYRWANA 14-char + PAN in GSTIN on old bills)
+  * Sec 269ST cash receipts >= Rs. 2L = 10 (incl. NI/26-27/428, MMT/26-27/357,
+    NI/26-27/432 — immediate audit advised)
+  * Sec 40A(3) cash expenses > Rs. 10k = ~107 (verify GTA/Rule 6DD exceptions).
+
+
+10. NEXT ACTIONS FOR USER
+--------------------------------------------------------------------------------
+1. Hard refresh browser: Ctrl + Shift + R.
+2. In GST Return Reconciliation -> GSTR-1, run "Import API" (with active OTP
+   session) so all 12 tables incl. hsnsum (Table 12) & dociss (Table 13) sync.
+3. Open GSTR-1 / GSTR-1A Filing -> check top "Missing / Unincluded / Error Bills
+   Report" before exporting JSON or filing via EVC OTP.
+4. Open GSTR-9 (Portal View) and GSTR-9C (Excel Workbook — Home snapshot &
+   PT II (5), PT III (9) Rate-Wise, PT IV (12)/(14) ITC tabs) in EITHER
+   GST Return Filing OR GST Return Reconciliation.
+5. Never commit untracked scratch/ folder or .env files.
+================================================================================

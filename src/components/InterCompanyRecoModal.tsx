@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import { AlertTriangle, CheckCircle2, Download, GitCompare, Loader2, PlusCircle, RefreshCw, Search, X } from "lucide-react";
 
 interface RecoSide {
@@ -294,7 +295,7 @@ export function InterCompanyRecoModal({
                               <tr><td colSpan={4} className="py-6 text-center text-slate-400">No entries recorded on this side.</td></tr>
                             ) : side.rows.map((v) => (
                               <tr key={v.voucherId} className={v.matched ? "bg-emerald-50/40" : "bg-rose-50/60"}>
-                                <td className="py-1.5 px-2 font-mono whitespace-nowrap">{v.postingDate}</td>
+                                <td className="py-1.5 px-2 font-mono whitespace-nowrap">{formatDateDdMmYy(v.postingDate)}</td>
                                 <td className="py-1.5 px-2"><div className="font-mono font-bold text-slate-900">{v.voucherNumber}</div><div className="text-[9px] text-slate-500">{v.voucherType}</div></td>
                                 <td className="py-1.5 px-2 text-right font-mono whitespace-nowrap">{fmtDrCr(v.net)}</td>
                                 <td className="py-1.5 px-2 text-center whitespace-nowrap">

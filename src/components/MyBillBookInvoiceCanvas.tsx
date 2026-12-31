@@ -1,5 +1,7 @@
 "use client";
 
+import { formatDateDdMmYy } from "@/lib/date-format";
+
 import {
   Boxes,
   Building2,
@@ -413,11 +415,11 @@ export function MyBillBookInvoiceCanvas({
                 </div>
                 <div>
                   <div className="text-[9.5px] font-bold uppercase text-slate-500">Date</div>
-                  <div className="font-mono font-semibold text-slate-800">{pdfData.invoiceDate}</div>
+                  <div className="font-mono font-semibold text-slate-800">{formatDateDdMmYy(pdfData.invoiceDate)}</div>
                 </div>
                 <div>
                   <div className="text-[9.5px] font-bold uppercase text-slate-500">Due Date</div>
-                  <div className="font-mono text-slate-700">{pdfData.dueDate || "—"}</div>
+                  <div className="font-mono text-slate-700">{formatDateDdMmYy(pdfData.dueDate, "—")}</div>
                 </div>
                 <div>
                   <div className="text-[9.5px] font-bold uppercase text-slate-500">PO / Order No.</div>

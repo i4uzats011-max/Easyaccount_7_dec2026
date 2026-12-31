@@ -156,6 +156,33 @@ export function MultiInvoiceBatchQueue({
     }
     setVerifyingId(inv.id);
     try {
+      // Task 7: Strict GSTIN-first lookup in DB before hitting external GST API
+      if (tenantId) {
+        const dbRes = await fetch(`/api/accounting/parties?tenantId=${encodeURIComponent(tenantId)}&search=${encodeURIComponent(clean)}`);
+        if (dbRes.ok) {
+          const dbJson = (await dbRes.json().catch(() => ({}))) as {
+            parties?: Array<{ id: string; name: string; gstin?: string | null }>;
+          };
+          const exactDbParty = (dbJson.parties || []).find(
+            (p) => (p.gstin || "").trim().toUpperCase() === clean
+          );
+          if (exactDbParty) {
+            onUpdateItem(inv.id, {
+              partyName: exactDbParty.name,
+              partyGstin: clean,
+              partyVerification: {
+                status: "VERIFIED_GSTIN_DB",
+                matchedPartyId: exactDbParty.id,
+                matchedPartyName: exactDbParty.name,
+                matchedPartyGstin: clean,
+                note: `Existing party matched by GSTIN: ${exactDbParty.name}`,
+              },
+            });
+            setVerifiedMap((prev) => ({ ...prev, [inv.id]: { ok: true, label: "Matched in DB ✓" } }));
+            return;
+          }
+        }
+      }
       const tq = tenantId ? `&tenantId=${encodeURIComponent(tenantId)}` : "";
       const res = await fetch(`/api/gst/lookup?gstin=${encodeURIComponent(clean)}${tq}`);
       const j = (await res.json().catch(() => ({}))) as {
@@ -746,41 +773,53 @@ export function MultiInvoiceBatchQueue({
                               </span>
                             )}
                             {inv.partyVerification && (
-                              <span
-                                className={`inline-block rounded px-1.5 py-0.5 text-[9px] font-bold ${
-                                  inv.partyVerification.status === "INVALID_GSTIN"
-                                    ? "bg-rose-100 text-rose-900"
-                                    : inv.partyVerification.status === "CREATE_NEW_PARTY" || inv.partyVerification.status === "UNVERIFIED_NO_GSTIN"
-                                      ? "bg-amber-100 text-amber-900"
+                              inv.partyVerification.status === "CREATE_NEW_PARTY" || inv.partyVerification.status === "UNVERIFIED_NO_GSTIN" ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenInStudio(entry)}
+                                  className="inline-block rounded px-1.5 py-0.5 text-[9px] font-bold bg-amber-100 text-amber-900 border border-amber-300 hover:bg-amber-200 cursor-pointer"
+                                  title="Open in Studio to quick-create this Party"
+                                >
+                                  {inv.partyVerification.status === "CREATE_NEW_PARTY" ? "+ Create Party →" : "No GSTIN — Verify"}
+                                </button>
+                              ) : (
+                                <span
+                                  className={`inline-block rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                                    inv.partyVerification.status === "INVALID_GSTIN"
+                                      ? "bg-rose-100 text-rose-900"
                                       : "bg-emerald-100 text-emerald-900"
-                                }`}
-                                title={inv.partyVerification.note || inv.partyVerification.status}
-                              >
-                                {inv.partyVerification.status === "VERIFIED_GSTIN_DB"
-                                  ? "Party: GST DB ✓"
-                                  : inv.partyVerification.status === "VERIFIED_PARTY_NAME_DB"
-                                    ? "Party: Name DB ✓"
-                                    : inv.partyVerification.status === "VERIFIED_GSTIN_API" || inv.partyVerification.status === "VERIFIED_GSTIN_CACHE"
-                                      ? "Party: GST Verified"
-                                      : inv.partyVerification.status === "INVALID_GSTIN"
-                                        ? "Bad GSTIN!"
-                                        : inv.partyVerification.status === "CREATE_NEW_PARTY"
-                                          ? "+ New Party"
-                                          : "No GSTIN"}
-                              </span>
+                                  }`}
+                                  title={inv.partyVerification.note || inv.partyVerification.status}
+                                >
+                                  {inv.partyVerification.status === "VERIFIED_GSTIN_DB"
+                                    ? "Party: GST DB ✓"
+                                    : inv.partyVerification.status === "VERIFIED_PARTY_NAME_DB"
+                                      ? "Party: Name DB ✓"
+                                      : inv.partyVerification.status === "VERIFIED_GSTIN_API" || inv.partyVerification.status === "VERIFIED_GSTIN_CACHE"
+                                        ? "Party: GST Verified"
+                                        : "Bad GSTIN!"}
+                                </span>
+                              )
                             )}
                             {inv.itemVerificationPlan && inv.itemVerificationPlan.length > 0 && (() => {
                               const matched = inv.itemVerificationPlan.filter((it) => it.matchedMasterItemId).length;
                               const total = inv.itemVerificationPlan.length;
                               const toCreate = total - matched;
-                              return (
-                                <span
-                                  className={`inline-block rounded px-1.5 py-0.5 text-[9px] font-mono font-bold ${
-                                    toCreate === 0 ? "bg-emerald-100 text-emerald-900" : "bg-sky-100 text-sky-900"
-                                  }`}
-                                  title={`${matched} matched in DB, ${toCreate} new item(s) ready to create`}
+                              return toCreate > 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenInStudio(entry)}
+                                  className="inline-block rounded px-1.5 py-0.5 text-[9px] font-mono font-bold bg-sky-100 text-sky-900 border border-sky-300 hover:bg-sky-200 cursor-pointer"
+                                  title={`${matched} matched in DB, ${toCreate} new item(s) — click to open Studio & create`}
                                 >
-                                  Items {matched}/{total}{toCreate > 0 ? ` (+${toCreate})` : ""}
+                                  Items {matched}/{total} (+{toCreate}) →
+                                </button>
+                              ) : (
+                                <span
+                                  className="inline-block rounded px-1.5 py-0.5 text-[9px] font-mono font-bold bg-emerald-100 text-emerald-900"
+                                  title={`${matched} matched in DB`}
+                                >
+                                  Items {matched}/{total}
                                 </span>
                               );
                             })()}

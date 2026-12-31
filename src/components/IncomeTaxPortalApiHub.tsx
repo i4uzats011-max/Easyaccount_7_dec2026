@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import {
   AlertTriangle,
   Banknote,
@@ -461,7 +462,7 @@ export function IncomeTaxPortalApiHub({
                       <td className="py-2 px-2 font-mono">{n.assessmentYear}</td>
                       <td className="py-2 px-2">{n.subject}</td>
                       <td className="py-2 px-2 text-right font-mono font-bold">₹{fmt(n.taxDemand + n.interestDemand + n.penaltyDemand)}</td>
-                      <td className="py-2 px-2 text-center font-mono">{n.dueDate}</td>
+                      <td className="py-2 px-2 text-center font-mono whitespace-nowrap">{formatDateDdMmYy(n.dueDate)}</td>
                       <td className="py-2 px-2 text-center font-bold">{n.status}</td>
                       <td className="py-2 px-2 text-center">
                         <div className="inline-flex gap-1 items-center">
@@ -660,7 +661,7 @@ export function IncomeTaxPortalApiHub({
                         <div className="font-mono text-[9px] text-slate-500">{s.version}</div>
                       </td>
                       <td className="py-2 px-2.5 font-mono text-[10px] text-slate-600 whitespace-nowrap">
-                        {s.effective_from} → {s.effective_to || "Present"}
+                        {formatDateDdMmYy(s.effective_from)} → {s.effective_to ? formatDateDdMmYy(s.effective_to) : "Present"}
                       </td>
                       <td className="py-2 px-2.5 whitespace-nowrap">
                         <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${

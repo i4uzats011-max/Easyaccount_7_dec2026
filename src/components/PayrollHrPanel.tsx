@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import {
   AlertTriangle,
   BookOpen,
@@ -1881,7 +1882,7 @@ export function PayrollHrPanel({
                   <div key={i} className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex flex-wrap justify-between gap-2">
                     <div>
                       <div className="font-bold text-slate-900">
-                        Effective {h.effectiveFrom}: {h.designation} ({h.department}) — <span className="text-[#4c3cce]">{h.status}</span>
+                        Effective {formatDateDdMmYy(h.effectiveFrom)}: {h.designation} ({h.department}) — <span className="text-[#4c3cce]">{h.status}</span>
                       </div>
                       <div className="text-[11px] text-slate-600 mt-0.5">{h.note || "Profile Update"}</div>
                     </div>

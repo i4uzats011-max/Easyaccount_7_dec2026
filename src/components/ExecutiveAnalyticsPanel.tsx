@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import { Activity, AlertTriangle, CheckCircle2, RefreshCw, ShieldCheck, TrendingUp } from "lucide-react";
 import type { GlAccount, InventoryItem, InventoryMovement, Voucher } from "@/db/schema";
 import {
@@ -1131,7 +1132,7 @@ export function ExecutiveAnalyticsPanel({
               {advanceTaxRes.installments.map((inst) => (
                 <tr key={inst.label}>
                   <td className="px-2.5 py-1 font-sans font-semibold">{inst.label}</td>
-                  <td className="px-2.5 py-1">{inst.dueDate}</td>
+                  <td className="px-2.5 py-1 whitespace-nowrap">{formatDateDdMmYy(inst.dueDate)}</td>
                   <td className="px-2.5 py-1 text-right">₹{fmt(inst.cumulativeRequired)}</td>
                   <td className="px-2.5 py-1 text-right text-emerald-700">₹{fmt(inst.paidTillDate)}</td>
                   <td className="px-2.5 py-1 text-right text-rose-700 font-bold">₹{fmt(inst.shortfall)}</td>
@@ -1197,7 +1198,7 @@ export function ExecutiveAnalyticsPanel({
                           {rows.map((r) => (
                             <tr key={r.voucherId}>
                               <td className="px-2.5 py-1 w-8"><input type="checkbox" checked={tdsSelected.has(r.voucherId)} onChange={() => setTdsSelected((prev) => { const n = new Set(prev); if (n.has(r.voucherId)) n.delete(r.voucherId); else n.add(r.voucherId); return n; })} /></td>
-                              <td className="px-2 py-1 font-sans font-semibold">{r.partyName}<div className="text-[9px] text-slate-400">{r.voucherNo} • {r.postingDate}</div></td>
+                              <td className="px-2 py-1 font-sans font-semibold">{r.partyName}<div className="text-[9px] text-slate-400">{r.voucherNo} • {formatDateDdMmYy(r.postingDate)}</div></td>
                               <td className="px-2 py-1">{r.panValid ? <span className="text-emerald-700 font-bold">{r.pan} ✓</span> : <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[9px] font-bold text-rose-800">NO PAN → 20% (206AA)</span>}</td>
                               <td className="px-2 py-1 text-right">₹{fmt(r.baseAmount)}</td>
                               <td className="px-2 py-1 text-right">{r.tdsRatePct}%</td>
@@ -1236,7 +1237,7 @@ export function ExecutiveAnalyticsPanel({
               {ruleState.pendingProposals.map((p) => (
                 <div key={p.proposalId} className="rounded bg-white border border-amber-200 p-2.5 flex flex-wrap justify-between items-center gap-2">
                   <div>
-                    <div className="font-bold text-slate-900">[{p.domain}] {p.notificationRef} (Eff: {p.effectiveFrom})</div>
+                    <div className="font-bold text-slate-900">[{p.domain}] {p.notificationRef} (Eff: {formatDateDdMmYy(p.effectiveFrom)})</div>
                     <div className="text-[10px] font-mono text-slate-600">{p.diffs.map((df) => `${df.key}: ${String(df.oldVal)} → ${String(df.newVal)}`).join(" | ")}</div>
                   </div>
                   <div className="flex gap-1.5">
@@ -1256,7 +1257,7 @@ export function ExecutiveAnalyticsPanel({
                 </div>
                 <div className="text-[10px] font-semibold text-slate-800">{pk.notificationRef}</div>
                 <div className="text-[10px] text-slate-600">{pk.summary}</div>
-                <div className="text-[9px] text-slate-400">Eff: {pk.effectiveFrom} • Source: {pk.sourceUrl}</div>
+                <div className="text-[9px] text-slate-400">Eff: {formatDateDdMmYy(pk.effectiveFrom)} • Source: {pk.sourceUrl}</div>
               </div>
             ))}
           </div>
@@ -1460,7 +1461,7 @@ export function ExecutiveAnalyticsPanel({
                       <tr key={f.id} onClick={() => { if (hit && onOpenVoucher) onOpenVoucher(hit); }} className={hit && onOpenVoucher ? "cursor-pointer hover:bg-indigo-50/50" : ""}>
                         <td className="px-2.5 py-1.5"><span className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${f.severity === "CRITICAL" ? "bg-rose-100 text-rose-800" : f.severity === "HIGH" ? "bg-amber-100 text-amber-900" : "bg-slate-100 text-slate-700"}`}>{f.severity}</span></td>
                         <td className="px-2.5 py-1.5 font-mono text-[10px] text-[#4c3cce]">{f.clauseRef}</td>
-                        <td className="px-2.5 py-1.5 font-mono">{f.voucherNo}<div className="text-[10px] text-slate-400">{f.postingDate}</div></td>
+                        <td className="px-2.5 py-1.5 font-mono">{f.voucherNo}<div className="text-[10px] text-slate-400">{formatDateDdMmYy(f.postingDate)}</div></td>
                         <td className="px-2.5 py-1.5"><div className="font-semibold text-slate-900">{f.title}</div><div className="text-[10px] text-slate-500">{f.remediation}</div></td>
                         <td className="px-2.5 py-1.5 text-right font-mono font-bold">₹{fmt(f.amount)}</td>
                       </tr>

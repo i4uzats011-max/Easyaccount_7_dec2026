@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import {
   Activity,
   AlertTriangle,
@@ -71,7 +72,42 @@ export function GstMlExceptionsPanel({
   const [training, setTraining] = useState(false);
   const [expandedCodes, setExpandedCodes] = useState<Record<string, boolean>>({});
   const [showZeroHeadings, setShowZeroHeadings] = useState(false);
-  const [activeTab, setActiveTab] = useState<"EXCEPTIONS" | "UNIFIED" | "SCHEMA_GL" | "ERROR_LOG">("EXCEPTIONS");
+  const [activeTab, setActiveTab] = useState<"EXCEPTIONS" | "UNIFIED" | "DUPLICATES" | "SCHEMA_GL" | "ERROR_LOG">(() => {
+    if (typeof window !== "undefined") {
+      const win = window as unknown as { __erpPendingExceptionsTab?: string };
+      if (win.__erpPendingExceptionsTab === "UNIFIED") {
+        win.__erpPendingExceptionsTab = undefined;
+        return "UNIFIED";
+      }
+      if (win.__erpPendingExceptionsTab === "DUPLICATES") {
+        win.__erpPendingExceptionsTab = undefined;
+        return "DUPLICATES";
+      }
+    }
+    return "EXCEPTIONS";
+  });
+  const [dupLoading, setDupLoading] = useState(false);
+  const [dupFbBusy, setDupFbBusy] = useState<string | null>(null);
+  const [dupReport, setDupReport] = useState<{
+    scannedVouchers: number;
+    suspectCount: number;
+    highRiskCount: number;
+    model: {
+      version: number;
+      trainedOnLabels: number;
+      source: string;
+      antiOverfit: { overfitRisk: string; valAccuracy: number; generalizationGap: number; bayesianSmoothedValAcc: number };
+    };
+    suspectPairs: Array<{
+      probability: number;
+      riskBand: string;
+      reasons: string[];
+      features: { refSim: number; boeExact: number; gstinExact: number; partySim: number; amtProx: number; dateProx: number; blOrNarrSim: number };
+      voucherA: { id: string; voucherNumber: string; voucherType: string; postingDate: string; partyName: string; billNo: string; boeNo: string; totalAmount: number };
+      voucherB: { id: string; voucherNumber: string; voucherType: string; postingDate: string; partyName: string; billNo: string; boeNo: string; totalAmount: number };
+    }>;
+  } | null>(null);
+  const [docSubTab, setDocSubTab] = useState<"EXTERNAL" | "INTERCOMPANY">("EXTERNAL");
   const [unifiedLoading, setUnifiedLoading] = useState(false);
   const [unifiedData, setUnifiedData] = useState<{
     scannedLines: number;
@@ -94,7 +130,11 @@ export function GstMlExceptionsPanel({
     unifiedExceptions: {
       documentation: {
         missingAttachmentCount: number;
-        samples: Array<{ id: string; voucher_number: string; voucher_type: string; posting_date: string; party_name: string; total_amount: number }>;
+        externalCount?: number;
+        intercompanyCount?: number;
+        samples: Array<{ id: string; voucher_number: string; voucher_type: string; posting_date: string; party_name: string; party_gstin?: string; own_entity_name?: string; total_amount: number }>;
+        externalSamples?: Array<{ id: string; voucher_number: string; voucher_type: string; posting_date: string; party_name: string; party_gstin?: string; own_entity_name?: string; total_amount: number }>;
+        intercompanySamples?: Array<{ id: string; voucher_number: string; voucher_type: string; posting_date: string; party_name: string; party_gstin?: string; own_entity_name?: string; sister_entity_name?: string; intercompany_match_basis?: string; total_amount: number }>;
       };
       negativeStock: {
         negativeItemCount: number;
@@ -256,11 +296,64 @@ export function GstMlExceptionsPanel({
     }
   }, [tenantId, entityId, onError]);
 
+  const loadDuplicateReport = useCallback(async () => {
+    if (!tenantId) return;
+    setDupLoading(true);
+    try {
+      const qs = new URLSearchParams({ tenantId, limit: "250" });
+      if (entityId) qs.set("entityId", entityId);
+      const res = await fetch(`/api/ml/duplicate-detector?${qs.toString()}`);
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.ok) {
+        setDupReport({
+          scannedVouchers: Number(json.scannedVouchers || 0),
+          suspectCount: Number(json.suspectCount || 0),
+          highRiskCount: Number(json.highRiskCount || 0),
+          model: json.model,
+          suspectPairs: Array.isArray(json.suspectPairs) ? json.suspectPairs : [],
+        });
+      }
+    } catch {
+      // Non-fatal
+    } finally {
+      setDupLoading(false);
+    }
+  }, [tenantId, entityId]);
+
+  const submitDuplicateLabel = useCallback(
+    async (
+      pairKey: string,
+      features: { refSim: number; boeExact: number; gstinExact: number; partySim: number; amtProx: number; dateProx: number; blOrNarrSim: number },
+      isDuplicate: 0 | 1
+    ) => {
+      setDupFbBusy(pairKey);
+      try {
+        const res = await fetch("/api/ml/duplicate-detector", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "feedback", tenantId, features, isDuplicate }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(json.error || "Failed to record ML label");
+        onStatus(
+          `Duplicate ML trained (${json.labelsStored} labels • ${json.model?.source || "PRIOR"} • Bayesian val ${(Number(json.model?.antiOverfit?.bayesianSmoothedValAcc || 0) * 100).toFixed(1)}%) ✓`
+        );
+        void loadDuplicateReport();
+      } catch (err) {
+        onError(err instanceof Error ? err.message : "Feedback failed");
+      } finally {
+        setDupFbBusy(null);
+      }
+    },
+    [tenantId, loadDuplicateReport, onStatus, onError]
+  );
+
   useEffect(() => {
     void loadAudit();
     void loadErrorLog();
     void loadUnifiedExceptions();
-  }, [loadAudit, loadErrorLog, loadUnifiedExceptions]);
+    void loadDuplicateReport();
+  }, [loadAudit, loadErrorLog, loadUnifiedExceptions, loadDuplicateReport]);
 
   async function handleTrainModel() {
     setTraining(true);
@@ -517,6 +610,23 @@ export function GstMlExceptionsPanel({
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab("DUPLICATES")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition ${
+              activeTab === "DUPLICATES"
+                ? "bg-rose-600 text-white shadow-xs"
+                : "bg-white text-rose-800 border border-rose-200 hover:bg-rose-50"
+            }`}
+          >
+            <AlertTriangle className="h-3.5 w-3.5" />
+            Duplicate Transactions (ML)
+            {dupReport && dupReport.suspectCount > 0 && (
+              <span className={`ml-0.5 rounded-full px-1.5 py-0 text-[10px] font-mono font-bold ${activeTab === "DUPLICATES" ? "bg-white text-rose-700" : "bg-rose-600 text-white"}`}>
+                {dupReport.suspectCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab("SCHEMA_GL")}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition ${
               activeTab === "SCHEMA_GL"
@@ -566,7 +676,173 @@ export function GstMlExceptionsPanel({
         )}
       </div>
 
-      {activeTab === "UNIFIED" ? (
+      {activeTab === "DUPLICATES" ? (
+        <div className="p-4 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="font-extrabold text-slate-900">
+                Duplicate Transactions Exception Report (L2-Regularized ML • ≥90% Hard Block on New Entry)
+              </h4>
+              <p className="text-[11px] text-slate-600">
+                Detects existing duplicate Purchases, Import BOE/BL entries, Sales, CN/DN, Payments &amp; Receipts — even with typos, dashes, or rounding diffs.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={!dupReport || dupReport.suspectPairs.length === 0}
+                onClick={() => {
+                  if (!dupReport) return;
+                  const lines: string[] = [
+                    ["ML_Confidence_Pct", "Risk_Band", "Voucher_A", "Date_A", "Party_A", "Bill_Or_BOE_A", "Amount_A", "Voucher_B", "Date_B", "Bill_Or_BOE_B", "Amount_B", "Reasons"]
+                      .map(csvSafeCell)
+                      .join(","),
+                  ];
+                  for (const sp of dupReport.suspectPairs) {
+                    lines.push(
+                      [
+                        String(Math.round(sp.probability * 100)),
+                        sp.riskBand,
+                        sp.voucherA.voucherNumber,
+                        formatDateDdMmYy(sp.voucherA.postingDate),
+                        sp.voucherA.partyName,
+                        sp.voucherA.boeNo || sp.voucherA.billNo,
+                        String(sp.voucherA.totalAmount),
+                        sp.voucherB.voucherNumber,
+                        formatDateDdMmYy(sp.voucherB.postingDate),
+                        sp.voucherB.boeNo || sp.voucherB.billNo,
+                        String(sp.voucherB.totalAmount),
+                        sp.reasons.join(" | "),
+                      ]
+                        .map(csvSafeCell)
+                        .join(",")
+                    );
+                  }
+                  const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `Duplicate_Transactions_ML_${entityName.replace(/[^a-zA-Z0-9]+/g, "_")}.csv`;
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  setTimeout(() => URL.revokeObjectURL(url), 1000);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1.5 text-[11px] font-bold text-emerald-900 disabled:opacity-40"
+              >
+                <Download className="h-3.5 w-3.5" /> Export CSV
+              </button>
+              <button
+                type="button"
+                disabled={dupLoading}
+                onClick={() => void loadDuplicateReport()}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-2.5 py-1.5 text-[11px] font-bold text-white disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${dupLoading ? "animate-spin" : ""}`} /> Rescan
+              </button>
+            </div>
+          </div>
+
+          {dupReport && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-slate-600">Vouchers Scanned</div>
+                <div className="font-mono font-extrabold text-sm text-slate-900 mt-0.5">{dupReport.scannedVouchers.toLocaleString("en-IN")}</div>
+                <div className="text-[10px] text-slate-500">active non-cancelled</div>
+              </div>
+              <div className="rounded-lg border border-rose-300 bg-rose-50 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-rose-800">High Risk (≥90% Block)</div>
+                <div className="font-mono font-extrabold text-sm text-rose-900 mt-0.5">{dupReport.highRiskCount}</div>
+                <div className="text-[10px] text-rose-700">blocked on new entry</div>
+              </div>
+              <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-amber-800">Review Suspect (62–89%)</div>
+                <div className="font-mono font-extrabold text-sm text-amber-950 mt-0.5">{Math.max(0, dupReport.suspectCount - dupReport.highRiskCount)}</div>
+                <div className="text-[10px] text-amber-800">verify &amp; label below</div>
+              </div>
+              <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-indigo-800">ML Model Status</div>
+                <div className="font-mono font-extrabold text-xs text-indigo-950 mt-0.5 truncate">{dupReport.model.source === "USER_LABELED_SGD" ? `SGD v${dupReport.model.version}` : "Prior (Safe)"}</div>
+                <div className="text-[10px] text-indigo-800">{dupReport.model.trainedOnLabels} labels • {dupReport.model.antiOverfit.overfitRisk} risk</div>
+              </div>
+            </div>
+          )}
+
+          <div className="rounded-xl border border-rose-200 overflow-hidden">
+            <div className="max-h-96 overflow-auto">
+              <table className="w-full text-[11px] text-left">
+                <thead className="bg-rose-50 text-[10px] uppercase text-rose-950 border-b border-rose-200 sticky top-0">
+                  <tr>
+                    <th className="px-2.5 py-2">ML Confidence</th>
+                    <th className="px-2.5 py-2">Voucher A (Newer)</th>
+                    <th className="px-2.5 py-2">Voucher B (Existing)</th>
+                    <th className="px-2.5 py-2">Why Flagged</th>
+                    <th className="px-2.5 py-2 text-right">Train ML Label</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {dupLoading && !dupReport ? (
+                    <tr><td colSpan={5} className="px-3 py-6 text-center text-slate-400">Scanning transactions with Duplicate ML model...</td></tr>
+                  ) : !dupReport || dupReport.suspectPairs.length === 0 ? (
+                    <tr><td colSpan={5} className="px-3 py-6 text-center text-emerald-700 font-semibold">Zero duplicate or ≥62% suspect transactions detected ✓</td></tr>
+                  ) : (
+                    dupReport.suspectPairs.map((sp) => {
+                      const pct = Math.round(sp.probability * 100);
+                      const pk = `${sp.voucherA.id}:${sp.voucherB.id}`;
+                      return (
+                        <tr key={pk} className={pct >= 90 ? "bg-rose-50/45 hover:bg-rose-50" : "hover:bg-amber-50/35"}>
+                          <td className="px-2.5 py-2 whitespace-nowrap">
+                            <span className={`inline-block rounded-full px-2 py-0.5 font-mono text-[10.5px] font-extrabold ${pct >= 90 ? "bg-rose-600 text-white" : "bg-amber-200 text-amber-950"}`}>
+                              {pct}% {pct >= 90 ? "BLOCK" : "REV"}
+                            </span>
+                          </td>
+                          <td className="px-2.5 py-2">
+                            <div className="font-mono font-bold text-slate-900">{sp.voucherA.voucherNumber} <span className="font-normal text-slate-500">({sp.voucherA.voucherType})</span></div>
+                            <div className="text-[10px] text-slate-600">{formatDateDdMmYy(sp.voucherA.postingDate)} • {sp.voucherA.partyName || "—"}</div>
+                            <div className="text-[10px] font-mono text-slate-700">Ref: {sp.voucherA.boeNo || sp.voucherA.billNo || "—"} • ₹{fmtInr(sp.voucherA.totalAmount)}</div>
+                          </td>
+                          <td className="px-2.5 py-2">
+                            <div className="font-mono font-bold text-slate-900">{sp.voucherB.voucherNumber} <span className="font-normal text-slate-500">({sp.voucherB.voucherType})</span></div>
+                            <div className="text-[10px] text-slate-600">{formatDateDdMmYy(sp.voucherB.postingDate)} • {sp.voucherB.partyName || "—"}</div>
+                            <div className="text-[10px] font-mono text-slate-700">Ref: {sp.voucherB.boeNo || sp.voucherB.billNo || "—"} • ₹{fmtInr(sp.voucherB.totalAmount)}</div>
+                          </td>
+                          <td className="px-2.5 py-2">
+                            <div className="flex flex-wrap gap-1">
+                              {sp.reasons.map((rs, ri) => (
+                                <span key={ri} className="rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[9.5px] font-semibold text-slate-800">{rs}</span>
+                              ))}
+                            </div>
+                          </td>
+                          <td className="px-2.5 py-2 text-right whitespace-nowrap space-x-1">
+                            <button
+                              type="button"
+                              disabled={dupFbBusy === pk}
+                              onClick={() => void submitDuplicateLabel(pk, sp.features, 1)}
+                              className="rounded border border-rose-300 bg-rose-50 hover:bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800 disabled:opacity-40"
+                              title="Confirm this IS a duplicate (teaches ML model)"
+                            >
+                              Duplicate
+                            </button>
+                            <button
+                              type="button"
+                              disabled={dupFbBusy === pk}
+                              onClick={() => void submitDuplicateLabel(pk, sp.features, 0)}
+                              className="rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 disabled:opacity-40"
+                              title="Confirm these are DISTINCT bills (reduces false positives)"
+                            >
+                              Not Dup
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : activeTab === "UNIFIED" ? (
         <div className="p-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -585,7 +861,8 @@ export function GstMlExceptionsPanel({
                   if (!unifiedData) return;
                   const u = unifiedData.unifiedExceptions;
                   const lines: string[] = [["Category", "Reference", "Name / Party", "Detail 1", "Detail 2", "Amount / Qty"].map(csvSafeCell).join(",")];
-                  for (const d of u.documentation.samples) lines.push(["MISSING_DOCUMENT", d.voucher_number, d.party_name, d.voucher_type, d.posting_date, String(d.total_amount)].map(csvSafeCell).join(","));
+                  for (const d of u.documentation.externalSamples || u.documentation.samples) lines.push(["MISSING_DOCUMENT_EXTERNAL", d.voucher_number, d.party_name, d.voucher_type, formatDateDdMmYy(d.posting_date), String(d.total_amount)].map(csvSafeCell).join(","));
+                  for (const d of u.documentation.intercompanySamples || []) lines.push(["MISSING_DOCUMENT_INTERCOMPANY", d.voucher_number, `${d.own_entity_name || ""} <-> ${d.sister_entity_name || d.party_name}`, d.voucher_type, formatDateDdMmYy(d.posting_date), String(d.total_amount)].map(csvSafeCell).join(","));
                   for (const s of u.negativeStock.samples) lines.push(["NEGATIVE_STOCK", s.sku || s.hsn_code, s.name, s.hsn_code, s.unit, String(s.qty)].map(csvSafeCell).join(","));
                   for (const p of u.incompleteMasters.partySamples) lines.push(["INCOMPLETE_PARTY", p.party_type, p.name, p.gstin ? "GSTIN_OK" : "NO_GSTIN", p.udyam_reg_no ? "MSME_OK" : "NO_MSME", p.pan ? "PAN_OK" : "NO_PAN"].map(csvSafeCell).join(","));
                   for (const it of u.incompleteMasters.itemNoHsnSamples) lines.push(["ITEM_NO_HSN", it.sku, it.name, it.unit, "MISSING_HSN", ""].map(csvSafeCell).join(","));
@@ -625,12 +902,25 @@ export function GstMlExceptionsPanel({
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-                <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-2.5">
-                  <div className="text-[10px] font-bold uppercase text-amber-800">Missing Docs</div>
-                  <div className="font-mono font-extrabold text-sm text-amber-950 mt-0.5">{unifiedData.unifiedExceptions.documentation.missingAttachmentCount.toLocaleString("en-IN")}</div>
-                  <div className="text-[10px] text-amber-800">posted w/o PDF</div>
-                </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setDocSubTab("EXTERNAL")}
+                  className={`text-left rounded-lg border p-2.5 transition ${docSubTab === "EXTERNAL" ? "border-amber-500 bg-amber-100/80 ring-1 ring-amber-400" : "border-amber-200 bg-amber-50/70 hover:bg-amber-100/50"}`}
+                >
+                  <div className="text-[10px] font-bold uppercase text-amber-800">External Missing Docs</div>
+                  <div className="font-mono font-extrabold text-sm text-amber-950 mt-0.5">{(unifiedData.unifiedExceptions.documentation.externalCount ?? unifiedData.unifiedExceptions.documentation.samples.length).toLocaleString("en-IN")}</div>
+                  <div className="text-[10px] text-amber-800">Total unattached: {unifiedData.unifiedExceptions.documentation.missingAttachmentCount.toLocaleString("en-IN")}</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDocSubTab("INTERCOMPANY")}
+                  className={`text-left rounded-lg border p-2.5 transition ${docSubTab === "INTERCOMPANY" ? "border-teal-600 bg-teal-100/90 ring-1 ring-teal-500" : "border-teal-200 bg-teal-50/70 hover:bg-teal-100/60"}`}
+                >
+                  <div className="text-[10px] font-bold uppercase text-teal-800">Inter-Company / Sub.</div>
+                  <div className="font-mono font-extrabold text-sm text-teal-950 mt-0.5">{(unifiedData.unifiedExceptions.documentation.intercompanyCount ?? unifiedData.unifiedExceptions.documentation.intercompanySamples?.length ?? 0).toLocaleString("en-IN")}</div>
+                  <div className="text-[10px] text-teal-800">internal sister txns</div>
+                </button>
                 <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-2.5">
                   <div className="text-[10px] font-bold uppercase text-rose-700">Negative Stock</div>
                   <div className="font-mono font-extrabold text-sm text-rose-900 mt-0.5">{unifiedData.unifiedExceptions.negativeStock.negativeItemCount.toLocaleString("en-IN")}</div>
@@ -683,34 +973,84 @@ export function GstMlExceptionsPanel({
               )}
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                <div className="rounded-xl border border-amber-200 overflow-hidden">
-                  <div className="bg-amber-50 px-3 py-2 font-bold text-amber-950 border-b border-amber-200">
-                    1. Documentation Exceptions (Top Unattached Vouchers)
+                <div className={`rounded-xl border overflow-hidden ${docSubTab === "INTERCOMPANY" ? "border-teal-300" : "border-amber-200"}`}>
+                  <div className={`px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2 ${docSubTab === "INTERCOMPANY" ? "bg-teal-50 border-teal-200" : "bg-amber-50 border-amber-200"}`}>
+                    <span className={`font-bold ${docSubTab === "INTERCOMPANY" ? "text-teal-950" : "text-amber-950"}`}>
+                      1. Documentation Exceptions
+                    </span>
+                    <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-[10px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => setDocSubTab("EXTERNAL")}
+                        className={`rounded-md px-2 py-0.5 transition ${docSubTab === "EXTERNAL" ? "bg-amber-500 text-slate-950" : "text-slate-600 hover:bg-slate-100"}`}
+                      >
+                        External ({unifiedData.unifiedExceptions.documentation.externalCount ?? unifiedData.unifiedExceptions.documentation.samples.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDocSubTab("INTERCOMPANY")}
+                        className={`rounded-md px-2 py-0.5 transition ${docSubTab === "INTERCOMPANY" ? "bg-teal-600 text-white" : "text-slate-600 hover:bg-slate-100"}`}
+                      >
+                        Inter-Company / Subsidiary ({unifiedData.unifiedExceptions.documentation.intercompanyCount ?? unifiedData.unifiedExceptions.documentation.intercompanySamples?.length ?? 0})
+                      </button>
+                    </div>
                   </div>
                   <div className="max-h-60 overflow-auto">
-                    <table className="w-full text-[11px] text-left">
-                      <thead className="bg-white text-[10px] uppercase text-slate-500 border-b sticky top-0">
-                        <tr>
-                          <th className="px-2.5 py-1.5">Voucher</th>
-                          <th className="px-2.5 py-1.5">Date</th>
-                          <th className="px-2.5 py-1.5">Party</th>
-                          <th className="px-2.5 py-1.5 text-right">Amount ₹</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 bg-white">
-                        {unifiedData.unifiedExceptions.documentation.samples.slice(0, 40).map((d) => (
-                          <tr key={d.id} className="hover:bg-amber-50/40">
-                            <td className="px-2.5 py-1 font-mono font-bold text-slate-900">{d.voucher_number} <span className="text-[9.5px] font-normal text-slate-500">{d.voucher_type}</span></td>
-                            <td className="px-2.5 py-1 font-mono whitespace-nowrap">{d.posting_date}</td>
-                            <td className="px-2.5 py-1 truncate max-w-[160px]">{d.party_name || "—"}</td>
-                            <td className="px-2.5 py-1 text-right font-mono">₹{fmtInr(d.total_amount)}</td>
+                    {docSubTab === "EXTERNAL" ? (
+                      <table className="w-full text-[11px] text-left">
+                        <thead className="bg-white text-[10px] uppercase text-slate-500 border-b sticky top-0">
+                          <tr>
+                            <th className="px-2.5 py-1.5">Voucher</th>
+                            <th className="px-2.5 py-1.5">Date</th>
+                            <th className="px-2.5 py-1.5">External Party</th>
+                            <th className="px-2.5 py-1.5 text-right">Amount ₹</th>
                           </tr>
-                        ))}
-                        {unifiedData.unifiedExceptions.documentation.samples.length === 0 && (
-                          <tr><td colSpan={4} className="px-3 py-3 text-center text-emerald-700 font-semibold">All sampled vouchers have attached documents ✓</td></tr>
-                        )}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 bg-white">
+                          {(unifiedData.unifiedExceptions.documentation.externalSamples || unifiedData.unifiedExceptions.documentation.samples).slice(0, 60).map((d) => (
+                            <tr key={d.id} className="hover:bg-amber-50/40">
+                              <td className="px-2.5 py-1 font-mono font-bold text-slate-900">{d.voucher_number} <span className="text-[9.5px] font-normal text-slate-500">{d.voucher_type}</span></td>
+                              <td className="px-2.5 py-1 font-mono whitespace-nowrap">{formatDateDdMmYy(d.posting_date)}</td>
+                              <td className="px-2.5 py-1 truncate max-w-[160px]">{d.party_name || "—"}</td>
+                              <td className="px-2.5 py-1 text-right font-mono">₹{fmtInr(d.total_amount)}</td>
+                            </tr>
+                          ))}
+                          {(unifiedData.unifiedExceptions.documentation.externalSamples || unifiedData.unifiedExceptions.documentation.samples).length === 0 && (
+                            <tr><td colSpan={4} className="px-3 py-3 text-center text-emerald-700 font-semibold">All sampled external vouchers have attached documents ✓</td></tr>
+                          )}
+                        </tbody>
+                      </table>
+                    ) : (
+                      <table className="w-full text-[11px] text-left">
+                        <thead className="bg-white text-[10px] uppercase text-slate-500 border-b sticky top-0">
+                          <tr>
+                            <th className="px-2.5 py-1.5">Voucher</th>
+                            <th className="px-2.5 py-1.5">Date</th>
+                            <th className="px-2.5 py-1.5">Company ↔ Sister Entity</th>
+                            <th className="px-2.5 py-1.5">Match</th>
+                            <th className="px-2.5 py-1.5 text-right">Amount ₹</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 bg-white">
+                          {(unifiedData.unifiedExceptions.documentation.intercompanySamples || []).slice(0, 60).map((d) => (
+                            <tr key={d.id} className="hover:bg-teal-50/40">
+                              <td className="px-2.5 py-1 font-mono font-bold text-slate-900">{d.voucher_number} <span className="text-[9.5px] font-normal text-slate-500">{d.voucher_type}</span></td>
+                              <td className="px-2.5 py-1 font-mono whitespace-nowrap">{formatDateDdMmYy(d.posting_date)}</td>
+                              <td className="px-2.5 py-1 truncate max-w-[200px]" title={`${d.own_entity_name || ""} ↔ ${d.sister_entity_name || d.party_name}`}>
+                                <span className="font-semibold text-slate-800">{d.own_entity_name || "Entity"}</span>
+                                <span className="text-teal-600 font-bold"> ↔ </span>
+                                <span className="text-teal-900 font-semibold">{d.sister_entity_name || d.party_name}</span>
+                              </td>
+                              <td className="px-2.5 py-1 font-mono text-[9.5px] text-teal-800">{d.intercompany_match_basis || "NAME"}</td>
+                              <td className="px-2.5 py-1 text-right font-mono">₹{fmtInr(d.total_amount)}</td>
+                            </tr>
+                          ))}
+                          {(unifiedData.unifiedExceptions.documentation.intercompanySamples || []).length === 0 && (
+                            <tr><td colSpan={5} className="px-3 py-3 text-center text-emerald-700 font-semibold">Zero internal subsidiary / inter-company unattached documents found ✓</td></tr>
+                          )}
+                        </tbody>
+                      </table>
+                    )}
                   </div>
                 </div>
 
@@ -1384,7 +1724,7 @@ export function GstMlExceptionsPanel({
                             {h.entries.slice(0, 100).map((e) => (
                               <tr key={e.id} className="align-top hover:bg-slate-50">
                                 <td className="px-2.5 py-1.5 font-mono whitespace-nowrap">
-                                  <div>{e.invoiceDate || "—"}</div>
+                                  <div>{formatDateDdMmYy(e.invoiceDate, "—")}</div>
                                   <div className="text-[10px] text-sky-700 italic">{e.postingPeriod || e.portalPeriod}</div>
                                 </td>
                                 <td className="px-2.5 py-1.5">

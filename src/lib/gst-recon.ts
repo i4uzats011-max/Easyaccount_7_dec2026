@@ -1,5 +1,6 @@
 import type { GstPortalRecord, PartyProfile, Voucher } from "@/db/schema";
 import { GST_STATE_CODES, verifyGstinChecksum } from "./gstin-utils";
+import { formatDateDdMmYy } from "./date-format";
 
 function normalizeIsoDateForBoe(raw: string | null | undefined): string {
   const s = (raw || "").trim();
@@ -584,7 +585,7 @@ export function buildGstReconReport(input: {
     const portalCandidates = portalByComposite.get(lookupKey) || [];
     const bBoeDateNorm = isImportRow ? normalizeIsoDateForBoe(v.bill_of_entry_date) : "";
     const bPortNorm = isImportRow ? normalizePortCodeForBoe(v.port_code) : "";
-    let matchedPortal = isImportRow
+    const matchedPortal = isImportRow
       ? portalCandidates.find(
           (p) =>
             !matchedPortalIds.has(p.id) &&
@@ -593,11 +594,18 @@ export function buildGstReconReport(input: {
             bPortNorm &&
             normalizePortCodeForBoe(p.port_code) === bPortNorm
         ) ||
+        portalCandidates.find(
+          (p) =>
+            !matchedPortalIds.has(p.id) &&
+            bBoeDateNorm &&
+            normalizeIsoDateForBoe(p.idt) === bBoeDateNorm
+        ) ||
         portalCandidates.find((p) => !matchedPortalIds.has(p.id) && (toMmYyyy(p.ret_period || "") || p.ret_period || "") === postingPeriod) ||
         portalCandidates.find((p) => !matchedPortalIds.has(p.id))
       : portalCandidates.find((p) => !matchedPortalIds.has(p.id) && (toMmYyyy(p.ret_period || "") || p.ret_period || "") === postingPeriod) ||
         portalCandidates.find((p) => !matchedPortalIds.has(p.id));
-    let matchMode: "EXACT" | "GSTIN_ONLY_INV_DIFF" | "INV_ONLY_GSTIN_DIFF" | "NONE" = matchedPortal ? "EXACT" : "NONE";
+    const matchMode: "EXACT" | "NONE" = matchedPortal ? "EXACT" : "NONE";
+    void matchMode;
 
     const vIsCdn = secCode === "CDNR" || secCode === "CDNUR" || secCode === "CDNR_RCM";
     const vIsRcm = secCode === "B2B_RCM" || secCode === "CDNR_RCM" || secCode === "RCM";
@@ -608,7 +616,12 @@ export function buildGstReconReport(input: {
       return vIsCdn === pIsCdn && vIsRcm === pIsRcm;
     };
 
-    // Pass 2 (GSTIN = Primary Match): same 15-char GSTIN + taxable & tax match within ₹2 -> Invoice No. Mismatch!
+    // Strict Matching Rule:
+    // - Import Purchases (IMPG / IMPGSEZ): matched by BOE No. + BOE Date (checked above).
+    // - Domestic B2B & Credit/Debit Notes (CDNR / CDNUR / B2B): matched strictly by BOTH GSTIN + Bill/Note No.
+    //   If both GSTIN and Bill/Note No. are NOT found on the other side, keep them strictly in BOOKS_ONLY / PORTAL_ONLY
+    //   (never auto-pair unrelated bill numbers or GSTINs into Mismatched!). Surface a non-binding hint only.
+    let possibleAltHint = "";
     if (!matchedPortal && !isImportRow && g.length === 15) {
       const sameGstinList = (portalByGstin.get(g) || []).filter((p) => !matchedPortalIds.has(p.id) && compatibleFamily(p));
       const invDiffHit =
@@ -624,13 +637,10 @@ export function buildGstReconReport(input: {
           return Math.abs(Math.abs(txval) - pTx) <= 2 && Math.abs(Math.abs(bTax) - pT) <= 2;
         });
       if (invDiffHit) {
-        matchedPortal = invDiffHit;
-        matchMode = "GSTIN_ONLY_INV_DIFF";
+        possibleAltHint = `Hint: Same GSTIN & amount found on Portal under ${vIsCdn ? "Note" : "Bill"} No. "${invDiffHit.inum}" (${invDiffHit.ret_period || ""}) — kept in Books Only because ${vIsCdn ? "Note" : "Bill"} No. does not match.`;
       }
     }
-
-    // Pass 3: same normalized Invoice No + same amount, different GSTIN -> GSTIN Mismatch!
-    if (!matchedPortal && !isImportRow && normalizeInvKey(invNo).length >= 3) {
+    if (!matchedPortal && !isImportRow && !possibleAltHint && normalizeInvKey(invNo).length >= 3) {
       const sameInvList = (portalByInvNorm.get(normalizeInvKey(invNo)) || []).filter((p) => !matchedPortalIds.has(p.id) && compatibleFamily(p));
       const gstDiffHit = sameInvList.find((p) => {
         const pCtin = (p.ctin || "").trim().toUpperCase();
@@ -640,8 +650,7 @@ export function buildGstReconReport(input: {
         return Math.abs(Math.abs(txval) - pTx) <= 2 && Math.abs(Math.abs(bTax) - pT) <= 2;
       });
       if (gstDiffHit) {
-        matchedPortal = gstDiffHit;
-        matchMode = "INV_ONLY_GSTIN_DIFF";
+        possibleAltHint = `Hint: Same ${vIsCdn ? "Note" : "Bill"} No. & amount found on Portal under GSTIN "${gstDiffHit.ctin}" — kept in Books Only because GSTIN does not match.`;
       }
     }
 
@@ -696,7 +705,7 @@ export function buildGstReconReport(input: {
 
         const failedFields: string[] = [];
         if (!boeNoOk) failedFields.push(`BOE No. (Books "${bBoeNo || "—"}" vs Portal "${pBoeNo || "—"}")`);
-        if (!boeDateOk) failedFields.push(`BOE Date (Books "${bBoeDateNorm || "Missing"}" vs Portal "${pBoeDateNorm || "Missing"}")`);
+        if (!boeDateOk) failedFields.push(`BOE Date (Books "${bBoeDateNorm ? formatDateDdMmYy(bBoeDateNorm) : "Missing"}" vs Portal "${pBoeDateNorm ? formatDateDdMmYy(pBoeDateNorm) : "Missing"}")`);
         if (!portOk) failedFields.push(`Port Code (Books "${bPortNorm || "Missing"}" vs Portal "${pPortNorm || "Missing"}")`);
         if (!taxableOk) failedFields.push(`Taxable/Assessable diff ₹${signedDispTaxableDiff} (Books ₹${Math.abs(txval).toFixed(2)} vs Portal ₹${Math.abs(pTaxable).toFixed(2)})`);
         if (!gstOk) failedFields.push(`GST/IGST diff ₹${signedDispTaxDiff}${headSwap ? " [IGST vs CGST+SGST swap]" : ""} (Books ₹${Math.abs(bTax).toFixed(2)} vs Portal ₹${Math.abs(pTax).toFixed(2)})`);
@@ -719,7 +728,7 @@ export function buildGstReconReport(input: {
           } else {
             bucket = "RECONCILED";
             mismatchCategory = "MATCHED";
-            reason = `BOE Reconciled ✓ (5/5: BOE ${bBoeNo} · Date ${bBoeDateNorm} · Port ${bPortNorm} · Taxable & IGST matched)`;
+            reason = `BOE Reconciled ✓ (5/5: BOE ${bBoeNo} · Date ${formatDateDdMmYy(bBoeDateNorm)} · Port ${bPortNorm} · Taxable & IGST matched)`;
           }
         } else if (!boeNoOk || !boeDateOk || !portOk) {
           bucket = !bBoeNo || !bBoeDateNorm || !bPortNorm || !pBoeDateNorm || !pPortNorm ? "UNCERTAIN" : "MISMATCHED";
@@ -741,21 +750,11 @@ export function buildGstReconReport(input: {
         bucket = "UNCERTAIN";
         mismatchCategory = /boe/i.test(uncertainReason) ? "MISSING_BOE" : "GSTIN_MISMATCH";
         actionHint = "Click Fix to update BOE No., GSTIN, or Place of Supply (or mark Excluded).";
-      } else if (matchMode === "INV_ONLY_GSTIN_DIFF") {
-        bucket = "MASTER_CONFLICT";
-        mismatchCategory = "GSTIN_MISMATCH";
-        reason = `GSTIN Mismatch: Books (${g || "BLANK"}) vs Portal (${matchedPortal.ctin}) — Invoice No. & amounts match`;
-        actionHint = "Verify & correct Party GSTIN on voucher or Party Master.";
       } else if (hasMasterConflict) {
         bucket = "MASTER_CONFLICT";
         mismatchCategory = "GSTIN_MISMATCH";
         reason = `Voucher GSTIN (${g}) mismatches Party Master (${masterGstin})`;
         actionHint = "Update Party Master GSTIN or correct GSTIN on this voucher.";
-      } else if (matchMode === "GSTIN_ONLY_INV_DIFF") {
-        bucket = "MISMATCHED";
-        mismatchCategory = "INVOICE_NO_MISMATCH";
-        reason = `GSTIN Matched ✓ — Invoice No. differs (Books: "${invNo}" vs Portal: "${matchedPortal.inum}")`;
-        actionHint = "Update Supplier Invoice No. on voucher to match Portal (or verify FY prefix / slash / leading zeros).";
       } else if (portalPeriod && postingPeriod && portalPeriod !== postingPeriod) {
         bucket = "PERIOD_MISMATCH";
         mismatchCategory = "PERIOD_MISMATCH";
@@ -825,14 +824,18 @@ export function buildGstReconReport(input: {
           return ps === "IMPG" || ps === "IMPGSEZ";
         });
         reason = hasImpgPortal
-          ? `Import BOE ${v.bill_of_entry_no || "—"} (Date ${bBoeDateNorm || "—"}, Port ${bPortNorm || "—"}) not found in Portal IMPG records`
+          ? `Import BOE ${v.bill_of_entry_no || "—"} (Date ${bBoeDateNorm ? formatDateDdMmYy(bBoeDateNorm) : "—"}, Port ${bPortNorm || "—"}) not found in Portal IMPG records`
           : `No IMPG portal records synced for this period (other sections are loaded)`;
         actionHint = hasImpgPortal
           ? "Verify BOE No., BOE Date & Port Code on voucher against the ICEGATE / GSTR-2B IMPG tab."
           : "Sync GSTR-2B / ICEGATE IMPG records for this month via 'Import API' or 'Import JSON'.";
       } else {
-        reason = "Not found on GST Portal (supplier has not filed or invoice no. differs)";
-        actionHint = "Verify supplier invoice no./FY format & GSTIN, or ask supplier to file/amend in GSTR-1.";
+        reason = vIsCdn
+          ? "Available Only in Books (GSTIN + Credit/Debit Note No. not found on Portal)"
+          : "Available Only in Books (GSTIN + Bill No. not found on Portal)";
+        actionHint = possibleAltHint || (vIsCdn
+          ? "Verify Party GSTIN & Credit/Debit Note No., or ask counterparty to report it."
+          : "Verify supplier GSTIN & Invoice No., or ask supplier to file/amend in GSTR-1.");
       }
     }
 
@@ -938,7 +941,12 @@ export function buildGstReconReport(input: {
         portalTotal: pTot,
         varianceTax: Number((-pTax).toFixed(2)),
         mismatchCategory: "ONLY_PORTAL",
-        reason: "Present on GST Portal, missing in Accounting Books",
+        reason:
+          secCode === "IMPG" || secCode === "IMPGSEZ"
+            ? "Available Only on Portal (BOE No. + Date not found in Import Purchase Books)"
+            : secCode === "CDNR" || secCode === "CDNUR" || secCode === "CDNR_RCM"
+              ? "Available Only on Portal (GSTIN + Credit/Debit Note No. not found in Books)"
+              : "Available Only on Portal (GSTIN + Bill No. not found in Accounting Books)",
         actionHint:
           secCode === "IMPG" || secCode === "IMPGSEZ"
             ? "Verify BOE No. on Import Purchase entry or record the missing BOE voucher."

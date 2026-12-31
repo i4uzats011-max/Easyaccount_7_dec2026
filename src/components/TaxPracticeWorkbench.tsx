@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import {
   Bell,
   BookOpen,
@@ -727,7 +728,7 @@ export function TaxPracticeWorkbench({
                     <td className="py-1.5 px-2"><span className="font-bold">{ep.clientName}</span> <span className="font-mono text-slate-500">{ep.panMasked}</span></td>
                     <td className="py-1.5 px-2 font-mono font-bold text-[#4c3cce]">{ep.section}</td>
                     <td className="py-1.5 px-2 font-mono">{ep.din || "—"}</td>
-                    <td className="py-1.5 px-2 font-mono">{ep.dueDate || "—"}</td>
+                    <td className="py-1.5 px-2 font-mono whitespace-nowrap">{formatDateDdMmYy(ep.dueDate, "—")}</td>
                     <td className="py-1.5 px-2"><span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">{ep.status}</span></td>
                     <td className="py-1.5 px-2 text-right"><button type="button" onClick={() => void deleteEProc(ep.id)} aria-label="Delete notice" className="text-slate-400 hover:text-rose-600"><Trash2 className="h-3.5 w-3.5" /></button></td>
                   </tr>

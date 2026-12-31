@@ -14,18 +14,34 @@ import {
   getUnifiedMlHealth,
   runUnifiedOrchestrateInsight,
 } from "@/lib/unified-ml-client";
+import { buildLiveMlWorkflowSnapshot } from "@/lib/ml-workflow-hub";
 
-export async function GET() {
+const ORCH_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function GET(request: Request) {
   await connection();
   const user = await requireSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   await ensureErpSchemaReady();
+  const url = new URL(request.url);
+  const tenantId = url.searchParams.get("tenantId") || "";
+  const entityId = url.searchParams.get("entityId") || "";
+  const fy = url.searchParams.get("fy") || undefined;
+
+  let workflowHub = null;
+  if (tenantId && ORCH_UUID_RE.test(tenantId)) {
+    const access = await ensureTenantAccess(tenantId, user.id, user.email);
+    if (!access) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    const scopedEntity = access.permissions.entityId || (entityId && entityId !== "ALL" && ORCH_UUID_RE.test(entityId) ? entityId : null);
+    workflowHub = await buildLiveMlWorkflowSnapshot({ tenantId, entityId: scopedEntity, fy }).catch(() => null);
+  }
+
   const [models, unifiedMlStack] = await Promise.all([
     ensureMlModelsSeeded(),
     getUnifiedMlHealth(),
   ]);
-  return NextResponse.json({ models, unifiedMlStack });
+  return NextResponse.json({ models, unifiedMlStack, workflowHub });
 }
 
 export async function POST(request: Request) {
@@ -36,6 +52,8 @@ export async function POST(request: Request) {
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   if (body.action === "retrain") {
+    let scopedTenantId: string | undefined;
+    let scopedEntityId: string | null = null;
     if (typeof body.tenantId === "string" && body.tenantId.length > 0) {
       if (!UUID_RE.test(body.tenantId)) {
         return NextResponse.json({ error: "Valid tenantId UUID required" }, { status: 400 });
@@ -44,6 +62,8 @@ export async function POST(request: Request) {
       if (!access || access.role !== "MASTER_ADMIN") {
         return NextResponse.json({ error: "Master Admin role required to retrain central ML models." }, { status: 403 });
       }
+      scopedTenantId = body.tenantId;
+      scopedEntityId = access.permissions.entityId || (typeof body.entityId === "string" && body.entityId !== "ALL" && UUID_RE.test(body.entityId) ? body.entityId : null);
     } else {
       const ownsAny = await db
         .select({ id: tenants.id })
@@ -68,7 +88,7 @@ export async function POST(request: Request) {
       }
     }
     const [result, unifiedMlStack] = await Promise.all([
-      runCentralModelRetraining("manual_ui_sync"),
+      runCentralModelRetraining("manual_ui_sync", scopedTenantId ? { tenantId: scopedTenantId, entityId: scopedEntityId } : undefined),
       getUnifiedMlHealth(),
     ]);
     return NextResponse.json({ ...result, unifiedMlStack });

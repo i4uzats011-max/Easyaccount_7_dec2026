@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import {
   AlertTriangle,
   ArrowDownLeft,
@@ -1398,7 +1399,7 @@ export function BankStatementImportWizard({
                     )}
                     {(meta.periodFrom || meta.periodTo) && (
                       <span className="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 font-mono">
-                        Period: {meta.periodFrom || "?"} to {meta.periodTo || "?"}
+                        Period: {meta.periodFrom ? formatDateDdMmYy(meta.periodFrom) : "?"} to {meta.periodTo ? formatDateDdMmYy(meta.periodTo) : "?"}
                       </span>
                     )}
                     {meta.openingBalance !== null && (
@@ -2092,11 +2093,11 @@ export function BankStatementImportWizard({
                             )}
                             {row.possibleDuplicate && (
                               <span
-                                title={`Already entered: ${row.possibleDuplicate.voucherType} ${row.possibleDuplicate.voucherNumber} (${row.possibleDuplicate.postingDate}) ₹${fmtInr(row.possibleDuplicate.amount)}`}
+                                title={`Already entered: ${row.possibleDuplicate.voucherType} ${row.possibleDuplicate.voucherNumber} (${formatDateDdMmYy(row.possibleDuplicate.postingDate)}) ₹${fmtInr(row.possibleDuplicate.amount)}`}
                                 className="inline-flex items-center gap-1 rounded border border-rose-600 bg-rose-600 px-2 py-0.5 font-extrabold text-white"
                               >
                                 <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
-                                ALREADY ENTERED: {row.possibleDuplicate.voucherNumber} ({row.possibleDuplicate.postingDate})
+                                ALREADY ENTERED: {row.possibleDuplicate.voucherNumber} ({formatDateDdMmYy(row.possibleDuplicate.postingDate)})
                               </span>
                             )}
                             {(auditByRowKey.get(row.rowKey)?.issues ?? [])

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import { ExternalLink, Filter, MapPin, Newspaper, RefreshCw, Search, X } from "lucide-react";
 
 interface NewsItem {
@@ -321,7 +322,7 @@ export function RegulatoryNewsPanel({
                 )}
               </div>
               <div className="flex items-center justify-between text-[9px] text-slate-400 pt-1.5 border-t border-slate-100">
-                <span>{it.pubDate && Number.isFinite(Date.parse(it.pubDate)) ? new Date(it.pubDate).toLocaleDateString("en-IN") : ""}</span>
+                <span>{it.pubDate && Number.isFinite(Date.parse(it.pubDate)) ? formatDateDdMmYy(it.pubDate) : ""}</span>
                 <span className="inline-flex items-center gap-0.5 font-semibold text-[#4c3cce]">
                   Read <ExternalLink className="h-2.5 w-2.5" />
                 </span>

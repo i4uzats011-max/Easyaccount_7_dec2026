@@ -57,7 +57,12 @@ export interface NormalizedVoucherDraft {
   toPincode?: string;
   distanceKm?: number;
   transporterId?: string;
+  transporterName?: string;
+  transMode?: string;
   vehicleNo?: string;
+  ewayBillNo?: string;
+  ewayDate?: string;
+  ewayValidUntil?: string;
   totalForex: number;
   totalBasicInr: number;
   totalAssessableInr: number;
@@ -295,9 +300,16 @@ export function parseEwayBillJsonText(rawText: string): NormalizedVoucherDraft[]
       OthValue?: number;
       totInvValue?: number;
       transDistance?: number | string;
+      transMode?: string | number;
       transporterId?: string;
       transporterName?: string;
       vehicleNo?: string;
+      ewbNo?: string | number;
+      ewayBillNo?: string | number;
+      ewbDate?: string;
+      ewayDate?: string;
+      validUpto?: string;
+      ewayValidUntil?: string;
       itemList?: Array<{
         productName?: string;
         productDesc?: string;
@@ -372,7 +384,23 @@ export function parseEwayBillJsonText(rawText: string): NormalizedVoucherDraft[]
       toPincode: b.toPincode ? String(b.toPincode) : undefined,
       distanceKm: b.transDistance ? Number(b.transDistance) : undefined,
       transporterId: b.transporterId || undefined,
+      transporterName: b.transporterName || undefined,
+      transMode:
+        b.transMode === "1" || b.transMode === 1
+          ? "Road"
+          : b.transMode === "2" || b.transMode === 2
+            ? "Rail"
+            : b.transMode === "3" || b.transMode === 3
+              ? "Air"
+              : b.transMode === "4" || b.transMode === 4
+                ? "Ship"
+                : b.transMode
+                  ? String(b.transMode)
+                  : undefined,
       vehicleNo: b.vehicleNo || undefined,
+      ewayBillNo: b.ewbNo || b.ewayBillNo ? String(b.ewbNo || b.ewayBillNo).replace(/\D/g, "").slice(0, 12) : undefined,
+      ewayDate: b.ewbDate || b.ewayDate ? normalizeSheetDate(b.ewbDate || b.ewayDate) : undefined,
+      ewayValidUntil: b.validUpto || b.ewayValidUntil ? String(b.validUpto || b.ewayValidUntil).trim() : undefined,
       totalForex: 0,
       totalBasicInr: 0,
       totalAssessableInr: 0,

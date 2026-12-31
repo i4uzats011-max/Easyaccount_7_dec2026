@@ -906,10 +906,16 @@ export async function POST(request: Request) {
         effectiveApiKey
       );
       const errInfo = parseNicGspError(res.data, res.status);
+      const rec = (res.data && typeof res.data === "object" ? res.data : {}) as Record<string, unknown>;
+      const inner = rec.data && typeof rec.data === "object" ? (rec.data as Record<string, unknown>) : rec;
+      const validUpto = String(inner.valid_upto ?? inner.validUpto ?? inner.vehUpdDate ?? "").trim();
       return NextResponse.json(
         {
           action: body.action,
           usedSavedCredentials,
+          ewayBillNo: ewaybillNo,
+          vehicleNo,
+          ewayValidUntil: validUpto || undefined,
           gspResponse: res.data,
           status: res.status,
           needsCredentials: !res.ok && errInfo.needsCredentials,
@@ -2284,8 +2290,19 @@ export async function POST(request: Request) {
               test_mode: testMode,
             };
       const res = await callGstinApi(ep, "POST", reqBody, effectiveApiKey);
+      const norm = extractEinvoiceFromResponse(res.data);
       return NextResponse.json(
-        { action: body.action, usedSavedCredentials, gspResponse: res.data, status: res.status },
+        {
+          action: body.action,
+          usedSavedCredentials,
+          irnNo: norm.irn || undefined,
+          ackNo: norm.ackNo || undefined,
+          ackDt: norm.ackDt || undefined,
+          signedQr: norm.signedQr || undefined,
+          ewbNo: norm.ewbNo || undefined,
+          gspResponse: res.data,
+          status: res.status,
+        },
         { status: res.ok || testMode ? 200 : res.status }
       );
     }
@@ -2803,7 +2820,9 @@ export async function POST(request: Request) {
             act === "ewaybill_details" ||
             act === "ewaybill_lookup" ||
             act === "ewaybill_from_irn" ||
-            act === "ewaybill_extend"
+            act === "ewaybill_extend" ||
+            act === "ewaybill_update_vehicle" ||
+            act === "ewaybill_cancel"
           ) {
             const okVch = await persistVoucherEinvoiceOrEwbToDb({
               tenantId: loadedTenantId,
@@ -2811,8 +2830,27 @@ export async function POST(request: Request) {
               voucherId: typeof body.voucherId === "string" ? body.voucherId : undefined,
               ewayBillNo: typeof resJson.ewayBillNo === "string" ? resJson.ewayBillNo : undefined,
               ewayDate: typeof resJson.ewayDate === "string" ? resJson.ewayDate : undefined,
-              ewayValidUntil: typeof resJson.ewayValidUntil === "string" ? resJson.ewayValidUntil : undefined,
+              ewayValidUntil:
+                act === "ewaybill_cancel"
+                  ? `CANCELLED${typeof resJson.cancelDate === "string" && resJson.cancelDate ? ` (${resJson.cancelDate})` : ""}`
+                  : typeof resJson.ewayValidUntil === "string"
+                    ? resJson.ewayValidUntil
+                    : undefined,
               ewayQrPayload: typeof resJson.ewayQrPayload === "string" ? resJson.ewayQrPayload : undefined,
+              ...(act === "ewaybill_update_vehicle"
+                ? {
+                    vehicleNo: typeof resJson.vehicleNo === "string" ? resJson.vehicleNo : undefined,
+                    ewayPartBUpdated: true,
+                  }
+                : {}),
+            });
+            dbSaved = { persisted: true, voucherUpdated: okVch, table: "gst_portal_api_snapshots" };
+          } else if (act === "einvoice_cancel") {
+            const okVch = await persistVoucherEinvoiceOrEwbToDb({
+              tenantId: loadedTenantId,
+              entityId: loadedEntityId,
+              voucherId: typeof body.voucherId === "string" ? body.voucherId : undefined,
+              irnStatus: "CNL",
             });
             dbSaved = { persisted: true, voucherUpdated: okVch, table: "gst_portal_api_snapshots" };
           } else if (act === "einvoice_generate" || act === "einvoice_details" || act === "einvoice_by_document") {

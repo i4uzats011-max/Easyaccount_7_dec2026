@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -433,7 +434,7 @@ export function DualAnomalyMonitorPanel({
                           {rec.severity}
                         </span>
                         <span>{rec.companyCode} • {rec.voucherNumber} ({rec.voucherType})</span>
-                        <span className="font-normal text-slate-500">{rec.postingDate}</span>
+                        <span className="font-normal text-slate-500">{formatDateDdMmYy(rec.postingDate)}</span>
                         {rec.partyName && <span className="text-[#4c3cce]">— {rec.partyName}</span>}
                       </div>
                       <div className="text-[11px] text-slate-700">{rec.summary}</div>

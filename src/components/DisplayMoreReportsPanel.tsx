@@ -46,6 +46,7 @@ import { VoucherAlterationModal } from "./VoucherAlterationModal";
 import { UniversalReportDrilldownModal, type DrilldownTarget } from "./UniversalReportDrilldownModal";
 import { QuickReportsHome, type QuickReportMode } from "./QuickReportsHome";
 import { downloadTabularReportPdf } from "@/lib/ledger-pdf";
+import { formatDateDdMmYy } from "@/lib/date-format";
 
 const QUICK_MODE_IDS = new Set<string>([
   "reports_home",
@@ -193,6 +194,20 @@ export function DisplayMoreReportsPanel({
     onChangePeriod?.(nextFrom, nextTo);
   };
   const [search, setSearch] = useState("");
+  const [liveRegHits, setLiveRegHits] = useState<Array<{
+    id: string;
+    voucher_number: string;
+    voucher_type: string;
+    posting_date: string;
+    party_name: string;
+    party_gstin?: string;
+    supplier_invoice_no?: string;
+    bill_of_entry_no?: string;
+    eway_bill_no?: string;
+    total_amount: string | number;
+    status: string;
+  }>>([]);
+  const [liveRegSearching, setLiveRegSearching] = useState(false);
   const [entityScopeIds, setEntityScopeIds] = useState<string[]>(
     selectedEntityId && selectedEntityId !== "ALL" ? [selectedEntityId] : []
   );
@@ -240,6 +255,7 @@ export function DisplayMoreReportsPanel({
     window.addEventListener("keydown", onKey, { capture: true });
     return () => window.removeEventListener("keydown", onKey, { capture: true });
   }, [showF12Config, showLawDrawer]);
+
   const [lawDomainFilter, setLawDomainFilter] = useState<"ALL" | LawDomainId>("ALL");
   const [lawSearch, setLawSearch] = useState("");
   const [menuSearch, setMenuSearch] = useState("");
@@ -251,6 +267,76 @@ export function DisplayMoreReportsPanel({
   );
   const [openVoucherId, setOpenVoucherId] = useState<string | null>(null);
   const [openVoucherMode, setOpenVoucherMode] = useState<"view" | "alter">("view");
+
+  useEffect(() => {
+    if (showF12Config || showLawDrawer || showExchangeModal || drillTarget || openVoucherId) return;
+    if (activeId === "reports_home") return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      const tag = (document.activeElement?.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setActiveId("reports_home");
+      setApiModeOverride(null);
+      setVoucherTypeOverride(null);
+    };
+    window.addEventListener("keydown", onEsc, { capture: true });
+    return () => window.removeEventListener("keydown", onEsc, { capture: true });
+  }, [activeId, showF12Config, showLawDrawer, showExchangeModal, drillTarget, openVoucherId]);
+  const isRegisterView = activeId === "day_book" || activeId.startsWith("reg_");
+  const registerVoucherTypeMap: Record<string, string> = {
+    reg_sales: "SALES",
+    reg_purchase: "PURCHASE",
+    reg_credit_note: "CREDIT_NOTE",
+    reg_debit_note: "DEBIT_NOTE",
+    reg_journal: "JOURNAL",
+    reg_payment: "PAYMENT",
+    reg_receipt: "RECEIPT",
+    reg_contra: "CONTRA",
+    reg_cash_book: "",
+    day_book: "",
+  };
+  const activeRegVType = registerVoucherTypeMap[activeId] ?? "";
+
+  useEffect(() => {
+    const q = search.trim();
+    if (!isRegisterView || q.length < 2 || !tenantId) {
+      return;
+    }
+    let cancelled = false;
+    const t = window.setTimeout(() => {
+      setLiveRegSearching(true);
+      const qs = new URLSearchParams({
+        tenantId,
+        search: q,
+        limit: "60",
+      });
+      if (activeRegVType) qs.set("voucherType", activeRegVType);
+      if (entityScopeIds.length === 1) qs.set("entityId", entityScopeIds[0]);
+      if (fromDate) qs.set("from", fromDate);
+      if (toDate) qs.set("to", toDate);
+      fetch(`/api/accounting/vouchers?${qs.toString()}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((json) => {
+          if (cancelled) return;
+          setLiveRegHits(Array.isArray(json?.rows) ? json.rows : Array.isArray(json?.vouchers) ? json.vouchers : []);
+          setLiveRegSearching(false);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setLiveRegHits([]);
+            setLiveRegSearching(false);
+          }
+        });
+    }, 280);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [search, isRegisterView, tenantId, activeRegVType, entityScopeIds, fromDate, toDate]);
+
   useEffect(() => {
     if (!initialReportId) return;
     const target = REPORT_MENU.find((m) => m.id === initialReportId);
@@ -419,7 +505,7 @@ export function DisplayMoreReportsPanel({
           companyName: coName,
           gstin: coEnt?.gstin || null,
           reportTitle: activeEntry.label,
-          periodLabel: `${fromDate} to ${toDate}`,
+          periodLabel: `${formatDateDdMmYy(fromDate)} to ${formatDateDdMmYy(toDate)}`,
           headers: headers.map((h) => h.replace(/_/g, " ").toUpperCase()),
           rows: firstArray.map((r) =>
             headers.map((h) => {
@@ -436,7 +522,7 @@ export function DisplayMoreReportsPanel({
     }
     if (typeof window === "undefined") return;
     const prev = document.title;
-    document.title = `${coName} - ${activeEntry.label} (${fromDate} to ${toDate})`;
+    document.title = `${coName} - ${activeEntry.label} (${formatDateDdMmYy(fromDate)} to ${formatDateDdMmYy(toDate)})`;
     setPrintStamp(new Date().toLocaleString("en-IN"));
     window.print();
     setTimeout(() => { document.title = prev; }, 400);
@@ -464,7 +550,7 @@ export function DisplayMoreReportsPanel({
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setStatusMsg(`Exported Excel CSV for "${activeEntry.label}" (${fromDate} to ${toDate}).`);
+    setStatusMsg(`Exported Excel CSV for "${activeEntry.label}" (${formatDateDdMmYy(fromDate)} to ${formatDateDdMmYy(toDate)}).`);
   }
 
   function handleExportJson() {
@@ -490,7 +576,7 @@ export function DisplayMoreReportsPanel({
     if (entityScopeIds.length === 1) qs.set("entityId", entityScopeIds[0]);
     if (effectiveVoucherType && effectiveVoucherType !== "ALL") qs.set("voucherType", effectiveVoucherType);
     window.open(`/api/accounting/xml-export?${qs.toString()}`, "_blank");
-    setStatusMsg(`Downloading Tally-compatible XML (${effectiveVoucherType}, ${fromDate} → ${toDate}).`);
+    setStatusMsg(`Downloading Tally-compatible XML (${effectiveVoucherType}, ${formatDateDdMmYy(fromDate)} → ${formatDateDdMmYy(toDate)}).`);
   }
 
   const categories: Array<{ key: ReportNavEntry["category"]; label: string; icon: typeof BookOpen }> = [
@@ -512,7 +598,7 @@ export function DisplayMoreReportsPanel({
           <div>
             <h2 className="text-sm font-bold leading-tight">{activeEntry.label}</h2>
             <div className="text-[10px] text-slate-300 font-mono">
-              {activeEntry.subGroup} • Period: {fromDate} → {toDate} • Scope:{" "}
+              {activeEntry.subGroup} • Period: {formatDateDdMmYy(fromDate)} → {formatDateDdMmYy(toDate)} • Scope:{" "}
               {entityScopeIds.length === 0
                 ? `All ${entities.length} Company(ies)`
                 : entityScopeIds.length === 1
@@ -1074,19 +1160,30 @@ export function DisplayMoreReportsPanel({
               </button>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="w-full min-w-0 flex flex-wrap items-center gap-2 text-xs">
             <div className="relative flex-1 min-w-[200px]">
               <Filter className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2" />
               <input
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="F: Apply Filter — Search ledger, party, voucher, GSTIN, PAN, HSN, item..."
-                className="w-full rounded-lg border border-slate-300 pl-8 pr-7 py-1.5 text-xs"
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  setSearch(nextVal);
+                  if (nextVal.trim().length < 2) setLiveRegHits([]);
+                }}
+                placeholder={
+                  isRegisterView
+                    ? "Search ANY detail: party, bill#, BOE#, EWB#, GSTIN, PAN, HSN, item, ₹ amount, date, narration..."
+                    : "F: Apply Filter — Search ledger, party, voucher, GSTIN, PAN, HSN, item..."
+                }
+                className="w-full rounded-lg border border-slate-300 pl-8 pr-7 py-1.5 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-300"
               />
               {search && (
                 <button
                   type="button"
-                  onClick={() => setSearch("")}
+                  onClick={() => {
+                    setSearch("");
+                    setLiveRegHits([]);
+                  }}
                   title="Clear search"
                   className="absolute right-2 top-1.5 text-slate-400 hover:text-slate-700"
                 >
@@ -1108,13 +1205,87 @@ export function DisplayMoreReportsPanel({
             )}
           </div>
 
+          {/* Live Smart Fuzzy Search Hits across ALL Vouchers in this Register (even on Monthly Summary view!) */}
+          {isRegisterView && search.trim().length >= 2 && (
+            <div className="w-full min-w-0 rounded-xl border border-indigo-200 bg-indigo-50/35 overflow-hidden text-xs">
+              <div className="px-3 py-2 bg-indigo-50 border-b border-indigo-200 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-indigo-950">
+                  Matching {activeRegVType ? activeRegVType.replace(/_/g, " ") : "ALL"} Vouchers for &ldquo;{search.trim()}&rdquo;{" "}
+                  ({liveRegSearching ? "searching..." : `${liveRegHits.length} found`})
+                </span>
+                <span className="text-[10px] text-indigo-800">
+                  Matches: Party • GSTIN • Bill# • BOE# • EWB# • IRN • HSN • Item • ₹ Amount • Date • Narration (Fuzzy)
+                </span>
+              </div>
+              <div className="overflow-x-auto max-h-72">
+                <table className="w-full text-[11px] text-left">
+                  <thead className="bg-white text-[10px] uppercase text-slate-500 border-b sticky top-0">
+                    <tr>
+                      <th className="px-2.5 py-1.5">Voucher #</th>
+                      <th className="px-2.5 py-1.5">Date</th>
+                      <th className="px-2.5 py-1.5">Type</th>
+                      <th className="px-2.5 py-1.5">Party &amp; GSTIN</th>
+                      <th className="px-2.5 py-1.5">Bill / BOE / EWB</th>
+                      <th className="px-2.5 py-1.5 text-right">Amount ₹</th>
+                      <th className="px-2.5 py-1.5 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 bg-white">
+                    {liveRegSearching ? (
+                      <tr><td colSpan={7} className="px-3 py-4 text-center text-slate-500">Searching PostgreSQL fuzzy index...</td></tr>
+                    ) : liveRegHits.length === 0 ? (
+                      <tr><td colSpan={7} className="px-3 py-4 text-center text-slate-500">No vouchers matched &ldquo;{search.trim()}&rdquo; in this period. Try changing period to &ldquo;All Years&rdquo;.</td></tr>
+                    ) : (
+                      liveRegHits.map((v) => (
+                        <tr key={v.id} className="hover:bg-indigo-50/40">
+                          <td className="px-2.5 py-1.5 font-mono font-bold text-slate-900 whitespace-nowrap">{v.voucher_number}</td>
+                          <td className="px-2.5 py-1.5 font-mono whitespace-nowrap">{formatDateDdMmYy(v.posting_date)}</td>
+                          <td className="px-2.5 py-1.5 font-mono text-[10px] text-indigo-800 whitespace-nowrap">{v.voucher_type}</td>
+                          <td className="px-2.5 py-1.5">
+                            <div className="font-semibold text-slate-900 truncate max-w-[210px]">{v.party_name || "—"}</div>
+                            {v.party_gstin && <div className="font-mono text-[9.5px] text-slate-500">{v.party_gstin}</div>}
+                          </td>
+                          <td className="px-2.5 py-1.5 font-mono text-[10px] text-slate-700 whitespace-nowrap">
+                            {v.supplier_invoice_no ? `Bill: ${v.supplier_invoice_no}` : ""}
+                            {v.bill_of_entry_no ? `${v.supplier_invoice_no ? " • " : ""}BOE: ${v.bill_of_entry_no}` : ""}
+                            {v.eway_bill_no ? ` • EWB: ${v.eway_bill_no}` : ""}
+                            {!v.supplier_invoice_no && !v.bill_of_entry_no && !v.eway_bill_no ? "—" : ""}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono font-bold whitespace-nowrap">
+                            ₹{Number(v.total_amount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right whitespace-nowrap space-x-1">
+                            <button
+                              type="button"
+                              onClick={() => handleUnifiedOpenVoucher(v.id, "view")}
+                              className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-slate-100"
+                            >
+                              View
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleUnifiedOpenVoucher(v.id, "alter")}
+                              className="rounded border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-[#4c3cce] hover:bg-indigo-100"
+                            >
+                              Alter
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           {/* Print-Only Company Header */}
           <div className="hidden print:block border-b-2 border-slate-900 pb-2 mb-3">
             <div className="text-base font-extrabold text-slate-900">
               {(entityScopeIds.length === 1 ? entities.find((e) => e.id === entityScopeIds[0])?.name : "") || "All Consolidated Companies"} — {activeEntry.label}
             </div>
             <div className="text-[11px] text-slate-700">
-              Period: {fromDate} → {toDate}
+              Period: {formatDateDdMmYy(fromDate)} → {formatDateDdMmYy(toDate)}
               {entityScopeIds.length === 1 && entities.find((e) => e.id === entityScopeIds[0])?.gstin
                 ? ` • GSTIN: ${entities.find((e) => e.id === entityScopeIds[0])?.gstin}`
                 : ""}

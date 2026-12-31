@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import type { ReconAlterFieldKey, ReconAlterHighlight } from "@/lib/gst-recon-ml";
 import {
   AlertTriangle,
@@ -1372,7 +1373,7 @@ export function SalesInvoiceStudio({
       if (Number(src.payment_terms_days || 0) > 0) setPaymentTermsDays(String(src.payment_terms_days));
       setReferenceNo(`${src.voucher_number}`);
       setNarration(
-        `Converted from ${src.voucher_sub_type || src.voucher_type} #${src.voucher_number} (${src.posting_date})`
+        `Converted from ${src.voucher_sub_type || src.voucher_type} #${src.voucher_number} (${formatDateDdMmYy(src.posting_date)})`
       );
       if (srcInvLines.length > 0) {
         setRows(
@@ -1897,6 +1898,7 @@ export function SalesInvoiceStudio({
     }>;
     masterMatches: Array<{
       id: string;
+      entity_id?: string;
       name: string;
       sku: string;
       unit: string;
@@ -1904,7 +1906,32 @@ export function SalesInvoiceStudio({
       avg_cost: string;
       hsn_code: string;
       gst_rate: string;
+      stock_category_name?: string;
+      stock_group_name?: string;
     }>;
+    stockAvailability?: {
+      targetHsn: string;
+      targetHsn4: string;
+      targetCategory: string;
+      targetGroup: string;
+      godownBreakdown: Array<{ item_id: string; entity_name: string; godown_name: string; net_qty: number }>;
+      items: Array<{
+        id: string;
+        entity_id: string;
+        entity_name: string;
+        company_code: string;
+        name: string;
+        sku: string;
+        hsn_code: string;
+        stock_category_name: string;
+        stock_group_name: string;
+        unit: string;
+        qty_on_hand: number;
+        avg_cost: number;
+        gst_rate: number;
+        match_kind: "EXACT_ITEM" | "SAME_HSN" | "SAME_CATEGORY" | "SAME_GROUP";
+      }>;
+    };
   } | null>(null);
   const [liveItemHistLoading, setLiveItemHistLoading] = useState(false);
   const [entityHistoryModal, setEntityHistoryModal] = useState<{
@@ -1930,8 +1957,36 @@ export function SalesInvoiceStudio({
     }> | null
   >(null);
   const [liveEntityHistLoading, setLiveEntityHistLoading] = useState(false);
-  const [itemHistoryTab, setItemHistoryTab] = useState<"TXN" | "MASTER">("TXN");
-  const [entityHistoryTab, setEntityHistoryTab] = useState<"TXN" | "MASTER">("TXN");
+  const [liveEntityBalances, setLiveEntityBalances] = useState<{
+    targetGstin: string;
+    targetPan: string;
+    totalDr: number;
+    totalCr: number;
+    netBalance: number;
+    netType: "DR" | "CR";
+    items: Array<{
+      account_id: string;
+      entity_id: string;
+      entity_name: string;
+      company_code: string;
+      ledger_name: string;
+      match_basis: "GSTIN" | "PAN" | "NAME";
+      opening_balance: number;
+      opening_type: "DR" | "CR";
+      txn_count: number;
+      total_dr: number;
+      total_cr: number;
+      net_balance: number;
+      net_type: "DR" | "CR";
+      net_signed: number;
+      last_posting_date: string;
+    }>;
+  } | null>(null);
+  const [itemHistoryTab, setItemHistoryTab] = useState<"TXN" | "MASTER" | "STOCK">("TXN");
+  const [altHStockFilter, setAltHStockFilter] = useState<"ALL" | "EXACT" | "HSN" | "CATEGORY">("ALL");
+  const [altHInStockOnly, setAltHInStockOnly] = useState(false);
+  const [altHStockQuery, setAltHStockQuery] = useState("");
+  const [entityHistoryTab, setEntityHistoryTab] = useState<"TXN" | "MASTER" | "BALANCES">("TXN");
   type HsnHistoryApiEntry = {
     found: boolean;
     code: string;
@@ -2201,8 +2256,10 @@ export function SalesInvoiceStudio({
     }
     let cancelled = false;
     queueMicrotask(() => setLiveItemHistLoading(true));
+    const hintItem = inventoryItems.find((it) => it.name.trim().toLowerCase() === itemHistoryModalName.trim().toLowerCase());
+    const hintHsn = hintItem?.hsn_code ? `&hsnCode=${encodeURIComponent(hintItem.hsn_code)}` : "";
     fetch(
-      `/api/accounting/vouchers?tenantId=${encodeURIComponent(tenantId)}&historyKind=ITEM&historyName=${encodeURIComponent(itemHistoryModalName)}`
+      `/api/accounting/vouchers?tenantId=${encodeURIComponent(tenantId)}&historyKind=ITEM&historyName=${encodeURIComponent(itemHistoryModalName)}${hintHsn}`
     )
       .then((r) => (r.ok ? r.json() : null))
       .then((json) => {
@@ -2211,6 +2268,7 @@ export function SalesInvoiceStudio({
           setLiveItemHist({
             entries: json.entries,
             masterMatches: Array.isArray(json.masterMatches) ? json.masterMatches : [],
+            stockAvailability: json.stockAvailability || undefined,
           });
         }
         setLiveItemHistLoading(false);
@@ -2293,7 +2351,10 @@ export function SalesInvoiceStudio({
 
   useEffect(() => {
     if (!entityHistoryModal || !tenantId) {
-      queueMicrotask(() => setLiveEntityHist(null));
+      queueMicrotask(() => {
+        setLiveEntityHist(null);
+        setLiveEntityBalances(null);
+      });
       return;
     }
     let cancelled = false;
@@ -2310,6 +2371,11 @@ export function SalesInvoiceStudio({
         if (cancelled) return;
         if (json && Array.isArray(json.entries)) {
           setLiveEntityHist(json.entries);
+        }
+        if (json && json.companyBalances && Array.isArray(json.companyBalances.items)) {
+          setLiveEntityBalances(json.companyBalances);
+        } else {
+          setLiveEntityBalances(null);
         }
         setLiveEntityHistLoading(false);
       })
@@ -5449,11 +5515,25 @@ export function SalesInvoiceStudio({
   async function handleCreatePartyInline(e: React.FormEvent) {
     e.preventDefault();
     if (!currentEntity || !newPartyName.trim()) return;
+    const isEdit = Boolean(editingPartyId);
+    const cleanNewGstin = newPartyGstin.trim().toUpperCase();
+    if (!isEdit && cleanNewGstin.length === 15) {
+      const existingByGstin = parties.find(
+        (p) =>
+          p.entity_id === currentEntity.id &&
+          (p.gstin || "").trim().toUpperCase() === cleanNewGstin
+      );
+      if (existingByGstin) {
+        setModalError(
+          `GSTIN ${cleanNewGstin} already exists as "${existingByGstin.name}". Select the existing party instead of creating a duplicate.`
+        );
+        return;
+      }
+    }
     setBusy(true);
     setModalError(null);
     onError(null);
     try {
-      const isEdit = Boolean(editingPartyId);
       const res = await fetch("/api/accounting/parties", {
         method: isEdit ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
@@ -6133,7 +6213,7 @@ export function SalesInvoiceStudio({
       const json = await res.json();
       if (
         res.status === 409 &&
-        json.code === "DUPLICATE_PARTY_BILL_DIFF_DATE" &&
+        String(json.code || "").startsWith("DUPLICATE_") &&
         json.allowOverride === true &&
         !allowDuplicateBillDiffDate
       ) {
@@ -6822,7 +6902,7 @@ export function SalesInvoiceStudio({
       const json = await res.json();
       if (
         res.status === 409 &&
-        json.code === "DUPLICATE_PARTY_BILL_DIFF_DATE" &&
+        String(json.code || "").startsWith("DUPLICATE_") &&
         json.allowOverride === true &&
         !allowDuplicateBillDiffDate
       ) {
@@ -7036,7 +7116,7 @@ export function SalesInvoiceStudio({
           title: `Voucher ${createdVoucher.voucher_number} Saved Successfully ✓`,
           subtitle: `Posted to Double-Entry Ledger & Stock Register for ${partyName || "Walk-in Party"}.`,
           details: [
-            `Voucher Date: ${postingDate} • Grand Total: ${activeCurrency.symbol}${formatInr(computed.grandTotal)}`,
+            `Voucher Date: ${formatDateDdMmYy(postingDate)} • Grand Total: ${activeCurrency.symbol}${formatInr(computed.grandTotal)}`,
             `GST Total: ${activeCurrency.symbol}${formatInr(computed.invoiceGstTotal)} • Items: ${computed.rowDetails.filter((r) => !isBlankItemRow(r)).length}`,
           ],
           primaryLabel: "Next Window: Preview & Print PDF Invoice →",
@@ -8401,7 +8481,7 @@ export function SalesInvoiceStudio({
       setScannedEwayBillNo(inv.ewayBillNo.trim());
       setShowTransportBox(true);
     }
-    const invLogistics = inv as typeof inv & { ewayDate?: string; ewayValidUntil?: string; transporterName?: string; transporterId?: string; distanceKm?: number };
+    const invLogistics = inv as typeof inv & { ewayDate?: string; ewayValidUntil?: string; transporterName?: string; transporterId?: string; transMode?: string; distanceKm?: number };
     if (invLogistics.ewayDate) {
       setScannedEwayDate(invLogistics.ewayDate.trim());
       setShowTransportBox(true);
@@ -8412,6 +8492,9 @@ export function SalesInvoiceStudio({
       setShowTransportBox(true);
     }
     if (invLogistics.transporterId) setEwbTransporterId(invLogistics.transporterId.trim().toUpperCase());
+    if (invLogistics.transMode && /^(1|2|3|4)$/.test(invLogistics.transMode)) {
+      setEwbTransMode(invLogistics.transMode as "1" | "2" | "3" | "4");
+    }
     if (invLogistics.distanceKm && invLogistics.distanceKm > 0) setEwbDistanceKm(String(Math.round(invLogistics.distanceKm)));
     if (inv.irnNo) setScannedIrnNo(inv.irnNo.trim());
     if (inv.irnAckNo) setScannedIrnAckNo(inv.irnAckNo.trim());
@@ -10351,6 +10434,7 @@ export function SalesInvoiceStudio({
         body: JSON.stringify({
           action: "einvoice_generate",
           entityId: currentEntity.id,
+          ...(savedInvoice?.id || alteringVoucher?.id ? { voucherId: savedInvoice?.id || alteringVoucher?.id } : {}),
           testMode: isTest,
           supTyp,
           isRcm: isRcmInvoice,
@@ -11734,7 +11818,31 @@ export function SalesInvoiceStudio({
               ))}
             </div>
           )}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {!selectedPartyId && partyName.trim() && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingPartyId(null);
+                  setNewPartyName(partyName.trim());
+                  setNewPartyGstin(partyGstin.trim().toUpperCase());
+                  setNewPartyGstRegType(partyGstin.trim().length === 15 ? "Regular" : "Unregistered");
+                  setShowNewPartyModal(true);
+                }}
+                className="rounded border border-amber-400 bg-amber-100 hover:bg-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-950"
+                title="Party not matched in DB — click to create now with pre-filled Name & GSTIN"
+              >
+                + Create Party
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowNewStockItemModal(true)}
+              className="rounded border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-[#4c3cce]"
+              title="Quick-create an unmatched Stock Item directly from import review"
+            >
+              + Create Item
+            </button>
             <select
               value={attachDestination}
               onChange={(e) => setAttachDestination(e.target.value as typeof attachDestination)}
@@ -14165,7 +14273,7 @@ export function SalesInvoiceStudio({
                   />
                   {duplicateVoucherNoMatch && (
                     <div className="mt-0.5 text-[10px] font-bold text-rose-700">
-                      Blocked Duplicate! {voucherType.replace(/_/g, " ")} #{duplicateVoucherNoMatch.voucher_number} already exists on {duplicateVoucherNoMatch.posting_date}.
+                      Blocked Duplicate! {voucherType.replace(/_/g, " ")} #{duplicateVoucherNoMatch.voucher_number} already exists on {formatDateDdMmYy(duplicateVoucherNoMatch.posting_date)}.
                     </div>
                   )}
                 </div>
@@ -14303,8 +14411,8 @@ export function SalesInvoiceStudio({
                     {duplicatePartyBillVoucher && (
                       <div className={`mt-0.5 text-[10px] font-semibold ${duplicatePartyBillIsExactDate ? "text-rose-700" : "text-amber-800"}`}>
                         {duplicatePartyBillIsExactDate
-                          ? `Blocked! Same Party + Invoice No. + Date already on ${duplicatePartyBillVoucher.voucher_type} ${duplicatePartyBillVoucher.voucher_number} (${duplicatePartyBillVoucher.supplier_invoice_date || duplicatePartyBillVoucher.posting_date}).`
-                          : `Already Entered! Same Party + Invoice No. exists on ${duplicatePartyBillVoucher.voucher_type} ${duplicatePartyBillVoucher.voucher_number} (${duplicatePartyBillVoucher.supplier_invoice_date || duplicatePartyBillVoucher.posting_date}). Save will ask confirmation.`}
+                          ? `Blocked! Same Party + Invoice No. + Date already on ${duplicatePartyBillVoucher.voucher_type} ${duplicatePartyBillVoucher.voucher_number} (${formatDateDdMmYy(duplicatePartyBillVoucher.supplier_invoice_date || duplicatePartyBillVoucher.posting_date)}).`
+                          : `Already Entered! Same Party + Invoice No. exists on ${duplicatePartyBillVoucher.voucher_type} ${duplicatePartyBillVoucher.voucher_number} (${formatDateDdMmYy(duplicatePartyBillVoucher.supplier_invoice_date || duplicatePartyBillVoucher.posting_date)}). Save will ask confirmation.`}
                       </div>
                     )}
                     {!duplicatePartyBillVoucher && partyBillFormatHint && (
@@ -16300,7 +16408,7 @@ export function SalesInvoiceStudio({
                               }`}
                               title={
                                 hasHsnRateMismatch && hsnInfo
-                                  ? `User override (${r.gstPct}%) differs from HSN ${hsnInfo.matchedCode} rate (${hsnInfo.gstRate}% w.e.f. ${hsnInfo.effectiveFrom}). Click to edit.`
+                                  ? `User override (${r.gstPct}%) differs from HSN ${hsnInfo.matchedCode} rate (${hsnInfo.gstRate}% w.e.f. ${formatDateDdMmYy(hsnInfo.effectiveFrom)}). Click to edit.`
                                   : "Click to edit GST % & Tax Ledger"
                               }
                             >
@@ -17102,6 +17210,38 @@ export function SalesInvoiceStudio({
                       <option value="3">3 - Air</option>
                       <option value="4">4 - Ship</option>
                     </select>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                    <input
+                      value={scannedEwayBillNo}
+                      onChange={(e) => setScannedEwayBillNo(e.target.value.replace(/[^0-9A-Za-z-]/g, "").slice(0, 20))}
+                      placeholder="E-Way Bill No. (12-digit)"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono"
+                    />
+                    <input
+                      value={scannedEwayDate}
+                      onChange={(e) => setScannedEwayDate(e.target.value)}
+                      placeholder="EWB Date (DD-MM-YY)"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono"
+                    />
+                    <input
+                      value={scannedEwayValidUntil}
+                      onChange={(e) => setScannedEwayValidUntil(e.target.value)}
+                      placeholder="EWB Valid Upto"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono"
+                    />
+                    <input
+                      value={ewbTransporterId}
+                      onChange={(e) => setEwbTransporterId(e.target.value.toUpperCase().slice(0, 15))}
+                      placeholder="Transporter ID / GSTIN"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono uppercase"
+                    />
+                    <input
+                      value={ewbTransporterName}
+                      onChange={(e) => setEwbTransporterName(e.target.value)}
+                      placeholder="Transporter Name"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5"
+                    />
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <input
@@ -18772,7 +18912,7 @@ export function SalesInvoiceStudio({
                             </span>
                           </div>
                           <div className={`text-[10px] font-mono truncate ${isHi ? "text-indigo-100" : "text-slate-500"}`}>
-                            {a.gl_code} • {a.sub_group}{a.isSibling ? "" : ` • Eff: ${a.effective_from || "Books Start"}`}
+                            {a.gl_code} • {a.sub_group}{a.isSibling ? "" : ` • Eff: ${a.effective_from ? formatDateDdMmYy(a.effective_from) : "Books Start"}`}
                           </div>
                         </button>
                         {!a.isSibling && (
@@ -20729,7 +20869,7 @@ export function SalesInvoiceStudio({
                           key={hi}
                           className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[9.5px] text-slate-800"
                         >
-                          {h.effectiveFrom || "—"}: <strong>{h.taxpayerType || "Regular"}</strong> /{" "}
+                          {h.effectiveFrom ? formatDateDdMmYy(h.effectiveFrom) : "—"}: <strong>{h.taxpayerType || "Regular"}</strong> /{" "}
                           <span className={/active/i.test(h.status) ? "text-emerald-700 font-bold" : "text-rose-700 font-bold"}>
                             {h.status || "Checked"}
                           </span>
@@ -21870,7 +22010,7 @@ export function SalesInvoiceStudio({
                             <div className="flex flex-wrap items-center justify-between gap-1">
                               <span className="font-bold text-slate-800">
                                 Official {itemModalHsnInfo.type} {itemModalHsnInfo.matchedCode} • {itemModalHsnInfo.gstRate}% GST
-                                <span className="ml-1 font-mono font-normal text-slate-600">(w.e.f. {itemModalHsnInfo.effectiveFrom})</span>
+                                <span className="ml-1 font-mono font-normal text-slate-600">(w.e.f. {formatDateDdMmYy(itemModalHsnInfo.effectiveFrom)})</span>
                               </span>
                               {itemModalHsnInfo.itemMatchStatus !== "NA" && (
                                 <span className={`rounded px-1.5 py-0.5 font-bold ${
@@ -21922,7 +22062,7 @@ export function SalesInvoiceStudio({
                                 <span className="font-sans font-bold text-slate-500 mr-1">Rate Timeline:</span>
                                 {itemModalHsnInfo.rateHistory.map((rh, ri) => (
                                   <span key={ri} className="mr-2">
-                                    <strong>{rh.effectiveFrom}</strong>: {rh.gstRate}%{ri < itemModalHsnInfo.rateHistory.length - 1 ? " →" : ""}
+                                    <strong>{formatDateDdMmYy(rh.effectiveFrom)}</strong>: {rh.gstRate}%{ri < itemModalHsnInfo.rateHistory.length - 1 ? " →" : ""}
                                   </span>
                                 ))}
                               </div>
@@ -24050,9 +24190,175 @@ export function SalesInvoiceStudio({
                 >
                   Master History ({entityMasterAudit.length})
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setEntityHistoryTab("BALANCES")}
+                  title="Party / Ledger closing balance & activity graph across all companies"
+                  className={`rounded-t-lg px-4 py-2 text-xs font-bold border-b-2 transition ${
+                    entityHistoryTab === "BALANCES"
+                      ? "border-emerald-600 bg-white text-emerald-800"
+                      : "border-transparent text-slate-600 hover:text-emerald-800"
+                  }`}
+                >
+                  Company Balances ({liveEntityBalances?.items.length ?? 0})
+                </button>
               </div>
               <div className="p-4 space-y-4 max-h-[75vh] overflow-y-auto">
-                {entityHistoryTab === "MASTER" ? (
+                {entityHistoryTab === "BALANCES" ? (() => {
+                  const cb = liveEntityBalances;
+                  const rowsBal = cb?.items || [];
+                  const maxAbsBal = Math.max(1, ...rowsBal.map((r) => r.net_balance));
+                  const drCos = rowsBal.filter((r) => r.net_type === "DR" && r.net_balance > 0).length;
+                  const crCos = rowsBal.filter((r) => r.net_type === "CR" && r.net_balance > 0).length;
+                  // Build Monthly Dr/Cr Activity mini-chart from loaded transactions
+                  const monthMap = new Map<string, { dr: number; cr: number }>();
+                  for (const tr of txRows) {
+                    const ym = String(tr.date || "").slice(0, 7);
+                    if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+                    const cur = monthMap.get(ym) || { dr: 0, cr: 0 };
+                    cur.dr += Number(tr.dr || 0);
+                    cur.cr += Number(tr.cr || 0);
+                    monthMap.set(ym, cur);
+                  }
+                  const monthSeries = Array.from(monthMap.entries())
+                    .sort((a, b) => a[0].localeCompare(b[0]))
+                    .slice(-8);
+                  const maxMonthAmt = Math.max(1, ...monthSeries.flatMap(([, v]) => [v.dr, v.cr]));
+                  return (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5">
+                          <div className="text-[10px] font-bold uppercase text-emerald-800">Total Dr (Across Cos)</div>
+                          <div className="text-base font-extrabold font-mono text-emerald-950">₹{formatInr(cb?.totalDr || 0)}</div>
+                          <div className="text-[10px] text-emerald-800">{drCos} compan{drCos === 1 ? "y" : "ies"} net Dr</div>
+                        </div>
+                        <div className="rounded-xl border border-rose-200 bg-rose-50 p-2.5">
+                          <div className="text-[10px] font-bold uppercase text-rose-800">Total Cr (Across Cos)</div>
+                          <div className="text-base font-extrabold font-mono text-rose-950">₹{formatInr(cb?.totalCr || 0)}</div>
+                          <div className="text-[10px] text-rose-800">{crCos} compan{crCos === 1 ? "y" : "ies"} net Cr</div>
+                        </div>
+                        <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-2.5">
+                          <div className="text-[10px] font-bold uppercase text-[#4c3cce]">Consolidated Net</div>
+                          <div className={`text-base font-extrabold font-mono ${cb?.netType === "CR" ? "text-rose-800" : "text-emerald-900"}`}>
+                            ₹{formatInr(cb?.netBalance || 0)} {cb?.netType || "DR"}
+                          </div>
+                          <div className="text-[10px] text-slate-600">{rowsBal.length} matched ledger(s)</div>
+                        </div>
+                        <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                          <div className="text-[10px] font-bold uppercase text-slate-600">Identity Keys</div>
+                          <div className="text-[11px] font-mono font-bold text-slate-900 truncate">{cb?.targetGstin || "No GSTIN"}</div>
+                          <div className="text-[10px] font-mono text-slate-600">PAN: {cb?.targetPan || "—"}</div>
+                        </div>
+                      </div>
+
+                      {rowsBal.length > 0 && (
+                        <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+                          <div className="text-[11px] font-bold text-slate-800 flex flex-wrap items-center justify-between gap-2">
+                            <span>Company-Wise Net Closing Balance Comparison</span>
+                            <span className="text-[10px] font-normal text-slate-500">Green = Dr (Receivable) • Rose = Cr (Payable)</span>
+                          </div>
+                          <div className="space-y-1.5">
+                            {rowsBal.slice(0, 12).map((r) => {
+                              const pct = Math.max(3, Math.round((r.net_balance / maxAbsBal) * 100));
+                              return (
+                                <div key={r.account_id} className="grid grid-cols-12 items-center gap-2 text-[11px]">
+                                  <div className="col-span-4 truncate font-semibold text-slate-800" title={`${r.entity_name} — ${r.ledger_name}`}>
+                                    {r.entity_name}
+                                  </div>
+                                  <div className="col-span-5 h-3.5 rounded-full bg-slate-100 overflow-hidden">
+                                    <div
+                                      className={`h-full rounded-full transition-all ${r.net_type === "CR" ? "bg-rose-500" : "bg-emerald-500"}`}
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                  <div className={`col-span-3 text-right font-mono font-bold whitespace-nowrap ${r.net_type === "CR" ? "text-rose-700" : "text-emerald-700"}`}>
+                                    ₹{formatInr(r.net_balance)} {r.net_type}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {monthSeries.length > 0 && (
+                        <div className="rounded-xl border border-indigo-200 bg-indigo-50/30 p-3 space-y-2">
+                          <div className="text-[11px] font-bold text-indigo-950 flex flex-wrap items-center justify-between gap-2">
+                            <span>Monthly Dr vs Cr Activity Trend (Last {monthSeries.length} Months)</span>
+                            <span className="text-[10px] font-normal text-slate-600">■ Emerald: Dr &nbsp; ■ Rose: Cr</span>
+                          </div>
+                          <div className="grid grid-cols-4 sm:grid-cols-8 gap-2 items-end h-28 pt-2">
+                            {monthSeries.map(([ym, v]) => {
+                              const drH = Math.max(v.dr > 0 ? 6 : 1, Math.round((v.dr / maxMonthAmt) * 80));
+                              const crH = Math.max(v.cr > 0 ? 6 : 1, Math.round((v.cr / maxMonthAmt) * 80));
+                              return (
+                                <div key={ym} className="flex flex-col items-center gap-1" title={`${ym}: Dr ₹${formatInr(v.dr)} / Cr ₹${formatInr(v.cr)}`}>
+                                  <div className="flex items-end gap-0.5 h-20">
+                                    <div className="w-2.5 rounded-t bg-emerald-500" style={{ height: `${drH}px` }} />
+                                    <div className="w-2.5 rounded-t bg-rose-500" style={{ height: `${crH}px` }} />
+                                  </div>
+                                  <span className="text-[9.5px] font-mono text-slate-600">{ym.slice(5)}/{ym.slice(2, 4)}</span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="rounded-xl border border-slate-200 overflow-hidden">
+                        <div className="max-h-72 overflow-auto">
+                          <table className="w-full text-[11px] text-left">
+                            <thead className="bg-slate-100 text-[10px] uppercase text-slate-600 border-b sticky top-0">
+                              <tr>
+                                <th className="px-2.5 py-2">Company / Branch</th>
+                                <th className="px-2.5 py-2">Match</th>
+                                <th className="px-2.5 py-2">Ledger Name</th>
+                                <th className="px-2.5 py-2 text-right">Txns</th>
+                                <th className="px-2.5 py-2 text-right">Opening ₹</th>
+                                <th className="px-2.5 py-2 text-right">Total Dr ₹</th>
+                                <th className="px-2.5 py-2 text-right">Total Cr ₹</th>
+                                <th className="px-2.5 py-2 text-right">Closing Bal</th>
+                                <th className="px-2.5 py-2">Last Date</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 bg-white">
+                              {liveEntityHistLoading ? (
+                                <tr><td colSpan={9} className="px-3 py-6 text-center text-slate-400">Calculating live balances across all companies...</td></tr>
+                              ) : rowsBal.length === 0 ? (
+                                <tr><td colSpan={9} className="px-3 py-6 text-center text-slate-500">No matching party/ledger records found across companies.</td></tr>
+                              ) : (
+                                rowsBal.map((r) => (
+                                  <tr key={r.account_id} className="hover:bg-slate-50">
+                                    <td className="px-2.5 py-1.5 font-semibold text-slate-900 whitespace-nowrap">
+                                      {r.entity_name}
+                                      {r.company_code && <span className="ml-1 text-[9.5px] font-mono text-slate-500">({r.company_code})</span>}
+                                    </td>
+                                    <td className="px-2.5 py-1.5">
+                                      <span className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                                        r.match_basis === "GSTIN" ? "bg-emerald-100 text-emerald-900" : r.match_basis === "PAN" ? "bg-indigo-100 text-indigo-900" : "bg-slate-100 text-slate-700"
+                                      }`}>
+                                        {r.match_basis}
+                                      </span>
+                                    </td>
+                                    <td className="px-2.5 py-1.5 font-medium text-slate-800">{r.ledger_name}</td>
+                                    <td className="px-2.5 py-1.5 text-right font-mono">{r.txn_count}</td>
+                                    <td className="px-2.5 py-1.5 text-right font-mono whitespace-nowrap">₹{formatInr(r.opening_balance)} {r.opening_type}</td>
+                                    <td className="px-2.5 py-1.5 text-right font-mono text-emerald-800 whitespace-nowrap">₹{formatInr(r.total_dr)}</td>
+                                    <td className="px-2.5 py-1.5 text-right font-mono text-rose-800 whitespace-nowrap">₹{formatInr(r.total_cr)}</td>
+                                    <td className={`px-2.5 py-1.5 text-right font-mono font-extrabold whitespace-nowrap ${r.net_type === "CR" ? "text-rose-700" : "text-emerald-700"}`}>
+                                      ₹{formatInr(r.net_balance)} {r.net_type}
+                                    </td>
+                                    <td className="px-2.5 py-1.5 font-mono text-[10px] whitespace-nowrap">{r.last_posting_date ? formatDateDdMmYy(r.last_posting_date) : "—"}</td>
+                                  </tr>
+                                ))
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })() : entityHistoryTab === "MASTER" ? (
                   <div className="space-y-4">
                     {partyMasterObj && (
                       <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-[11px]">
@@ -24429,9 +24735,220 @@ export function SalesInvoiceStudio({
                 >
                   Master History &amp; HSN {itemHistHsnInfo?.found ? `(${itemHistHsnInfo.itemMatchPct}% Match)` : ""}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setItemHistoryTab("STOCK")}
+                  title="Stock availability for this item, same HSN & same category across all companies"
+                  className={`rounded-t-lg px-4 py-2 text-xs font-bold border-b-2 transition ${
+                    itemHistoryTab === "STOCK"
+                      ? "border-emerald-600 bg-white text-emerald-800"
+                      : "border-transparent text-slate-600 hover:text-emerald-800"
+                  }`}
+                >
+                  Stock Availability ({liveItemHist?.stockAvailability?.items.length ?? 0})
+                </button>
               </div>
               <div className="p-4 space-y-4 max-h-[75vh] overflow-y-auto">
-                {itemHistoryTab === "MASTER" ? (
+                {itemHistoryTab === "STOCK" ? (() => {
+                  const sa = liveItemHist?.stockAvailability;
+                  const allRows = sa?.items || [];
+                  const exactRows = allRows.filter((r) => r.match_kind === "EXACT_ITEM");
+                  const hsnRows = allRows.filter((r) => r.match_kind === "SAME_HSN");
+                  const catRows = allRows.filter((r) => r.match_kind === "SAME_CATEGORY" || r.match_kind === "SAME_GROUP");
+                  const exactQtyTotal = Number(exactRows.reduce((s, r) => s + r.qty_on_hand, 0).toFixed(4));
+                  const exactCosWithStock = new Set(exactRows.filter((r) => r.qty_on_hand > 0).map((r) => r.entity_id)).size;
+                  const hsnInStock = hsnRows.filter((r) => r.qty_on_hand > 0).length;
+                  const catInStock = catRows.filter((r) => r.qty_on_hand > 0).length;
+                  const q = altHStockQuery.trim().toLowerCase();
+                  const visible = allRows.filter((r) => {
+                    if (altHStockFilter === "EXACT" && r.match_kind !== "EXACT_ITEM") return false;
+                    if (altHStockFilter === "HSN" && r.match_kind !== "SAME_HSN") return false;
+                    if (altHStockFilter === "CATEGORY" && r.match_kind !== "SAME_CATEGORY" && r.match_kind !== "SAME_GROUP") return false;
+                    if (altHInStockOnly && r.qty_on_hand <= 0) return false;
+                    if (q && !`${r.entity_name} ${r.name} ${r.sku} ${r.hsn_code} ${r.stock_category_name} ${r.stock_group_name}`.toLowerCase().includes(q)) return false;
+                    return true;
+                  });
+                  return (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5">
+                          <div className="text-[10px] font-bold uppercase text-emerald-800">Exact Item Total Stock</div>
+                          <div className={`text-base font-extrabold font-mono ${exactQtyTotal > 0 ? "text-emerald-900" : exactQtyTotal < 0 ? "text-rose-700" : "text-slate-600"}`}>
+                            {exactQtyTotal} {sanitizeUnitLabel(exactRows[0]?.unit) || "PCS"}
+                          </div>
+                          <div className="text-[10px] text-emerald-800">{exactCosWithStock} compan{exactCosWithStock === 1 ? "y" : "ies"} with stock &gt; 0</div>
+                        </div>
+                        <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-2.5">
+                          <div className="text-[10px] font-bold uppercase text-indigo-800">Same HSN ({sa?.targetHsn4 || "—"})</div>
+                          <div className="text-base font-extrabold font-mono text-indigo-950">{hsnInStock} / {hsnRows.length}</div>
+                          <div className="text-[10px] text-indigo-800">in-stock alternatives</div>
+                        </div>
+                        <div className="rounded-xl border border-sky-200 bg-sky-50 p-2.5">
+                          <div className="text-[10px] font-bold uppercase text-sky-800">Same Category / Group</div>
+                          <div className="text-base font-extrabold font-mono text-sky-950">{catInStock} / {catRows.length}</div>
+                          <div className="text-[10px] text-sky-800 truncate">{sa?.targetCategory || sa?.targetGroup || "—"}</div>
+                        </div>
+                        <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                          <div className="text-[10px] font-bold uppercase text-slate-600">Godowns Found</div>
+                          <div className="text-base font-extrabold font-mono text-slate-900">{sa?.godownBreakdown.length || 0}</div>
+                          <div className="text-[10px] text-slate-600">exact item locations</div>
+                        </div>
+                      </div>
+
+                      {sa && sa.items.length > 0 && (() => {
+                        const topChartRows = sa.items.slice(0, 10);
+                        const maxQty = Math.max(1, ...topChartRows.map((x) => Math.abs(x.qty_on_hand)));
+                        return (
+                          <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+                            <div className="text-[11px] font-bold text-slate-800 flex flex-wrap items-center justify-between gap-2">
+                              <span>Visual Stock Comparison (Exact + Same HSN / Category)</span>
+                              <span className="text-[10px] font-normal text-slate-500">Green = In Stock • Gray = 0 • Red = Negative</span>
+                            </div>
+                            <div className="space-y-1.5">
+                              {topChartRows.map((r) => {
+                                const wPct = r.qty_on_hand === 0 ? 2 : Math.max(4, Math.round((Math.abs(r.qty_on_hand) / maxQty) * 100));
+                                return (
+                                  <div key={`bar-${r.id}`} className="grid grid-cols-12 items-center gap-2 text-[10.5px]">
+                                    <div className="col-span-5 truncate text-slate-800" title={`${r.entity_name} — ${r.name}`}>
+                                      <strong className="text-slate-900">{r.entity_name}</strong> · {r.name}
+                                    </div>
+                                    <div className="col-span-5 h-3 rounded-full bg-slate-100 overflow-hidden">
+                                      <div
+                                        className={`h-full rounded-full ${r.qty_on_hand > 0 ? "bg-emerald-500" : r.qty_on_hand < 0 ? "bg-rose-500" : "bg-slate-300"}`}
+                                        style={{ width: `${wPct}%` }}
+                                      />
+                                    </div>
+                                    <div className={`col-span-2 text-right font-mono font-bold whitespace-nowrap ${r.qty_on_hand > 0 ? "text-emerald-700" : r.qty_on_hand < 0 ? "text-rose-700" : "text-slate-400"}`}>
+                                      {r.qty_on_hand}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })()}
+
+                      {sa && sa.godownBreakdown.length > 0 && (
+                        <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-2.5 flex flex-wrap items-center gap-2 text-[11px]">
+                          <span className="font-bold text-teal-950">Godown Breakdown:</span>
+                          {sa.godownBreakdown.map((g, gi) => (
+                            <span
+                              key={`${g.item_id}-${g.godown_name}-${gi}`}
+                              className={`rounded-md border px-2 py-0.5 font-mono font-semibold ${
+                                g.net_qty > 0
+                                  ? "border-emerald-300 bg-emerald-50 text-emerald-900"
+                                  : g.net_qty < 0
+                                    ? "border-rose-300 bg-rose-50 text-rose-900"
+                                    : "border-slate-200 bg-white text-slate-600"
+                              }`}
+                            >
+                              {g.entity_name} • {g.godown_name}: {g.net_qty}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {(
+                          [
+                            { id: "ALL", label: `All (${allRows.length})` },
+                            { id: "EXACT", label: `Exact Item (${exactRows.length})` },
+                            { id: "HSN", label: `Same HSN (${hsnRows.length})` },
+                            { id: "CATEGORY", label: `Category / Group (${catRows.length})` },
+                          ] as const
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setAltHStockFilter(f.id)}
+                            className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition ${
+                              altHStockFilter === f.id
+                                ? "border-[#4c3cce] bg-[#4c3cce] text-white"
+                                : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                        <label className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-900 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={altHInStockOnly}
+                            onChange={(e) => setAltHInStockOnly(e.target.checked)}
+                            className="accent-emerald-600"
+                          />
+                          In-Stock (&gt;0) Only
+                        </label>
+                        <input
+                          value={altHStockQuery}
+                          onChange={(e) => setAltHStockQuery(e.target.value)}
+                          placeholder="Filter company / item / HSN..."
+                          className="flex-1 min-w-[160px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px]"
+                        />
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200 overflow-hidden">
+                        <div className="max-h-72 overflow-auto">
+                          <table className="w-full text-[11px] text-left">
+                            <thead className="bg-slate-100 text-[10px] uppercase text-slate-600 border-b sticky top-0">
+                              <tr>
+                                <th className="px-2.5 py-2">Company / Branch</th>
+                                <th className="px-2.5 py-2">Match</th>
+                                <th className="px-2.5 py-2">Item &amp; SKU</th>
+                                <th className="px-2.5 py-2">HSN</th>
+                                <th className="px-2.5 py-2">Category / Group</th>
+                                <th className="px-2.5 py-2 text-right">Available Qty</th>
+                                <th className="px-2.5 py-2 text-right">Avg Cost ₹</th>
+                                <th className="px-2.5 py-2 text-right">GST %</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 bg-white">
+                              {liveItemHistLoading ? (
+                                <tr><td colSpan={8} className="px-3 py-6 text-center text-slate-400">Checking live stock across all companies...</td></tr>
+                              ) : visible.length === 0 ? (
+                                <tr><td colSpan={8} className="px-3 py-6 text-center text-slate-500">No matching stock items found for this filter.</td></tr>
+                              ) : (
+                                visible.map((r) => (
+                                  <tr key={r.id} className={r.qty_on_hand > 0 ? "hover:bg-emerald-50/40" : "hover:bg-slate-50"}>
+                                    <td className="px-2.5 py-1.5 font-semibold text-slate-900 whitespace-nowrap">
+                                      {r.entity_name}
+                                      {r.company_code && <span className="ml-1 text-[9.5px] font-mono text-slate-500">({r.company_code})</span>}
+                                    </td>
+                                    <td className="px-2.5 py-1.5">
+                                      <span className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                                        r.match_kind === "EXACT_ITEM"
+                                          ? "bg-emerald-100 text-emerald-900"
+                                          : r.match_kind === "SAME_HSN"
+                                            ? "bg-indigo-100 text-indigo-900"
+                                            : "bg-sky-100 text-sky-900"
+                                      }`}>
+                                        {r.match_kind === "EXACT_ITEM" ? "EXACT" : r.match_kind === "SAME_HSN" ? "HSN" : r.match_kind === "SAME_CATEGORY" ? "CAT" : "GRP"}
+                                      </span>
+                                    </td>
+                                    <td className="px-2.5 py-1.5">
+                                      <div className="font-semibold text-slate-900">{r.name}</div>
+                                      {r.sku && <div className="text-[9.5px] font-mono text-slate-500">SKU: {r.sku}</div>}
+                                    </td>
+                                    <td className="px-2.5 py-1.5 font-mono">{r.hsn_code || "—"}</td>
+                                    <td className="px-2.5 py-1.5 text-slate-700">{r.stock_category_name || r.stock_group_name || "—"}</td>
+                                    <td className={`px-2.5 py-1.5 text-right font-mono font-extrabold whitespace-nowrap ${
+                                      r.qty_on_hand > 0 ? "text-emerald-700" : r.qty_on_hand < 0 ? "text-rose-700" : "text-slate-400"
+                                    }`}>
+                                      {r.qty_on_hand} {sanitizeUnitLabel(r.unit) || "PCS"}
+                                    </td>
+                                    <td className="px-2.5 py-1.5 text-right font-mono">₹{formatInr(r.avg_cost)}</td>
+                                    <td className="px-2.5 py-1.5 text-right font-mono">{r.gst_rate}%</td>
+                                  </tr>
+                                ))
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })() : itemHistoryTab === "MASTER" ? (
                   <div className="space-y-4">
                     {/* Official CBIC HSN/SAC Card with Match % Bar + Date-Wise Rate History */}
                     {itemHistHsnInfo?.found ? (() => {
@@ -24452,7 +24969,7 @@ export function SalesInvoiceStudio({
                                   {itemHistHsnInfo.type} {itemHistHsnInfo.matchedCode}
                                 </span>
                                 <span className="rounded bg-emerald-100 border border-emerald-300 px-2 py-0.5 font-mono text-xs font-bold text-emerald-900">
-                                  Govt GST: {itemHistHsnInfo.gstRate}% (w.e.f. {itemHistHsnInfo.effectiveFrom})
+                                  Govt GST: {itemHistHsnInfo.gstRate}% (w.e.f. {formatDateDdMmYy(itemHistHsnInfo.effectiveFrom)})
                                 </span>
                                 {isRateOverride && (
                                   <span className="rounded bg-red-100 border border-red-400 px-2 py-0.5 text-[11px] font-extrabold text-red-800">
@@ -24497,7 +25014,7 @@ export function SalesInvoiceStudio({
                               <tbody className="divide-y divide-slate-100 font-mono">
                                 {itemHistHsnInfo.rateHistory.map((rh, ri) => (
                                   <tr key={ri}>
-                                    <td className="py-1.5 px-3 font-bold text-slate-900">{rh.effectiveFrom}</td>
+                                    <td className="py-1.5 px-3 font-bold text-slate-900 whitespace-nowrap">{formatDateDdMmYy(rh.effectiveFrom)}</td>
                                     <td className="py-1.5 px-3 text-right font-bold text-[#4c3cce]">{rh.gstRate}%</td>
                                     <td className="py-1.5 px-3 font-sans text-slate-700">{rh.notificationNo}{rh.note ? ` — ${rh.note}` : ""}</td>
                                     <td className="py-1.5 px-3 text-[10px] text-slate-500">{rh.source}</td>
@@ -25407,7 +25924,7 @@ export function SalesInvoiceStudio({
                             )}
                           </div>
                           <div className="text-[11px] font-mono text-slate-700">
-                            Date: {d.postingDate} • {d.lines.length} items • Forex: {d.currencyCode} {d.totalForex.toFixed(2)} @ ₹{d.exchangeRate} = Basic ₹{formatInr(d.totalBasicInr)} • Assessable ₹{formatInr(d.totalAssessableInr)} • Duty ₹{formatInr(d.totalCustomDutyInr)} • IGST ₹{formatInr(d.totalIgstInr)}
+                            Date: {formatDateDdMmYy(d.postingDate)} • {d.lines.length} items • Forex: {d.currencyCode} {d.totalForex.toFixed(2)} @ ₹{d.exchangeRate} = Basic ₹{formatInr(d.totalBasicInr)} • Assessable ₹{formatInr(d.totalAssessableInr)} • Duty ₹{formatInr(d.totalCustomDutyInr)} • IGST ₹{formatInr(d.totalIgstInr)}
                           </div>
                         </div>
                         <button
@@ -25550,6 +26067,11 @@ export function SalesInvoiceStudio({
         boeTotalIgstInr={computed.boeIgstItcAmt}
         onEwbMetaUpdated={(patch) => {
           if (patch.ewayBillNo !== undefined) setScannedEwayBillNo(patch.ewayBillNo);
+          if (patch.ewayDate) setScannedEwayDate(patch.ewayDate);
+          if (patch.ewayValidUntil) setScannedEwayValidUntil(patch.ewayValidUntil);
+          if (patch.irnNo) setScannedIrnNo(patch.irnNo);
+          if (patch.irnAckNo) setScannedIrnAckNo(patch.irnAckNo);
+          if (patch.irnAckDate) setScannedIrnAckDate(patch.irnAckDate);
           setSavedInvoice((prev) =>
             prev
               ? {
@@ -25557,6 +26079,11 @@ export function SalesInvoiceStudio({
                   ...(patch.ewayBillNo !== undefined ? { eway_bill_no: patch.ewayBillNo } : {}),
                   ...(patch.ewayDate ? { eway_date: patch.ewayDate } : {}),
                   ...(patch.ewayValidUntil ? { eway_valid_until: patch.ewayValidUntil } : {}),
+                  ...(patch.irnNo ? { irn_no: patch.irnNo } : {}),
+                  ...(patch.irnAckNo ? { irn_ack_no: patch.irnAckNo } : {}),
+                  ...(patch.irnAckDate ? { irn_ack_date: patch.irnAckDate } : {}),
+                  ...(patch.irnSignedQr ? { irn_signed_qr: patch.irnSignedQr } : {}),
+                  ...(patch.irnStatus ? { irn_status: patch.irnStatus } : {}),
                 }
               : prev
           );
@@ -25571,6 +26098,7 @@ export function SalesInvoiceStudio({
                 ...(patch.ewayBillNo !== undefined ? { ewayBillNo: patch.ewayBillNo } : {}),
                 ...(patch.ewayDate ? { ewayDate: patch.ewayDate } : {}),
                 ...(patch.ewayValidUntil ? { ewayValidUntil: patch.ewayValidUntil } : {}),
+                ...(patch.ewayQrPayload ? { ewayQrPayload: patch.ewayQrPayload } : {}),
               }),
             });
           }

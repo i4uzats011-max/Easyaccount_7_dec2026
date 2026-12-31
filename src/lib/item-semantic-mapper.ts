@@ -1,5 +1,6 @@
 import { normalizeSearchText, scoreFuzzyMatch } from "./fuzzy-match";
 import { areUnitsCompatible, normalizeUnitSymbol, stripSpecialCharsClean } from "./unit-conversion";
+import { stripIrrelevantSerialPrefix } from "./item-spelling-normalizer";
 
 function resolveOllamaEndpoint(): { baseUrl: string; model: string } {
   return {
@@ -117,12 +118,12 @@ export function normalizeItemForSemanticMatch(raw: string): {
 } {
   const cleaned = stripSpecialCharsClean(raw || "");
   // Strip ONLY irrelevant row serial prefixes ("Sr.No 1:", "SL# 04 -", "1.", "02)") and BIS R-codes,
-  // while preserving genuine model/size/grade/capacity numbers (e.g. "Model 100", "Size 42", "SS 304", "500G", "200ML").
-  const preserveSpecRe = /\b(?:model|size|grade|ss|type|volt|amp|watt|mm|cm|mtr|inch|kg|gm|ml|ltr|pack|set|box|pcs)\s*\d+/i;
-  let base = cleaned
+  // while preserving genuine model/size/grade/capacity/dimension numbers (e.g. "42 INCH TV", "100 ML BOTTLE",
+  // "5 KG RICE", "12 VOLT BATTERY", "CABLE 2.5MM", "PIPE 12X18", "SS 304", "Model 100").
+  const preserveSpecRe = /\b(?:model|size|grade|ss|type|volt|amp|watt|mm|cm|mtr|inch|kg|gm|ml|ltr|pack|set|box|pcs)\s*\d+|\d+(?:\.\d+)?\s*(?:mm|cm|m|mtr|inch|in|ft|kg|g|gm|ml|l|ltr|w|watt|v|volt|a|amp|hz|mah|gsm|ply|gb|tb|x\d+)/i;
+  const { cleaned: deSerialized } = stripIrrelevantSerialPrefix(cleaned);
+  let base = (deSerialized || cleaned)
     .replace(/\bR[\s\-]?\d{6,10}\b/gi, " ")
-    .replace(/^\s*(?:sr\.?\s*no\.?|s\.?\s*no\.?|sl\.?\s*#?|item\s*#?)\s*\d{1,4}[\s.\-_/:)]*/i, " ")
-    .replace(/^\s*\d{1,4}[\s.\-_:)]+(?=[A-Za-z])/i, " ")
     .replace(/\([^)]*\)/g, " ");
   if (!preserveSpecRe.test(base)) {
     base = base.replace(/[\s\-_\/#]+(?:\d{2,8}|[A-Z]{1,3}\d{2,6}|\d{1,4}[A-Z]{1,3})$/i, " ");

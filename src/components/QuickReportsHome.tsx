@@ -1349,7 +1349,7 @@ export function QuickReportsHome({
             <div>
               <h3 className="text-sm font-extrabold text-slate-900">All Ledgers — Fast Closing Balance Directory</h3>
               <p className="text-[11px] text-slate-500">
-                Period {fromDate} → {toDate}. Click any ledger row to open its paginated SQL statement.
+                Period {formatDateDdMmYy(fromDate)} → {formatDateDdMmYy(toDate)}. Click any ledger row to open its paginated SQL statement.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">

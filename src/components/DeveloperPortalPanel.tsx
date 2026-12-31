@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import {
   Activity,
   AlertTriangle,
@@ -722,7 +723,7 @@ export function DeveloperPortalPanel({
                         <span className="font-mono font-bold text-slate-900">{v.voucher_number}</span>{" "}
                         <span className="text-slate-600">({v.voucher_type}) • {v.party_name || "Cash"}</span>
                         <div className="text-[10px] text-slate-500 font-mono">
-                          {v.posting_date} • ₹{Number(v.total_amount || 0).toLocaleString("en-IN")}
+                          {formatDateDdMmYy(v.posting_date)} • ₹{Number(v.total_amount || 0).toLocaleString("en-IN")}
                         </div>
                       </div>
                       {isConfirming ? (
@@ -776,7 +777,7 @@ export function DeveloperPortalPanel({
                         <div className="font-mono font-bold text-slate-900 truncate">{u.email}</div>
                         <div className="text-[10px] text-slate-500">
                           {u.name || "User"}
-                          {u.created_at ? ` • ${new Date(u.created_at).toLocaleDateString()}` : ""}
+                          {u.created_at ? ` • ${formatDateDdMmYy(u.created_at)}` : ""}
                         </div>
                       </div>
                       {isConfirming ? (

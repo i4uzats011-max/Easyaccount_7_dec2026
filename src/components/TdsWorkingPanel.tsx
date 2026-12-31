@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import {
   AlertTriangle,
   BookOpen,
@@ -858,7 +859,7 @@ export function TdsWorkingPanel({
                   <span className="rounded-lg bg-indigo-100 px-2.5 py-1 font-mono font-bold text-[#4c3cce]">
                     {ch.monthLabel} • Code {ch.nsdlSectionCode} ({ch.sectionLabel})
                   </span>
-                  <span className="text-slate-600">Due Date: <strong>{ch.dueDate}</strong> • Minor Head {ch.minorHead}</span>
+                  <span className="text-slate-600">Due Date: <strong>{formatDateDdMmYy(ch.dueDate)}</strong> • Minor Head {ch.minorHead}</span>
                 </div>
                 <span
                   className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${

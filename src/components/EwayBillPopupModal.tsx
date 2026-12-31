@@ -157,8 +157,14 @@ export interface EwayBillPopupModalProps {
     ewayBillNo?: string;
     ewayDate?: string;
     ewayValidUntil?: string;
+    ewayQrPayload?: string;
     cancelled?: boolean;
     cancelDate?: string;
+    irnNo?: string;
+    irnAckNo?: string;
+    irnAckDate?: string;
+    irnSignedQr?: string;
+    irnStatus?: string;
   }) => void;
   // Saved API Credentials (auto-reused across future E-Way Bills & E-Invoices)
   savedEwayUsername?: string;
@@ -208,6 +214,11 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   const [extReasonCode, setExtReasonCode] = useState<number>(4);
   const [extRemark, setExtRemark] = useState("");
   const [extVehicleNo, setExtVehicleNo] = useState("");
+  // Part-B vehicle update fields
+  const [updVehNo, setUpdVehNo] = useState("");
+  const [updVehFromPlace, setUpdVehFromPlace] = useState("");
+  const [updVehReasonCode, setUpdVehReasonCode] = useState("1");
+  const [updVehRemark, setUpdVehRemark] = useState("");
   // Cancel fields
   const [cancelReasonCode, setCancelReasonCode] = useState<string>("3");
   const [cancelRemark, setCancelRemark] = useState("");
@@ -236,7 +247,6 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
   // MUST live above early `if (!modalOpen) return null;` to avoid React error #310!
   useEffect(() => {
     if (!modalOpen || transIdTrim.length !== 15 || !transIdValid) {
-      setTransCacheNote("");
       return;
     }
     let cancelled = false;
@@ -487,15 +497,112 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
     const foundNo = String(json.ewayBillNo || raw.ewaybill_no || raw.ewbNo || "").trim();
     const foundDt = String(json.ewayDate || raw.ewaybill_date || raw.ewbDate || "").trim();
     const foundValid = String(json.ewayValidUntil || raw.valid_upto || raw.validUpto || "").trim();
+    const foundQr = String(json.ewayQrPayload || raw.eway_qr_payload || raw.qrCode || "").trim();
     if (foundNo) {
       props.onChangeEwayBillNo(foundNo);
       props.onEwbMetaUpdated?.({
         ewayBillNo: foundNo,
         ...(foundDt ? { ewayDate: foundDt } : {}),
         ...(foundValid ? { ewayValidUntil: foundValid } : {}),
+        ...(foundQr ? { ewayQrPayload: foundQr } : {}),
       });
     }
     setPortalMsg(foundNo ? `Fetched live NIC record for EWB ${foundNo}${foundValid ? ` • Valid upto ${foundValid}` : ""} ✓` : "Fetched portal response ✓");
+  }
+
+  async function handleSyncEinvoiceDetails() {
+    const cleanIrn = String(props.irnNo || "").trim();
+    const json = cleanIrn.length >= 32
+      ? await callPortalAction("einvoice_details", {
+          irn: cleanIrn,
+          ...(props.voucherId ? { voucherId: props.voucherId } : {}),
+        })
+      : await callPortalAction("einvoice_by_document", {
+          docType: effDocType,
+          docNo: sanitizeNicDocNo(props.invoiceNumber),
+          docDate: toDmyDateIst(props.invoiceDate),
+          ...(props.voucherId ? { voucherId: props.voucherId } : {}),
+        });
+    if (!json) return;
+    const raw = (json.gspResponse && typeof json.gspResponse === "object"
+      ? (json.gspResponse as Record<string, unknown>).data || json.gspResponse
+      : json) as Record<string, unknown>;
+    setLiveDetails(raw);
+    const irnNo = String(json.irnNo || raw.Irn || raw.irn || "").trim();
+    const ackNo = String(json.ackNo || raw.AckNo || raw.ackNo || "").trim();
+    const ackDt = String(json.ackDt || raw.AckDt || raw.ackDt || "").trim();
+    const signedQr = String(json.signedQr || raw.SignedQRCode || raw.signedQr || "").trim();
+    const ewbNo = String(json.ewbNo || raw.EwbNo || raw.ewbNo || "").trim();
+    if (irnNo || ackNo || signedQr || ewbNo) {
+      props.onEwbMetaUpdated?.({
+        ...(irnNo ? { irnNo } : {}),
+        ...(ackNo ? { irnAckNo: ackNo } : {}),
+        ...(ackDt ? { irnAckDate: ackDt } : {}),
+        ...(signedQr ? { irnSignedQr: signedQr } : {}),
+        ...(ewbNo ? { ewayBillNo: ewbNo } : {}),
+        irnStatus: "ACT",
+      });
+      if (ewbNo) props.onChangeEwayBillNo(ewbNo);
+    }
+    setPortalMsg(irnNo ? `Synced IRN/Ack/QR from IRP (${irnNo.slice(0, 16)}...) ✓` : "Fetched IRP response ✓");
+  }
+
+  async function handleGenerateEwbFromIrn() {
+    const cleanIrn = String(props.irnNo || "").trim();
+    if (cleanIrn.length < 32 && !useSandboxMode) {
+      setPortalErr("Generate or sync a valid 64-character IRN first.");
+      return;
+    }
+    const json = await callPortalAction("ewaybill_from_irn", {
+      irn: cleanIrn || "0".repeat(64),
+      transMode: props.transMode || "1",
+      distance: Math.max(0, Math.round(distNum)),
+      transporterId: transIdTrim || undefined,
+      transporterName: props.transporterName.trim() || undefined,
+      vehicleNo: cleanVeh || undefined,
+      vehicleType: props.vehicleType,
+      transDocNo: props.lrNo.trim() || undefined,
+      ...(props.voucherId ? { voucherId: props.voucherId } : {}),
+    });
+    if (!json) return;
+    const foundNo = String(json.ewayBillNo || "").trim();
+    const foundDt = String(json.ewayDate || "").trim();
+    const foundValid = String(json.ewayValidUntil || "").trim();
+    const foundQr = String(json.ewayQrPayload || "").trim();
+    if (foundNo) {
+      props.onChangeEwayBillNo(foundNo);
+      props.onEwbMetaUpdated?.({
+        ewayBillNo: foundNo,
+        ...(foundDt ? { ewayDate: foundDt } : {}),
+        ...(foundValid ? { ewayValidUntil: foundValid } : {}),
+        ...(foundQr ? { ewayQrPayload: foundQr } : {}),
+      });
+    }
+    setPortalMsg(foundNo ? `Generated EWB ${foundNo} directly from IRN ✓` : "EWB-from-IRN request processed ✓");
+  }
+
+  async function handleUpdateVehiclePartB() {
+    const cleanEwb = props.ewayBillNo.replace(/\s+/g, "").trim();
+    const veh = sanitizeNicVehicleNo(updVehNo || props.vehicleNo);
+    const place = (updVehFromPlace || props.pinDistanceMeta?.fromPlace || props.dispatchFromState || "").trim();
+    const json = await callPortalAction("ewaybill_update_vehicle", {
+      ewaybillNo: cleanEwb || (useSandboxMode ? "351000000123" : ""),
+      vehicleNo: veh,
+      fromPlace: place,
+      fromState: fromStateNum,
+      reasonCode: updVehReasonCode,
+      reasonRemark: updVehRemark.trim() || "Vehicle updated during transit",
+      transMode: props.transMode || "1",
+      ...(props.voucherId ? { voucherId: props.voucherId } : {}),
+    });
+    if (!json) return;
+    const newValid = String(json.ewayValidUntil || "").trim();
+    props.onChangeVehicleNo(veh);
+    props.onEwbMetaUpdated?.({
+      ewayBillNo: cleanEwb || String(json.ewayBillNo || ""),
+      ...(newValid ? { ewayValidUntil: newValid } : {}),
+    });
+    setPortalMsg(`Part-B Vehicle updated to ${veh}${newValid ? ` • Valid upto ${newValid}` : ""} ✓`);
   }
 
   async function handleExtendValidity() {
@@ -1097,6 +1204,67 @@ export function EwayBillPopupModal(props: EwayBillPopupModalProps) {
                   <ShieldCheck className="h-3.5 w-3.5" />
                   Lookup EWB by Doc ({effDocType} #{effectiveIsImportBoe ? props.boeDocNo || "—" : props.invoiceNumber})
                 </button>
+                <button
+                  type="button"
+                  disabled={portalBusy}
+                  onClick={() => void handleSyncEinvoiceDetails()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-2 text-xs font-bold text-emerald-950 hover:bg-emerald-100 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${portalBusy ? "animate-spin" : ""}`} />
+                  Sync IRN / Ack / QR from IRP
+                </button>
+                <button
+                  type="button"
+                  disabled={portalBusy || (!props.irnNo && !useSandboxMode)}
+                  onClick={() => void handleGenerateEwbFromIrn()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <Truck className="h-3.5 w-3.5" />
+                  Generate EWB from IRN
+                </button>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+                <div className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-800">
+                  Update Vehicle No. (Part-B Transit Update)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                  <input
+                    value={updVehNo}
+                    onChange={(e) => setUpdVehNo(e.target.value.toUpperCase())}
+                    placeholder={props.vehicleNo || "New Vehicle No."}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs uppercase"
+                  />
+                  <input
+                    value={updVehFromPlace}
+                    onChange={(e) => setUpdVehFromPlace(e.target.value)}
+                    placeholder={props.pinDistanceMeta?.fromPlace || "From Place"}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  />
+                  <select
+                    value={updVehReasonCode}
+                    onChange={(e) => setUpdVehReasonCode(e.target.value)}
+                    className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-semibold"
+                  >
+                    <option value="1">1 — Due to Break Down</option>
+                    <option value="2">2 — Due to Transshipment</option>
+                    <option value="3">3 — Others</option>
+                    <option value="4">4 — First Time</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={portalBusy}
+                    onClick={() => void handleUpdateVehiclePartB()}
+                    className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                  >
+                    {portalBusy ? "Updating..." : "Update Vehicle (Part-B)"}
+                  </button>
+                </div>
+                <input
+                  value={updVehRemark}
+                  onChange={(e) => setUpdVehRemark(e.target.value)}
+                  placeholder="Transit remark (optional, e.g. Transshipment at Jaipur hub)"
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px]"
+                />
               </div>
               {liveDetails && (
                 <pre className="max-h-56 overflow-auto rounded-lg border border-slate-300 bg-slate-950 p-3 text-[10px] font-mono text-emerald-200">

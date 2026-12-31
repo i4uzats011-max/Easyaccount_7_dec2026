@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import { Building2, Check, Copy, Download, FileText, Landmark, QrCode, Smartphone, Truck } from "lucide-react";
 import { downloadEwayBillPdf } from "@/lib/eway-pdf";
 import { downloadBeautifulInvoicePdf, type PdfInvoiceData } from "@/lib/invoice-pdf";
@@ -444,7 +445,7 @@ export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
               <div className="text-xs text-slate-300">Invoice #{data.invoice.invoiceNumber}</div>
               <div className="text-2xl font-extrabold font-mono">{currSym(data.invoice.currencyCode)}{fmt(data.invoice.totalAmount)}</div>
               <div className="text-[11px] text-slate-300">
-                Date: {data.invoice.invoiceDate} • Due: {data.invoice.dueDate}
+                Date: {formatDateDdMmYy(data.invoice.invoiceDate)} • Due: {formatDateDdMmYy(data.invoice.dueDate)}
               </div>
             </div>
           </div>

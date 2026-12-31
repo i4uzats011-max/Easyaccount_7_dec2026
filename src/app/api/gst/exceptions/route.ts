@@ -249,9 +249,55 @@ export async function GET(request: Request) {
   const entFilterSql = effectiveEntityId ? sql`AND entity_id = ${effectiveEntityId}::uuid` : sql``;
   const vEntFilterSql = effectiveEntityId ? sql`AND v.entity_id = ${effectiveEntityId}::uuid` : sql``;
 
+  // Fetch sibling entities in this tenant to separate Inter-Company / Subsidiary transactions inside Documentation Exceptions
+  const siblingEntitiesRes = await db
+    .execute(
+      sql`SELECT id, name, COALESCE(TRIM(UPPER(gstin)), '') AS gstin, COALESCE(TRIM(UPPER(pan)), '') AS pan FROM entities WHERE tenant_id = ${tenantId}::uuid`
+    )
+    .catch(() => ({ rows: [] }));
+  const normEntName = (s: string) =>
+    String(s || "")
+      .toLowerCase()
+      .replace(/\(.*?\)/g, " ")
+      .replace(/\b(pvt\.?|private|ltd\.?|limited|llp|inc\.?|hq|non-?gst|gst|branch|unit)\b/g, " ")
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  const siblingEntities = (
+    Array.isArray(siblingEntitiesRes)
+      ? siblingEntitiesRes
+      : (siblingEntitiesRes as { rows?: Array<Record<string, unknown>> })?.rows ?? []
+  ).map((e) => ({
+    id: String(e.id || ""),
+    name: String(e.name || ""),
+    normName: normEntName(String(e.name || "")),
+    gstin: String(e.gstin || "").toUpperCase().trim(),
+    pan: String(e.pan || "").toUpperCase().trim(),
+  }));
+  const entNameById = new Map(siblingEntities.map((e) => [e.id, e.name]));
+
+  const matchSisterEntity = (row: Record<string, unknown>) => {
+    const ownEntId = String(row.entity_id || "");
+    const gstin = String(row.party_gstin || "").toUpperCase().trim();
+    const pan = gstin.length >= 12 ? gstin.slice(2, 12) : "";
+    const pName = normEntName(String(row.party_name || ""));
+    for (const ent of siblingEntities) {
+      if (ent.id === ownEntId) continue;
+      if (gstin.length === 15 && ent.gstin && ent.gstin === gstin) {
+        return { entityId: ent.id, entityName: ent.name, reason: "GSTIN" as const };
+      }
+      if (pan.length === 10 && ent.pan && ent.pan === pan) {
+        return { entityId: ent.id, entityName: ent.name, reason: "PAN" as const };
+      }
+      if (pName.length >= 4 && ent.normName.length >= 4 && (pName === ent.normName || pName.includes(ent.normName) || ent.normName.includes(pName))) {
+        return { entityId: ent.id, entityName: ent.name, reason: "NAME" as const };
+      }
+    }
+    return null;
+  };
+
   const [docCountRes, docSampleRes, negCountRes, negSampleRes, masterCountRes, partySampleRes, itemHsnSampleRes, dupBillRes, unbalRes, invalidGstinRes, cash40a3Res, cash269stRes] = await Promise.all([
     db.execute(sql`SELECT COUNT(*)::int AS cnt FROM vouchers v WHERE v.tenant_id = ${tenantId}::uuid ${vEntFilterSql} AND v.status = 'POSTED' AND NOT EXISTS (SELECT 1 FROM voucher_attachments a WHERE a.voucher_id = v.id)`).catch(() => ({ rows: [{ cnt: 0 }] })),
-    db.execute(sql`SELECT v.id, v.voucher_number, v.voucher_type, v.posting_date, COALESCE(v.party_name,'') AS party_name, v.total_amount::float8 AS total_amount FROM vouchers v WHERE v.tenant_id = ${tenantId}::uuid ${vEntFilterSql} AND v.status = 'POSTED' AND v.voucher_type IN ('SALES','PURCHASE','EXPENSE','CREDIT_NOTE','DEBIT_NOTE') AND NOT EXISTS (SELECT 1 FROM voucher_attachments a WHERE a.voucher_id = v.id) ORDER BY v.total_amount DESC LIMIT 120`).catch(() => ({ rows: [] })),
+    db.execute(sql`SELECT v.id, v.entity_id, v.voucher_number, v.voucher_type, v.posting_date, COALESCE(v.party_name,'') AS party_name, COALESCE(v.party_gstin,'') AS party_gstin, v.total_amount::float8 AS total_amount FROM vouchers v WHERE v.tenant_id = ${tenantId}::uuid ${vEntFilterSql} AND v.status = 'POSTED' AND v.voucher_type IN ('SALES','PURCHASE','EXPENSE','CREDIT_NOTE','DEBIT_NOTE') AND NOT EXISTS (SELECT 1 FROM voucher_attachments a WHERE a.voucher_id = v.id) ORDER BY v.total_amount DESC LIMIT 300`).catch(() => ({ rows: [] })),
     db.execute(sql`SELECT COUNT(*)::int AS cnt FROM inventory_items WHERE tenant_id = ${tenantId}::uuid ${entFilterSql} AND qty_on_hand < 0`).catch(() => ({ rows: [{ cnt: 0 }] })),
     db.execute(sql`SELECT id, name, COALESCE(sku,'') AS sku, COALESCE(hsn_code,'') AS hsn_code, qty_on_hand::float8 AS qty, unit FROM inventory_items WHERE tenant_id = ${tenantId}::uuid ${entFilterSql} AND qty_on_hand < 0 ORDER BY qty_on_hand ASC LIMIT 150`).catch(() => ({ rows: [] })),
     db.execute(sql`SELECT (SELECT COUNT(*)::int FROM party_profiles WHERE tenant_id = ${tenantId}::uuid ${entFilterSql} AND COALESCE(TRIM(gstin),'')='') AS no_gstin, (SELECT COUNT(*)::int FROM party_profiles WHERE tenant_id = ${tenantId}::uuid ${entFilterSql} AND COALESCE(TRIM(udyam_reg_no),'')='') AS no_msme, (SELECT COUNT(*)::int FROM party_profiles WHERE tenant_id = ${tenantId}::uuid ${entFilterSql} AND COALESCE(TRIM(pan),'')='') AS no_pan, (SELECT COUNT(*)::int FROM inventory_items WHERE tenant_id = ${tenantId}::uuid ${entFilterSql} AND COALESCE(TRIM(hsn_code),'')='') AS items_no_hsn`).catch(() => ({ rows: [{}] })),
@@ -267,6 +313,25 @@ export async function GET(request: Request) {
   const rowsOf = (r: unknown): Array<Record<string, unknown>> =>
     Array.isArray(r) ? (r as Array<Record<string, unknown>>) : (r as { rows?: Array<Record<string, unknown>> })?.rows ?? [];
   const mCnt = rowsOf(masterCountRes)[0] || {};
+  const allDocSamples = rowsOf(docSampleRes);
+  const externalDocSamples: Array<Record<string, unknown>> = [];
+  const intercompanyDocSamples: Array<Record<string, unknown>> = [];
+  for (const row of allDocSamples) {
+    const sister = matchSisterEntity(row);
+    const enriched = {
+      ...row,
+      own_entity_name: entNameById.get(String(row.entity_id || "")) || "",
+      ...(sister
+        ? {
+            sister_entity_id: sister.entityId,
+            sister_entity_name: sister.entityName,
+            intercompany_match_basis: sister.reason,
+          }
+        : {}),
+    };
+    if (sister) intercompanyDocSamples.push(enriched);
+    else externalDocSamples.push(enriched);
+  }
 
   return NextResponse.json({
     ok: true,
@@ -278,7 +343,11 @@ export async function GET(request: Request) {
     unifiedExceptions: {
       documentation: {
         missingAttachmentCount: Number(rowsOf(docCountRes)[0]?.cnt || 0),
-        samples: rowsOf(docSampleRes),
+        externalCount: externalDocSamples.length,
+        intercompanyCount: intercompanyDocSamples.length,
+        samples: externalDocSamples.slice(0, 120),
+        externalSamples: externalDocSamples.slice(0, 120),
+        intercompanySamples: intercompanyDocSamples.slice(0, 120),
       },
       negativeStock: {
         negativeItemCount: Number(rowsOf(negCountRes)[0]?.cnt || 0),

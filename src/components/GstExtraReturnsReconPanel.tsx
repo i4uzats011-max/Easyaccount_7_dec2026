@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import { CheckCircle2, Download, Layers, Upload } from "lucide-react";
 import {
   EXTRA_GST_RETURN_SCHEMAS,
@@ -191,7 +192,7 @@ export function GstExtraReturnsReconPanel({
             </span>
           </div>
           <div className="text-[10.5px] text-indigo-200">
-            Due: {recon.spec.dueDate} • Sequential GSTN table-by-table Books (black) vs Portal (blue) reconciliation
+            Due: {formatDateDdMmYy(recon.spec.dueDate)} • Sequential GSTN table-by-table Books (black) vs Portal (blue) reconciliation
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">

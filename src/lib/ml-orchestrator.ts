@@ -10,6 +10,7 @@ import {
 } from "./ml-anti-overfit";
 import { evaluateVehicleCapacityAndInsurance } from "./domain-knowledge-model";
 import { predictHsnLocally } from "./hsn-ml";
+import { buildLiveMlWorkflowSnapshot, type LiveMlWorkflowSnapshot } from "./ml-workflow-hub";
 
 export type DomainModelKey =
   | "income_tax_ml"
@@ -661,9 +662,15 @@ export async function orchestrateComplianceIntelligence(input: {
   };
 }
 
-export async function runCentralModelRetraining(source = "manual") {
+export async function runCentralModelRetraining(
+  source = "manual",
+  scope?: { tenantId?: string; entityId?: string | null }
+) {
   const models = await ensureMlModelsSeeded();
-  const [voucherStats, journalSubGroupStats] = await Promise.all([
+  const vWhere = scope?.tenantId
+    ? and(eq(vouchers.status, "POSTED"), eq(vouchers.tenant_id, scope.tenantId))
+    : eq(vouchers.status, "POSTED");
+  const [voucherStats, journalSubGroupStats, workflowHub] = await Promise.all([
     db
       .select({
         voucherType: vouchers.voucher_type,
@@ -676,7 +683,7 @@ export async function runCentralModelRetraining(source = "manual") {
         avgAmount: sql<string>`COALESCE(AVG(${vouchers.total_amount}), 0)::numeric(14,2)`,
       })
       .from(vouchers)
-      .where(eq(vouchers.status, "POSTED"))
+      .where(vWhere)
       .groupBy(vouchers.voucher_type, vouchers.is_import, vouchers.payment_status, vouchers.currency_code),
     db
       .select({
@@ -689,9 +696,12 @@ export async function runCentralModelRetraining(source = "manual") {
       .from(journalLines)
       .innerJoin(vouchers, eq(journalLines.voucher_id, vouchers.id))
       .innerJoin(chartOfAccounts, eq(journalLines.account_id, chartOfAccounts.id))
-      .where(eq(vouchers.status, "POSTED"))
+      .where(vWhere)
       .groupBy(vouchers.voucher_type, chartOfAccounts.account_group, chartOfAccounts.sub_group)
       .catch(() => []),
+    scope?.tenantId
+      ? buildLiveMlWorkflowSnapshot({ tenantId: scope.tenantId, entityId: scope.entityId ?? null }).catch(() => null as LiveMlWorkflowSnapshot | null)
+      : Promise.resolve(null as LiveMlWorkflowSnapshot | null),
   ]);
 
   const sampleCount = voucherStats.reduce((s, r) => s + Number(r.count || 0), 0);
@@ -779,8 +789,8 @@ export async function runCentralModelRetraining(source = "manual") {
     };
   };
 
-  const tdsSampleCheck = evaluateTdsWorkflowCompliance({ narration: "sample check", amount: 0, tdsDeducted: 0, hasPan: true });
-  const itSampleCheck = evaluateIncomeTaxWorkflowReadiness({
+  const tdsSampleCheck = workflowHub?.tdsWorkflow.sampleCheck ?? evaluateTdsWorkflowCompliance({ narration: "no active vendor alert", amount: 0, tdsDeducted: 0, hasPan: true });
+  const itSampleCheck = workflowHub?.incomeTaxWorkflow.result ?? evaluateIncomeTaxWorkflowReadiness({
     cashExpensesAbove10kCount: 0,
     cashExpensesAbove10kInr: 0,
     cashReceiptsAbove2LCount: 0,
@@ -790,7 +800,7 @@ export async function runCentralModelRetraining(source = "manual") {
     unlinkedTdsChallanCount: 0,
     ais26asDiffInr: 0,
   });
-  const auditCheck = evaluateAuditReportReadiness({
+  const auditCheck = workflowHub?.auditReportWorkflow.result ?? evaluateAuditReportReadiness({
     unbalancedVouchers: unbalancedCount,
     missingAttachmentCount: 0,
     negativeStockItems: negItems,
@@ -798,7 +808,7 @@ export async function runCentralModelRetraining(source = "manual") {
     unreconciledGstCount: 0,
     unlinkedTdsChallanCount: 0,
   });
-  const crossCheck = evaluateCrossTaxCoordination({
+  const crossCheck = workflowHub?.crossTaxCoordination.result ?? evaluateCrossTaxCoordination({
     booksTurnoverInr: 0,
     gstr1TurnoverInr: 0,
     gstr3bTurnoverInr: 0,
@@ -835,11 +845,17 @@ export async function runCentralModelRetraining(source = "manual") {
         fakeInflationDisabled: true,
         checkedAt: new Date().toISOString(),
       },
-      ...(m.model_key === "it_itr_workflow_ml" ? { liveReadiness: itSampleCheck } : {}),
-      ...(m.model_key === "audit_report_ml" ? { liveReadiness: auditCheck } : {}),
-      ...(m.model_key === "cross_tax_coordination_ml" ? { liveCoordination: crossCheck } : {}),
+      ...(m.model_key === "it_itr_workflow_ml" ? { liveReadiness: itSampleCheck, liveDataScoped: Boolean(workflowHub) } : {}),
+      ...(m.model_key === "audit_report_ml" ? { liveReadiness: auditCheck, liveDataScoped: Boolean(workflowHub) } : {}),
+      ...(m.model_key === "cross_tax_coordination_ml" ? { liveCoordination: crossCheck, dataAvailable: workflowHub?.crossTaxCoordination.dataAvailable ?? null } : {}),
+      ...(m.model_key === "ledger_matching_ml" && workflowHub ? { liveLedgerMatching: workflowHub.ledgerMatchingWorkflow } : {}),
       ...(m.model_key === "accounting_pattern_learner" || m.model_key === "central_orchestrator"
-        ? { learnedPatternModel: trainedPriorsSummary }
+        ? {
+            learnedPatternModel: trainedPriorsSummary,
+            liveWorkflowOverallHealth: workflowHub?.overallHealthScore ?? null,
+            activeConflictsCount: workflowHub?.conflicts.length ?? 0,
+            activeFixQueueCount: workflowHub?.fixQueue.length ?? 0,
+          }
         : {}),
     };
     const [row] = await db
@@ -863,6 +879,7 @@ export async function runCentralModelRetraining(source = "manual") {
     tuningWindow: "24x7 Continuous (30m)",
     samplesProcessed: sampleCount,
     trainedPriorsSummary,
+    workflowHub,
     modelsUpdated: updated,
   };
 }

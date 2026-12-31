@@ -35,6 +35,7 @@ import { buildConsolidatedGstPoolSummary } from "@/lib/tax-ledger-selector";
 import { inferSupplyTypeFromHsnAndCompany } from "@/lib/hsn-catalog";
 import { indianPincodeToState, isValidIndianPincode, normalizePincode } from "@/lib/pincode-utils";
 import { hasRequiredEwayCreds, sanitizeNicDocNo, sanitizeNicVehicleNo, toDmyDateIst } from "@/lib/nic-eway-einvoice";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import type { GstComplianceData } from "./SapEnterprisePanels";
 import { GstReconCockpit } from "./GstReconCockpit";
 import { GstGstr1FilingWorkbench } from "./GstGstr1FilingWorkbench";
@@ -1334,6 +1335,24 @@ export function GstWorkspacePanel({
   }
 
   const renderReconTable = (data: ReturnType<typeof buildReconRows>, emptyHint: string) => {
+    if (data.portalLoadedCount === 0) {
+      return (
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 px-4 py-3 text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            No portal JSON loaded in this offline quick tool yet. Live <strong>Reconciled</strong>,{" "}
+            <strong>Available Only in Portal</strong>, <strong>Available Only in Book</strong> &amp;{" "}
+            <strong>Mismatch</strong> entries are shown strictly in the main <strong>GST Return Reconciliation</strong> view above.
+          </span>
+          <button
+            type="button"
+            onClick={() => setSection("reconciliation")}
+            className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-3 py-1 text-[11px] font-bold text-white"
+          >
+            Open Live Reconciliation →
+          </button>
+        </div>
+      );
+    }
     const visible = data.rows.filter((r) => reconFilter === "ALL" || r.status === reconFilter);
     return (
       <div className="space-y-3">
@@ -1390,7 +1409,7 @@ export function GstWorkspacePanel({
                 visible.map((r, i) => (
                   <tr key={`${r.invNo}-${i}`} className="hover:bg-slate-50">
                     <td className="px-3 py-2 font-mono font-bold text-[#4c3cce]">{r.invNo}</td>
-                    <td className="px-3 py-2 font-mono text-slate-600">{r.date}</td>
+                    <td className="px-3 py-2 font-mono text-slate-600 whitespace-nowrap">{formatDateDdMmYy(r.date)}</td>
                     <td className="px-3 py-2 font-semibold">
                       {r.party} <span className="font-mono text-[10px] text-slate-500">{r.gstin}</span>
                     </td>
@@ -1424,7 +1443,7 @@ export function GstWorkspacePanel({
                                   ? "MISSING IN BOOKS"
                                   : data.portalLoadedCount > 0
                                     ? "NOT IN PORTAL"
-                                    : "BOOKS READY"}
+                                    : "AWAITING PORTAL"}
                       </span>
                     </td>
                   </tr>
@@ -1458,8 +1477,8 @@ export function GstWorkspacePanel({
               </a>
             </h2>
             <p className="text-xs text-slate-500">
-              Period: <span className="font-mono font-bold text-slate-800">{resolvedRange.from}</span> to{" "}
-              <span className="font-mono font-bold text-slate-800">{resolvedRange.to}</span> (GSTR Period{" "}
+              Period: <span className="font-mono font-bold text-slate-800">{formatDateDdMmYy(resolvedRange.from)}</span> to{" "}
+              <span className="font-mono font-bold text-slate-800">{formatDateDdMmYy(resolvedRange.to)}</span> (GSTR Period{" "}
               <span className="font-mono font-bold text-[#4c3cce]">{retPeriod}</span>) •{" "}
               {loadingPeriodVouchers ? "Loading DB vouchers..." : `${salesVouchers.length} Sales / ${purchaseVouchers.length} Purchases`}
             </p>
@@ -1893,7 +1912,7 @@ export function GstWorkspacePanel({
               mode={activeReturnTab === "gstr1a" ? "GSTR1A" : activeReturnTab === "iff" ? "IFF" : "GSTR1"}
               gstin={currentEntity?.gstin || ""}
               retPeriod={retPeriod}
-              periodLabel={`${resolvedRange.from} → ${resolvedRange.to}`}
+              periodLabel={`${formatDateDdMmYy(resolvedRange.from)} → ${formatDateDdMmYy(resolvedRange.to)}`}
               allPeriodVouchers={allEntityPeriodVouchers}
               salesVouchers={salesVouchers}
               amendmentVouchers={amendmentVouchers}
@@ -2095,7 +2114,7 @@ export function GstWorkspacePanel({
                 data={annArch}
                 gstin={currentEntity?.gstin}
                 entityName={currentEntity?.name}
-                periodLabel={`${resolvedRange.from} → ${resolvedRange.to}`}
+                periodLabel={`${formatDateDdMmYy(resolvedRange.from)} → ${formatDateDdMmYy(resolvedRange.to)}`}
                 booksHsn={hsnInputs}
                 vouchers={entityVouchers}
                 initialView={activeReturnTab === "gstr9c" ? "GSTR9C" : "GSTR9"}
@@ -2618,7 +2637,7 @@ export function GstWorkspacePanel({
               <p className="text-slate-500">Tracks Sales Credit/Debit Notes &amp; post-GSTR-1 outward amendments before GSTR-3B filing.</p>
               {amendmentVouchers.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-slate-200 p-6 text-center text-slate-400">
-                  Zero Credit/Debit Note amendments in period {resolvedRange.from} to {resolvedRange.to} ✓
+                  Zero Credit/Debit Note amendments in period {formatDateDdMmYy(resolvedRange.from)} to {formatDateDdMmYy(resolvedRange.to)} ✓
                 </div>
               ) : (
                 renderReconTable(buildReconRows(amendmentVouchers, portalGstr1Json), "No amendments.")
@@ -3034,7 +3053,7 @@ export function GstWorkspacePanel({
                     }}
                     className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-[10px] hover:border-[#4c3cce]"
                   >
-                    <strong>{v.voucher_number}</strong> • {v.eway_bill_no ? `EWB ${v.eway_bill_no}` : "Pending"} ({String(v.posting_date || "").slice(0, 10)})
+                    <strong>{v.voucher_number}</strong> • {v.eway_bill_no ? `EWB ${v.eway_bill_no}` : "Pending"} ({formatDateDdMmYy(v.posting_date)})
                   </button>
                 ))}
               </div>
@@ -3042,7 +3061,7 @@ export function GstWorkspacePanel({
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">E-Way Bill Workspace (gstinapi.in) — {resolvedRange.from} to {resolvedRange.to}</h3>
+              <h3 className="text-sm font-bold text-slate-900">E-Way Bill Workspace (gstinapi.in) — {formatDateDdMmYy(resolvedRange.from)} to {formatDateDdMmYy(resolvedRange.to)}</h3>
               <p className="text-slate-500">Outward &amp; Inward Supplies • All 4 Dispatch Combinations • Manage Active EWBs &amp; Rule 138 Consignment Queue.</p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -3338,7 +3357,7 @@ export function GstWorkspacePanel({
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">E-Invoicing (<code className="font-mono text-xs bg-slate-100 px-1 rounded">POST /v1/einvoice</code>) — {resolvedRange.from} to {resolvedRange.to}</h3>
+              <h3 className="text-sm font-bold text-slate-900">E-Invoicing (<code className="font-mono text-xs bg-slate-100 px-1 rounded">POST /v1/einvoice</code>) — {formatDateDdMmYy(resolvedRange.from)} to {formatDateDdMmYy(resolvedRange.to)}</h3>
               <p className="text-slate-500">Official gstinapi.in IRP v1.1 Endpoint for IRN Generation, Signed QR &amp; Cancellation (&lt;24h).</p>
             </div>
             <div className="flex gap-2 items-center">
@@ -3382,7 +3401,7 @@ export function GstWorkspacePanel({
                     salesVouchers.map((v) => (
                       <tr key={v.id} className="hover:bg-slate-50">
                         <td className="px-3 py-2 font-mono font-bold text-[#4c3cce]">{v.voucher_number}</td>
-                        <td className="px-3 py-2 font-mono">{v.posting_date}</td>
+                        <td className="px-3 py-2 font-mono whitespace-nowrap">{formatDateDdMmYy(v.posting_date)}</td>
                         <td className="px-3 py-2 font-semibold">{v.party_name} <span className="font-mono text-[10px] text-slate-500">{v.party_gstin}</span></td>
                         <td className="px-3 py-2 text-right font-mono font-bold">₹{fmt(Number(v.total_amount || 0))}</td>
                         <td className="px-3 py-2 text-right">

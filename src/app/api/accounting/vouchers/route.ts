@@ -1,5 +1,5 @@
 import { NextResponse, connection } from "next/server";
-import { and, desc, eq, gte, ilike, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   bankAllocations,
@@ -39,6 +39,13 @@ import { computePackingSummary, type PackingListData } from "@/lib/packing-list"
 import { saveUnstructuredArchive } from "@/lib/unstructured-store";
 import { parseEntityFeatures } from "@/lib/features";
 import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
+import { evaluateDuplicatePurchaseRisk } from "@/lib/duplicate-purchase-guard";
+import {
+  DEFAULT_DUPLICATE_ML_WEIGHTS,
+  scoreCandidateAgainstPeers,
+  type DuplicateMlWeights,
+} from "@/lib/duplicate-entry-ml";
+import { mlModelRegistry } from "@/db";
 import { predictNextInvoiceSeriesNumber } from "@/lib/invoice-series-agent";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -397,7 +404,7 @@ export async function GET(request: Request) {
 
     const [jLinesRaw, iLines, bills, banks, attachRows, accRows, archiveRows] = await Promise.all([
       db.select().from(journalLines).where(eq(journalLines.voucher_id, voucher.id)),
-      db.select().from(voucherInventoryLines).where(eq(voucherInventoryLines.voucher_id, voucher.id)),
+      db.select().from(voucherInventoryLines).where(eq(voucherInventoryLines.voucher_id, voucher.id)).orderBy(asc(voucherInventoryLines.line_no)),
       db.select().from(billAllocations).where(eq(billAllocations.voucher_id, voucher.id)),
       db.select().from(bankAllocations).where(eq(bankAllocations.voucher_id, voucher.id)),
       db
@@ -531,6 +538,7 @@ export async function GET(request: Request) {
       const masterMatches = await db
         .select({
           id: inventoryItems.id,
+          entity_id: inventoryItems.entity_id,
           name: inventoryItems.name,
           sku: inventoryItems.sku,
           unit: inventoryItems.unit,
@@ -538,24 +546,310 @@ export async function GET(request: Request) {
           avg_cost: inventoryItems.avg_cost,
           hsn_code: inventoryItems.hsn_code,
           gst_rate: inventoryItems.gst_rate,
+          stock_category_name: inventoryItems.stock_category_name,
+          stock_group_name: inventoryItems.stock_group_name,
         })
         .from(inventoryItems)
         .where(
           and(
             eq(inventoryItems.tenant_id, tenantId),
-            ...(scopedEntityId ? [eq(inventoryItems.entity_id, scopedEntityId)] : []),
+            ...(access.permissions.entityId ? [eq(inventoryItems.entity_id, access.permissions.entityId)] : []),
             sql`lower(trim(${inventoryItems.name})) = ${cleanLower}`
           )
         )
-        .limit(20);
+        .limit(40);
+
+      // Cross-company Stock Availability for exact item + related HSN / Category / Group (honors branch restriction if any)
+      const entRows = await db
+        .select({ id: entities.id, name: entities.name, company_code: entities.company_code })
+        .from(entities)
+        .where(
+          access.permissions.entityId
+            ? and(eq(entities.tenant_id, tenantId), eq(entities.id, access.permissions.entityId))
+            : eq(entities.tenant_id, tenantId)
+        );
+      const entLookup = new Map(entRows.map((e) => [e.id, e]));
+
+      const rawParamHsn = (url.searchParams.get("hsnCode") || "").replace(/\D/g, "");
+      const targetHsn = String(masterMatches[0]?.hsn_code || invHist[0]?.hsnCode || rawParamHsn || "").replace(/\D/g, "");
+      const targetHsn4 = targetHsn.slice(0, 4);
+      const targetCatRaw = String(masterMatches[0]?.stock_category_name || "").trim();
+      const targetCat = targetCatRaw && targetCatRaw.toLowerCase() !== "primary" ? targetCatRaw.toLowerCase() : "";
+      const targetGrpRaw = String(masterMatches[0]?.stock_group_name || "").trim();
+      const targetGrp = targetGrpRaw && targetGrpRaw.toLowerCase() !== "primary" ? targetGrpRaw.toLowerCase() : "";
+
+      const relOrConds = [sql`lower(trim(${inventoryItems.name})) = ${cleanLower}`];
+      if (targetHsn4.length >= 4) {
+        relOrConds.push(sql`regexp_replace(coalesce(${inventoryItems.hsn_code},''), '[^0-9]', '', 'g') LIKE ${targetHsn4 + "%"}`);
+      }
+      if (targetCat) {
+        relOrConds.push(sql`lower(trim(coalesce(${inventoryItems.stock_category_name},''))) = ${targetCat}`);
+      }
+      if (targetGrp) {
+        relOrConds.push(sql`lower(trim(coalesce(${inventoryItems.stock_group_name},''))) = ${targetGrp}`);
+      }
+
+      const relRows = await db
+        .select({
+          id: inventoryItems.id,
+          entity_id: inventoryItems.entity_id,
+          name: inventoryItems.name,
+          sku: inventoryItems.sku,
+          hsn_code: inventoryItems.hsn_code,
+          stock_category_name: inventoryItems.stock_category_name,
+          stock_group_name: inventoryItems.stock_group_name,
+          unit: inventoryItems.unit,
+          qty_on_hand: inventoryItems.qty_on_hand,
+          avg_cost: inventoryItems.avg_cost,
+          gst_rate: inventoryItems.gst_rate,
+        })
+        .from(inventoryItems)
+        .where(
+          and(
+            eq(inventoryItems.tenant_id, tenantId),
+            ...(access.permissions.entityId ? [eq(inventoryItems.entity_id, access.permissions.entityId)] : []),
+            or(...relOrConds)
+          )
+        )
+        .limit(250);
+
+      const stockItems = relRows
+        .map((it) => {
+          const itHsnDigits = String(it.hsn_code || "").replace(/\D/g, "");
+          const itCat = String(it.stock_category_name || "").trim().toLowerCase();
+          const itGrp = String(it.stock_group_name || "").trim().toLowerCase();
+          const matchKind: "EXACT_ITEM" | "SAME_HSN" | "SAME_CATEGORY" | "SAME_GROUP" =
+            it.name.trim().toLowerCase() === cleanLower
+              ? "EXACT_ITEM"
+              : targetHsn4.length >= 4 && itHsnDigits.startsWith(targetHsn4)
+                ? "SAME_HSN"
+                : targetCat && itCat === targetCat
+                  ? "SAME_CATEGORY"
+                  : "SAME_GROUP";
+          const ent = entLookup.get(it.entity_id);
+          return {
+            id: it.id,
+            entity_id: it.entity_id,
+            entity_name: ent?.name || "Company",
+            company_code: ent?.company_code || "",
+            name: it.name,
+            sku: it.sku || "",
+            hsn_code: it.hsn_code || "",
+            stock_category_name: it.stock_category_name || "",
+            stock_group_name: it.stock_group_name || "",
+            unit: it.unit || "PCS",
+            qty_on_hand: Number(it.qty_on_hand || 0),
+            avg_cost: Number(it.avg_cost || 0),
+            gst_rate: Number(it.gst_rate || 0),
+            match_kind: matchKind,
+          };
+        })
+        .sort((a, b) => {
+          const rank = { EXACT_ITEM: 0, SAME_HSN: 1, SAME_CATEGORY: 2, SAME_GROUP: 3 };
+          if (rank[a.match_kind] !== rank[b.match_kind]) return rank[a.match_kind] - rank[b.match_kind];
+          if ((a.qty_on_hand > 0) !== (b.qty_on_hand > 0)) return a.qty_on_hand > 0 ? -1 : 1;
+          return b.qty_on_hand - a.qty_on_hand || a.entity_name.localeCompare(b.entity_name);
+        });
+
+      const exactIds = masterMatches.map((m) => m.id);
+      let godownBreakdown: Array<{ item_id: string; entity_name: string; godown_name: string; net_qty: number }> = [];
+      if (exactIds.length > 0) {
+        const gRes = await db
+          .execute(
+            sql`SELECT im.item_id, im.entity_id, COALESCE(NULLIF(TRIM(im.godown_name),''),'Main Location') AS godown_name,
+                       SUM(CASE WHEN im.movement_type IN ('INWARD','TRANSFER_IN','PHYSICAL_ADJUST') THEN im.qty ELSE -im.qty END)::float8 AS net_qty
+                FROM inventory_movements im
+                WHERE im.tenant_id = ${tenantId}::uuid
+                  AND im.item_id IN (${sql.join(exactIds.map((id) => sql`${id}::uuid`), sql`, `)})
+                GROUP BY im.item_id, im.entity_id, 3
+                ORDER BY net_qty DESC
+                LIMIT 60`
+          )
+          .catch(() => ({ rows: [] }));
+        const gRows = Array.isArray(gRes) ? gRes : (gRes as { rows?: Array<Record<string, unknown>> })?.rows ?? [];
+        godownBreakdown = gRows.map((g) => ({
+          item_id: String(g.item_id || ""),
+          entity_name: entLookup.get(String(g.entity_id || ""))?.name || "Company",
+          godown_name: String(g.godown_name || "Main Location"),
+          net_qty: Number(Number(g.net_qty || 0).toFixed(4)),
+        }));
+      }
 
       return NextResponse.json({
         historyKind: "ITEM",
         historyName: hName,
         entries: invHist,
         masterMatches,
+        stockAvailability: {
+          targetHsn,
+          targetHsn4,
+          targetCategory: targetCatRaw,
+          targetGroup: targetGrpRaw,
+          items: stockItems,
+          godownBreakdown,
+        },
       });
     }
+
+    const buildCrossCompanyBalances = async (opts: {
+      targetName: string;
+      knownGstin?: string;
+    }) => {
+      const entRows = await db
+        .select({ id: entities.id, name: entities.name, company_code: entities.company_code, gstin: entities.gstin })
+        .from(entities)
+        .where(
+          access.permissions.entityId
+            ? and(eq(entities.tenant_id, tenantId), eq(entities.id, access.permissions.entityId))
+            : eq(entities.tenant_id, tenantId)
+        );
+      const entLookup = new Map(entRows.map((e) => [e.id, e]));
+      const cleanNm = opts.targetName.trim().toLowerCase();
+      let targetGstin = String(opts.knownGstin || "").toUpperCase().trim();
+      let targetPan = targetGstin.length >= 12 ? targetGstin.slice(2, 12) : "";
+
+      if (!targetGstin && cleanNm) {
+        const pSeed = await db
+          .select({ gstin: partyProfiles.gstin, pan: partyProfiles.pan })
+          .from(partyProfiles)
+          .where(
+            and(
+              eq(partyProfiles.tenant_id, tenantId),
+              sql`lower(trim(${partyProfiles.name})) = ${cleanNm}`
+            )
+          )
+          .limit(5);
+        for (const ps of pSeed) {
+          const g = String(ps.gstin || "").toUpperCase().trim();
+          const p = String(ps.pan || "").toUpperCase().trim();
+          if (g.length === 15 && !targetGstin) targetGstin = g;
+          if (p.length === 10 && !targetPan) targetPan = p;
+        }
+        if (!targetPan && targetGstin.length >= 12) targetPan = targetGstin.slice(2, 12);
+      }
+
+      // Match party profiles across ALL authorized companies by GSTIN / PAN / Name
+      const matchPartyNames = new Set<string>([cleanNm]);
+      const matchBasisByEntityName = new Map<string, "GSTIN" | "PAN" | "NAME">();
+      if (targetGstin.length === 15 || targetPan.length === 10 || cleanNm) {
+        const pOr = [sql`lower(trim(${partyProfiles.name})) = ${cleanNm}`];
+        if (targetGstin.length === 15) pOr.push(sql`upper(trim(coalesce(${partyProfiles.gstin},''))) = ${targetGstin}`);
+        if (targetPan.length === 10) {
+          pOr.push(sql`upper(trim(coalesce(${partyProfiles.pan},''))) = ${targetPan}`);
+          pOr.push(sql`substring(upper(trim(coalesce(${partyProfiles.gstin},''))) from 3 for 10) = ${targetPan}`);
+        }
+        const matchedParties = await db
+          .select({
+            entity_id: partyProfiles.entity_id,
+            name: partyProfiles.name,
+            gstin: partyProfiles.gstin,
+            pan: partyProfiles.pan,
+          })
+          .from(partyProfiles)
+          .where(
+            and(
+              eq(partyProfiles.tenant_id, tenantId),
+              ...(access.permissions.entityId ? [eq(partyProfiles.entity_id, access.permissions.entityId)] : []),
+              or(...pOr)
+            )
+          )
+          .limit(100);
+        for (const mp of matchedParties) {
+          const nmLow = mp.name.trim().toLowerCase();
+          if (nmLow) matchPartyNames.add(nmLow);
+          const g = String(mp.gstin || "").toUpperCase().trim();
+          const p = String(mp.pan || "").toUpperCase().trim();
+          const basis: "GSTIN" | "PAN" | "NAME" =
+            targetGstin.length === 15 && g === targetGstin
+              ? "GSTIN"
+              : targetPan.length === 10 && (p === targetPan || (g.length >= 12 && g.slice(2, 12) === targetPan))
+                ? "PAN"
+                : "NAME";
+          const key = `${mp.entity_id}:${nmLow}`;
+          const prev = matchBasisByEntityName.get(key);
+          if (!prev || basis === "GSTIN" || (basis === "PAN" && prev === "NAME")) {
+            matchBasisByEntityName.set(key, basis);
+          }
+        }
+      }
+
+      const nameArr = Array.from(matchPartyNames).filter(Boolean).slice(0, 60);
+      if (nameArr.length === 0) {
+        return { targetGstin, targetPan, totalDr: 0, totalCr: 0, netBalance: 0, netType: "DR" as const, items: [] };
+      }
+
+      const balRes = await db
+        .execute(
+          sql`SELECT c.id AS account_id,
+                     c.entity_id,
+                     c.name AS ledger_name,
+                     COALESCE(c.opening_balance, 0)::float8 AS opening_balance,
+                     COALESCE(NULLIF(UPPER(TRIM(c.opening_balance_type)), ''), 'DR') AS opening_type,
+                     COUNT(DISTINCT v.id)::int AS txn_count,
+                     COALESCE(SUM(jl.debit), 0)::float8 AS total_dr,
+                     COALESCE(SUM(jl.credit), 0)::float8 AS total_cr,
+                     MAX(v.posting_date) AS last_posting_date
+              FROM chart_of_accounts c
+              LEFT JOIN journal_lines jl ON jl.account_id = c.id AND jl.tenant_id = c.tenant_id
+              LEFT JOIN vouchers v ON v.id = jl.voucher_id AND v.status = 'POSTED'
+              WHERE c.tenant_id = ${tenantId}::uuid
+                ${access.permissions.entityId ? sql`AND c.entity_id = ${access.permissions.entityId}::uuid` : sql``}
+                AND (
+                  LOWER(TRIM(c.name)) IN (${sql.join(nameArr.map((n) => sql`${n}`), sql`, `)})
+                  OR LOWER(TRIM(COALESCE(c.tally_original_name, ''))) IN (${sql.join(nameArr.map((n) => sql`${n}`), sql`, `)})
+                )
+              GROUP BY c.id, c.entity_id, c.name, c.opening_balance, c.opening_balance_type
+              ORDER BY c.entity_id, c.name`
+        )
+        .catch(() => ({ rows: [] }));
+
+      const bRows = Array.isArray(balRes) ? balRes : (balRes as { rows?: Array<Record<string, unknown>> })?.rows ?? [];
+      let grandDr = 0;
+      let grandCr = 0;
+      const items = bRows
+        .map((r) => {
+          const eid = String(r.entity_id || "");
+          const ent = entLookup.get(eid);
+          const lName = String(r.ledger_name || "");
+          const opAmt = Number(r.opening_balance || 0);
+          const opType = String(r.opening_type || "DR").toUpperCase() === "CR" ? "CR" : "DR";
+          const opSigned = opType === "CR" ? -opAmt : opAmt;
+          const dr = Number(r.total_dr || 0);
+          const cr = Number(r.total_cr || 0);
+          const netSigned = Number((opSigned + dr - cr).toFixed(2));
+          grandDr += dr + (opType === "DR" ? opAmt : 0);
+          grandCr += cr + (opType === "CR" ? opAmt : 0);
+          return {
+            account_id: String(r.account_id || ""),
+            entity_id: eid,
+            entity_name: ent?.name || "Consolidated / Master",
+            company_code: ent?.company_code || "",
+            ledger_name: lName,
+            match_basis: matchBasisByEntityName.get(`${eid}:${lName.trim().toLowerCase()}`) || "NAME",
+            opening_balance: Number(opAmt.toFixed(2)),
+            opening_type: opType,
+            txn_count: Number(r.txn_count || 0),
+            total_dr: Number(dr.toFixed(2)),
+            total_cr: Number(cr.toFixed(2)),
+            net_balance: Number(Math.abs(netSigned).toFixed(2)),
+            net_type: (netSigned >= 0 ? "DR" : "CR") as "DR" | "CR",
+            net_signed: netSigned,
+            last_posting_date: r.last_posting_date ? String(r.last_posting_date) : "",
+          };
+        })
+        .sort((a, b) => b.net_balance - a.net_balance || a.entity_name.localeCompare(b.entity_name));
+
+      const netTotalSigned = Number((grandDr - grandCr).toFixed(2));
+      return {
+        targetGstin,
+        targetPan,
+        totalDr: Number(grandDr.toFixed(2)),
+        totalCr: Number(grandCr.toFixed(2)),
+        netBalance: Number(Math.abs(netTotalSigned).toFixed(2)),
+        netType: (netTotalSigned >= 0 ? "DR" : "CR") as "DR" | "CR",
+        items,
+      };
+    };
 
     if (historyKind === "PARTY" && hName) {
       const hFrom = (url.searchParams.get("fromDate") || "").trim();
@@ -640,10 +934,14 @@ export async function GET(request: Request) {
         };
       });
 
+      const knownGstin = pRows.find((r) => r.partyGstin && r.partyGstin.trim().length === 15)?.partyGstin || "";
+      const companyBalances = await buildCrossCompanyBalances({ targetName: hName, knownGstin });
+
       return NextResponse.json({
         historyKind: "PARTY",
         historyName: hName,
         entries: enriched,
+        companyBalances,
       });
     }
 
@@ -687,12 +985,71 @@ export async function GET(request: Request) {
         .orderBy(desc(vouchers.posting_date), desc(vouchers.created_at))
         .limit(hLimit);
 
+      const companyBalances = hName
+        ? await buildCrossCompanyBalances({ targetName: hName })
+        : undefined;
+
       return NextResponse.json({
         historyKind: "LEDGER",
         historyName: hName,
         entries: lRows,
+        companyBalances,
       });
     }
+  }
+
+  // Read-only live Duplicate Purchase / Import BOE pre-check endpoint
+  if (url.searchParams.get("checkDup") === "1" && scopedEntityId) {
+    const chkType = (url.searchParams.get("voucherType") || "PURCHASE").toUpperCase();
+    const chkPostDt = (url.searchParams.get("postingDate") || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const chkDtObj = new Date(`${chkPostDt}T00:00:00Z`);
+    const chkFyStartYr = Number.isNaN(chkDtObj.getTime()) ? 2026 : chkDtObj.getUTCMonth() >= 3 ? chkDtObj.getUTCFullYear() : chkDtObj.getUTCFullYear() - 1;
+    const chkPeers = await db
+      .select({
+        id: vouchers.id,
+        voucher_number: vouchers.voucher_number,
+        voucher_type: vouchers.voucher_type,
+        party_name: vouchers.party_name,
+        party_gstin: vouchers.party_gstin,
+        supplier_invoice_no: vouchers.supplier_invoice_no,
+        supplier_invoice_date: vouchers.supplier_invoice_date,
+        bill_of_entry_no: vouchers.bill_of_entry_no,
+        bill_of_entry_date: vouchers.bill_of_entry_date,
+        port_code: vouchers.port_code,
+        bill_of_lading_no: vouchers.bill_of_lading_no,
+        posting_date: vouchers.posting_date,
+        total_amount: vouchers.total_amount,
+        is_import: vouchers.is_import,
+      })
+      .from(vouchers)
+      .where(
+        and(
+          eq(vouchers.tenant_id, tenantId),
+          eq(vouchers.entity_id, scopedEntityId),
+          ne(vouchers.status, "CANCELLED"),
+          gte(vouchers.posting_date, `${chkFyStartYr}-04-01`),
+          lte(vouchers.posting_date, `${chkFyStartYr + 1}-03-31`)
+        )
+      );
+    const verdict = evaluateDuplicatePurchaseRisk(
+      {
+        voucherType: chkType,
+        partyName: url.searchParams.get("partyName") || "",
+        partyGstin: url.searchParams.get("partyGstin") || "",
+        supplierInvoiceNo: url.searchParams.get("supplierInvoiceNo") || "",
+        supplierInvoiceDate: url.searchParams.get("supplierInvoiceDate") || "",
+        postingDate: chkPostDt,
+        grandTotal: Number(url.searchParams.get("grandTotal") || 0),
+        isImport: url.searchParams.get("isImport") === "1",
+        billOfEntryNo: url.searchParams.get("billOfEntryNo") || "",
+        billOfEntryDate: url.searchParams.get("billOfEntryDate") || "",
+        portCode: url.searchParams.get("portCode") || "",
+        billOfLadingNo: url.searchParams.get("billOfLadingNo") || "",
+        excludeVoucherId: url.searchParams.get("excludeVoucherId") || undefined,
+      },
+      chkPeers
+    );
+    return NextResponse.json({ ok: true, ...verdict });
   }
 
   // Server-side paginated register list (supports 20,000+ vouchers)
@@ -785,8 +1142,19 @@ export async function GET(request: Request) {
       ilike(vouchers.supplier_invoice_no, pattern),
       ilike(vouchers.narration, pattern),
       ilike(vouchers.bill_of_entry_no, pattern),
+      ilike(vouchers.bill_of_lading_no, pattern),
+      ilike(vouchers.port_code, pattern),
+      ilike(vouchers.eway_bill_no, pattern),
+      ilike(vouchers.irn_no, pattern),
+      ilike(vouchers.vehicle_no, pattern),
+      ilike(vouchers.posting_date, pattern),
+      sql`COALESCE(${vouchers.total_amount}::text, '') ILIKE ${pattern}`,
+      sql`COALESCE(${vouchers.taxable_amount}::text, '') ILIKE ${pattern}`,
+      sql`COALESCE(${vouchers.gst_amount}::text, '') ILIKE ${pattern}`,
       sql`(${qCompact.length >= 2} AND regexp_replace(lower(COALESCE(${vouchers.party_name}, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})`,
       sql`(${qCompact.length >= 2} AND regexp_replace(lower(COALESCE(${vouchers.voucher_number}, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})`,
+      sql`(${qCompact.length >= 2} AND regexp_replace(lower(COALESCE(${vouchers.supplier_invoice_no}, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})`,
+      sql`(${qCompact.length >= 2} AND regexp_replace(lower(COALESCE(${vouchers.bill_of_entry_no}, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})`,
       sql`COALESCE(${vouchers.party_name}, '') % ${qLower}`,
       sql`(${qLower.length >= 2} AND word_similarity(${qLower}, lower(COALESCE(${vouchers.party_name}, ''))) >= 0.28)`,
       partyPhoneticCond ?? undefined,
@@ -795,6 +1163,7 @@ export async function GET(request: Request) {
         WHERE vil.voucher_id = ${vouchers.id}
           AND (
             COALESCE(vil.item_name, '') ILIKE ${pattern}
+            OR COALESCE(vil.hsn_code, '') ILIKE ${pattern}
             OR (${qCompact.length >= 2} AND regexp_replace(lower(COALESCE(vil.item_name, '')), '[^a-z0-9]+', '', 'g') LIKE ${qCompactLike})
             OR COALESCE(vil.item_name, '') % ${qLower}
             OR (${qLower.length >= 2} AND word_similarity(${qLower}, lower(COALESCE(vil.item_name, ''))) >= 0.28)
@@ -1144,16 +1513,29 @@ export async function POST(request: Request) {
     d.voucherType === "JOURNAL" ||
     d.voucherType === "PAYMENT";
 
-  if (!isNonPosting && d.status !== "CANCELLED" && (isOutwardUniqueNoType || (isInwardBillFamilyType && cleanSupplierBillNo && d.partyName.trim()))) {
+  const cleanBoeNo = (d.billOfEntryNo ?? "").trim();
+  const cleanBlNo = (d.billOfLadingNo ?? "").trim();
+  const shouldCheckInwardDup =
+    isInwardBillFamilyType &&
+    Boolean(cleanSupplierBillNo || cleanBoeNo || cleanBlNo || (d.partyName.trim() && totalDebit > 1));
+
+  if (!isNonPosting && d.status !== "CANCELLED" && (isOutwardUniqueNoType || shouldCheckInwardDup)) {
     const fyRows = await db
       .select({
         id: vouchers.id,
         voucher_number: vouchers.voucher_number,
         voucher_type: vouchers.voucher_type,
         party_name: vouchers.party_name,
+        party_gstin: vouchers.party_gstin,
         supplier_invoice_no: vouchers.supplier_invoice_no,
         supplier_invoice_date: vouchers.supplier_invoice_date,
+        bill_of_entry_no: vouchers.bill_of_entry_no,
+        bill_of_entry_date: vouchers.bill_of_entry_date,
+        port_code: vouchers.port_code,
+        bill_of_lading_no: vouchers.bill_of_lading_no,
         posting_date: vouchers.posting_date,
+        total_amount: vouchers.total_amount,
+        is_import: vouchers.is_import,
       })
       .from(vouchers)
       .where(
@@ -1191,63 +1573,102 @@ export async function POST(request: Request) {
       }
     }
 
-    // Rule B: PURCHASE / EXPENSE / JOURNAL / PAYMENT (shared inward bill family) + DEBIT_NOTE
-    if (isInwardBillFamilyType && cleanSupplierBillNo && d.partyName.trim()) {
-      const normalizedBill = cleanSupplierBillNo.toLowerCase();
-      const normalizedParty = d.partyName.trim().toLowerCase();
-      const isSameBillFamily = (peerType: string) =>
-        d.voucherType === "DEBIT_NOTE"
-          ? peerType === "DEBIT_NOTE"
-          : peerType === "PURCHASE" ||
-            peerType === "EXPENSE" ||
-            peerType === "JOURNAL" ||
-            peerType === "PAYMENT";
-      const targetBillDate = (resolvedSupplierDate || d.postingDate).slice(0, 10);
-      const matchingPeers = fyRows.filter(
-        (r) =>
-          isSameBillFamily(r.voucher_type) &&
-          (r.party_name || "").trim().toLowerCase() === normalizedParty &&
-          (r.supplier_invoice_no || "").trim().toLowerCase() === normalizedBill
+    // Rule B (Smart Multi-Layer Guard): Domestic Purchase/Expense/DN/JV/Payment + Import Purchase BOE/BL Guard
+    if (shouldCheckInwardDup) {
+      const dupVerdict = evaluateDuplicatePurchaseRisk(
+        {
+          voucherType: d.voucherType,
+          partyName: d.partyName,
+          partyGstin: d.partyGstin,
+          supplierInvoiceNo: cleanSupplierBillNo,
+          supplierInvoiceDate: resolvedSupplierDate,
+          postingDate: d.postingDate,
+          grandTotal: totalDebit > 0 ? totalDebit : d.taxableAmount + d.gstAmount,
+          isImport: Boolean(d.isImport || cleanBoeNo),
+          billOfEntryNo: cleanBoeNo,
+          billOfEntryDate: d.billOfEntryDate,
+          portCode: d.portCode,
+          billOfLadingNo: cleanBlNo,
+          allowDuplicateBillDiffDate: d.allowDuplicateBillDiffDate,
+        },
+        fyRows
       );
-      const exactDateDup = matchingPeers.find(
-        (r) => ((r.supplier_invoice_date || r.posting_date || "").slice(0, 10)) === targetBillDate
-      );
-      if (exactDateDup) {
+      if (dupVerdict.isDuplicate) {
         return NextResponse.json(
           {
-            error: `Duplicate Entry Blocked: Same Party "${d.partyName.trim()}", Invoice/Bill No. "${cleanSupplierBillNo}", and Date (${targetBillDate}) already entered on ${exactDateDup.voucher_type} ${exactDateDup.voucher_number}.`,
-            code: "DUPLICATE_PARTY_BILL_EXACT",
-            field: "supplierInvoiceNo",
-            fields: ["partyName", "supplierInvoiceNo", "supplierInvoiceDate"],
-            existingVoucher: {
-              voucherNumber: exactDateDup.voucher_number,
-              voucherType: exactDateDup.voucher_type,
-              postingDate: exactDateDup.posting_date,
-              supplierInvoiceDate: exactDateDup.supplier_invoice_date || exactDateDup.posting_date,
-            },
+            error: dupVerdict.message,
+            code: dupVerdict.code,
+            ...(dupVerdict.allowOverride ? { allowOverride: true } : {}),
+            field: dupVerdict.field,
+            fields: dupVerdict.fields,
+            existingVoucher: dupVerdict.existingVoucher,
           },
           { status: 409 }
         );
       }
-      const diffDateDup = matchingPeers[0];
-      if (diffDateDup && !d.allowDuplicateBillDiffDate) {
-        const prevDate = (diffDateDup.supplier_invoice_date || diffDateDup.posting_date || "").slice(0, 10);
-        return NextResponse.json(
-          {
-            error: `Already Entered! Party "${d.partyName.trim()}" + Invoice/Bill No. "${cleanSupplierBillNo}" already exists on ${diffDateDup.voucher_type} ${diffDateDup.voucher_number} (Date: ${prevDate}; current Date: ${targetBillDate}). Confirm OK/Yes to save anyway.`,
-            code: "DUPLICATE_PARTY_BILL_DIFF_DATE",
-            allowOverride: true,
-            field: "supplierInvoiceNo",
-            fields: ["partyName", "supplierInvoiceNo"],
-            existingVoucher: {
-              voucherNumber: diffDateDup.voucher_number,
-              voucherType: diffDateDup.voucher_type,
-              postingDate: diffDateDup.posting_date,
-              supplierInvoiceDate: prevDate,
+
+      // Layer 2: L2-Regularized ML Duplicate Classifier (>=90% = HARD BLOCK, 62-89% = Review Warning)
+      let dupWeights: DuplicateMlWeights = DEFAULT_DUPLICATE_ML_WEIGHTS;
+      try {
+        const [mlRow] = await db
+          .select({ jsonb: mlModelRegistry.parameters_jsonb, json: mlModelRegistry.parameters_json })
+          .from(mlModelRegistry)
+          .where(eq(mlModelRegistry.model_key, `duplicate_entry_ml:${d.tenantId}`))
+          .limit(1);
+        const parsedState =
+          mlRow?.jsonb && typeof mlRow.jsonb === "object"
+            ? (mlRow.jsonb as { state?: { weights?: DuplicateMlWeights } })
+            : mlRow?.json
+              ? (JSON.parse(mlRow.json) as { state?: { weights?: DuplicateMlWeights } })
+              : null;
+        if (parsedState?.state?.weights) dupWeights = parsedState.state.weights;
+      } catch {
+        // Fallback safely to calibrated statutory prior weights
+      }
+      const mlHit = scoreCandidateAgainstPeers(
+        {
+          voucherType: d.voucherType,
+          partyName: d.partyName,
+          partyGstin: d.partyGstin,
+          supplierInvoiceNo: cleanSupplierBillNo,
+          supplierInvoiceDate: resolvedSupplierDate,
+          billOfEntryNo: cleanBoeNo,
+          billOfEntryDate: d.billOfEntryDate,
+          billOfLadingNo: cleanBlNo,
+          postingDate: d.postingDate,
+          totalAmount: totalDebit > 0 ? totalDebit : d.taxableAmount + d.gstAmount,
+          narration: d.narration,
+        },
+        fyRows,
+        dupWeights,
+        0.62
+      );
+      if (mlHit) {
+        const pct = Math.round(mlHit.probability * 100);
+        const hardBlock = mlHit.probability >= 0.9;
+        if (hardBlock || !d.allowDuplicateBillDiffDate) {
+          return NextResponse.json(
+            {
+              error: hardBlock
+                ? `ML Duplicate BLOCKED (${pct}% confidence ≥ 90%): Matches ${mlHit.peer.voucher_type} ${mlHit.peer.voucher_number} (${mlHit.peer.party_name || "—"}, Dt ${mlHit.peer.posting_date}). Reasons: ${mlHit.reasons.join(", ")}. Entry cannot be saved.`
+                : `ML Duplicate Warning (${pct}% confidence): May duplicate ${mlHit.peer.voucher_type} ${mlHit.peer.voucher_number} (${mlHit.peer.party_name || "—"}, Dt ${mlHit.peer.posting_date}). Reasons: ${mlHit.reasons.join(", ")}. Confirm OK to save anyway.`,
+              code: hardBlock ? "DUPLICATE_ML_BLOCKED_90" : "DUPLICATE_ML_REVIEW",
+              ...(hardBlock ? {} : { allowOverride: true }),
+              mlConfidencePct: pct,
+              mlReasons: mlHit.reasons,
+              mlFeatures: mlHit.features,
+              field: cleanBoeNo ? "billOfEntryNo" : "supplierInvoiceNo",
+              fields: [cleanBoeNo ? "billOfEntryNo" : "supplierInvoiceNo", "partyName"],
+              existingVoucher: {
+                voucherNumber: mlHit.peer.voucher_number,
+                voucherType: mlHit.peer.voucher_type,
+                postingDate: mlHit.peer.posting_date,
+                partyName: mlHit.peer.party_name,
+              },
             },
-          },
-          { status: 409 }
-        );
+            { status: 409 }
+          );
+        }
       }
     }
   }

@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useMemo, useState } from "react";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -778,7 +779,7 @@ export function GstGstr1SummaryReconCard({
                                           <tbody className="divide-y divide-slate-100">
                                             {hsnDrillLines.map((ln, idx) => (
                                               <tr key={`${ln.voucherId}-${idx}`} className="hover:bg-amber-50/50">
-                                                <td className="px-2 py-1 font-mono whitespace-nowrap">{ln.postingDate}</td>
+                                                <td className="px-2 py-1 font-mono whitespace-nowrap">{formatDateDdMmYy(ln.postingDate)}</td>
                                                 <td className="px-2 py-1 font-mono font-semibold text-slate-900 whitespace-nowrap">
                                                   {ln.voucherNumber}
                                                   {ln.voucherType === "CREDIT_NOTE" && <span className="ml-1 text-[9px] rounded bg-rose-100 text-rose-800 px-1">CN</span>}
@@ -1018,7 +1019,7 @@ export function GstGstr1SummaryReconCard({
                                     <tbody className="divide-y divide-slate-100">
                                       {visibleDocLines.map((ln) => (
                                         <tr key={ln.voucherId} className={ln.status === "CANCELLED" ? "bg-rose-50/40 text-slate-500 line-through" : "hover:bg-amber-50/50"}>
-                                          <td className="px-2 py-1 font-mono whitespace-nowrap">{ln.postingDate}</td>
+                                          <td className="px-2 py-1 font-mono whitespace-nowrap">{formatDateDdMmYy(ln.postingDate)}</td>
                                           <td className="px-2 py-1 font-mono font-semibold text-slate-900 whitespace-nowrap">{ln.voucherNumber}</td>
                                           <td className="px-2 py-1">
                                             <span className={`rounded px-1.5 py-0 text-[9px] font-bold no-underline ${ln.status === "CANCELLED" ? "bg-rose-100 text-rose-800" : "bg-emerald-100 text-emerald-800"}`}>
@@ -1177,7 +1178,7 @@ export function GstGstr1SummaryReconCard({
                                     <tbody className="divide-y divide-slate-100">
                                       {nilDrillLines.map((ln) => (
                                         <tr key={ln.voucherId} className="hover:bg-amber-50/50">
-                                          <td className="px-2 py-1 font-mono whitespace-nowrap">{ln.postingDate}</td>
+                                          <td className="px-2 py-1 font-mono whitespace-nowrap">{formatDateDdMmYy(ln.postingDate)}</td>
                                           <td className="px-2 py-1 font-mono font-semibold text-slate-900 whitespace-nowrap">{ln.voucherNumber}</td>
                                           <td className="px-2 py-1">
                                             <div className="max-w-[180px] truncate">{ln.partyName}</div>

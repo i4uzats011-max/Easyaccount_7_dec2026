@@ -21,6 +21,7 @@ import {
   trainGstReconWeights,
   type GstReconMlModelState,
 } from "@/lib/gst-recon-ml";
+import { computeBayesianSmoothedAccuracy } from "@/lib/ml-anti-overfit";
 import { upsertMlRegistryLocked } from "@/lib/ml-registry-upsert";
 import {
   getSystemErrorLogReport,
@@ -601,7 +602,13 @@ export async function POST(request: Request) {
         errorTrained.learnedModel.adaptiveRules
       ),
     };
-    const accuracyScore = Math.min(0.9999, Math.max(0.5, trainedState.reconciledRatePct / 100)).toFixed(4);
+    const accuracyScore = computeBayesianSmoothedAccuracy(
+      trainedState.totalMatched,
+      trainedState.samplesTrained,
+      0.72,
+      12,
+      0.985
+    ).toFixed(4);
 
     await upsertMlRegistryLocked({
       modelKey,
