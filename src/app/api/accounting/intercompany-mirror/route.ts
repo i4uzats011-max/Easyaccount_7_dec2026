@@ -5,7 +5,9 @@ import { db, entities, vouchers } from "@/db";
 import { ensureTenantAccess } from "@/lib/accounting";
 import { requireSessionUser } from "@/lib/auth/server";
 import {
+  doesMirrorRequireEwbAndIrn,
   getMirrorTargetVoucherType,
+  hasCompletedEwbAndIrn,
   isInterCompanyMirrorEligible,
   mirrorVoucherToSiblingEntity,
 } from "@/lib/intercompany-mirror";
@@ -44,6 +46,8 @@ export async function GET(request: Request) {
       total_amount: vouchers.total_amount,
       status: vouchers.status,
       narration: vouchers.narration,
+      eway_bill_no: vouchers.eway_bill_no,
+      irn_no: vouchers.irn_no,
     })
     .from(vouchers)
     .where(and(eq(vouchers.id, sourceVoucherId), eq(vouchers.tenant_id, tenantId)))
@@ -64,7 +68,17 @@ export async function GET(request: Request) {
   const typeEligible = isInterCompanyMirrorEligible(src.voucher_type);
   const notCancelled = String(src.status || "").toUpperCase() !== "CANCELLED";
   const notAlreadyMirror = !String(src.narration || "").includes("[IC-MIRROR:");
-  const eligible = typeEligible && notCancelled && notAlreadyMirror;
+  const requiresEwbAndIrn = doesMirrorRequireEwbAndIrn(src.voucher_type);
+  const hasEwayBill = Boolean(String(src.eway_bill_no || "").trim());
+  const hasIrn = Boolean(String(src.irn_no || "").trim());
+  const ewbIrnReady = !requiresEwbAndIrn || (hasEwayBill && hasIrn);
+  const eligible = typeEligible && notCancelled && notAlreadyMirror && ewbIrnReady;
+
+  const missingDocs: string[] = [];
+  if (requiresEwbAndIrn) {
+    if (!hasEwayBill) missingDocs.push("E-Way Bill");
+    if (!hasIrn) missingDocs.push("e-Invoice (IRN)");
+  }
 
   const ineligibleReason = !typeEligible
     ? `Inter-company mirror is strictly limited to SALES, PURCHASE, CREDIT_NOTE, DEBIT_NOTE, and JOURNAL vouchers. ${src.voucher_type} (Banking / Payment / Receipt / Contra / Stock) is excluded.`
@@ -72,7 +86,9 @@ export async function GET(request: Request) {
       ? "Cancelled vouchers cannot be mirrored."
       : !notAlreadyMirror
         ? "This voucher is already an auto-mirrored inter-company entry."
-        : null;
+        : !ewbIrnReady
+          ? `For ${src.voucher_type}, BOTH E-Way Bill and e-Invoice (IRN) must be completed before creating an inter-company mirror. Pending: ${missingDocs.join(" & ")}.`
+          : null;
 
   const mirrorTargetType = typeEligible ? getMirrorTargetVoucherType(src.voucher_type) : null;
 
@@ -100,6 +116,9 @@ export async function GET(request: Request) {
     ok: true,
     eligible,
     ineligibleReason,
+    requiresEwbAndIrn,
+    hasEwayBill,
+    hasIrn,
     mirrorTargetType,
     source: {
       id: src.id,
@@ -137,9 +156,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "RBAC: cross-subsidiary mirror requires multi-branch access" }, { status: 403 });
   }
 
-  // Explicitly reject disallowed (banking / non-eligible) voucher types with HTTP 400
+  // Explicitly reject disallowed (banking / non-eligible) voucher types and incomplete bill EWB/IRN with HTTP 400
   const [srcTypeCheck] = await db
-    .select({ voucher_type: vouchers.voucher_type })
+    .select({
+      voucher_type: vouchers.voucher_type,
+      eway_bill_no: vouchers.eway_bill_no,
+      irn_no: vouchers.irn_no,
+    })
     .from(vouchers)
     .where(and(eq(vouchers.id, parsed.data.sourceVoucherId), eq(vouchers.tenant_id, parsed.data.tenantId)))
     .limit(1);
@@ -150,6 +173,17 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         error: `Inter-company mirror is not allowed for ${srcTypeCheck.voucher_type}. Strictly allowed: SALES, PURCHASE, CREDIT_NOTE, DEBIT_NOTE, JOURNAL (Banking / Payment / Receipt / Contra excluded).`,
+      },
+      { status: 400 }
+    );
+  }
+  if (doesMirrorRequireEwbAndIrn(srcTypeCheck.voucher_type) && !hasCompletedEwbAndIrn(srcTypeCheck)) {
+    const missing: string[] = [];
+    if (!String(srcTypeCheck.eway_bill_no || "").trim()) missing.push("E-Way Bill");
+    if (!String(srcTypeCheck.irn_no || "").trim()) missing.push("e-Invoice (IRN)");
+    return NextResponse.json(
+      {
+        error: `Inter-company mirror for ${srcTypeCheck.voucher_type} is allowed ONLY after both E-Way Bill and e-Invoice (IRN) are done. Pending: ${missing.join(" & ")}.`,
       },
       { status: 400 }
     );

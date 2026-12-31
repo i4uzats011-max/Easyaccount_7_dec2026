@@ -24,6 +24,9 @@ interface MirrorInfoResponse {
   ok: boolean;
   eligible: boolean;
   ineligibleReason: string | null;
+  requiresEwbAndIrn?: boolean;
+  hasEwayBill?: boolean;
+  hasIrn?: boolean;
   mirrorTargetType: string | null;
   source: {
     id: string;
@@ -225,6 +228,32 @@ export function InterCompanyMirrorModal({
                   {info.source.party_gstin ? ` • ${info.source.party_gstin}` : ""}
                   {" "}• Date: {formatDateDdMmYy(info.source.posting_date)}
                 </div>
+                {info.requiresEwbAndIrn ? (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    <span
+                      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                        info.hasEwayBill
+                          ? "bg-emerald-50 border-emerald-300 text-emerald-800"
+                          : "bg-amber-50 border-amber-300 text-amber-800"
+                      }`}
+                    >
+                      E-Way Bill: {info.hasEwayBill ? "Done ✓" : "Pending"}
+                    </span>
+                    <span
+                      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                        info.hasIrn
+                          ? "bg-emerald-50 border-emerald-300 text-emerald-800"
+                          : "bg-amber-50 border-amber-300 text-amber-800"
+                      }`}
+                    >
+                      e-Invoice (IRN): {info.hasIrn ? "Done ✓" : "Pending"}
+                    </span>
+                  </div>
+                ) : info.source.voucher_type === "JOURNAL" ? (
+                  <div className="text-[10px] font-semibold text-indigo-700 pt-0.5">
+                    Journal entry — E-Way Bill / e-Invoice not required for mirror.
+                  </div>
+                ) : null}
               </div>
 
               {!info.eligible ? (

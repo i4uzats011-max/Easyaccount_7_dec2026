@@ -6931,11 +6931,19 @@ export function SalesInvoiceStudio({
         throw new Error(`${parsed.message}${parsed.fieldList.length ? ` [Fields: ${parsed.fieldList.join(", ")}]` : ""}${parsed.fixHint ? ` | Fix: ${parsed.fixHint}` : ""}`);
       }
 
-      const createdVoucher = json.voucher as { id: string; voucher_number: string };
+      const createdVoucher = json.voucher as {
+        id: string;
+        voucher_number: string;
+        eway_bill_no?: string;
+        irn_no?: string;
+      };
       const attachedMeta = await postFilesToByos(createdVoucher.id);
       const icMatchedSibling = INTERCOMPANY_MIRROR_TYPES.has(String(effectiveVoucherType || "").toUpperCase())
         ? findMatchingSiblingEntity(isGstActive ? partyGstin : "", partyName)
         : null;
+      const savedHasEwb = Boolean((createdVoucher.eway_bill_no || scannedEwayBillNo || "").trim());
+      const savedHasIrn = Boolean((createdVoucher.irn_no || scannedIrnNo || "").trim());
+      const isJournalSave = String(effectiveVoucherType || "").toUpperCase() === "JOURNAL";
       if (attachedMeta.savedCount > 0) {
         setScanDocResult(null);
         onStatus(
@@ -6943,7 +6951,13 @@ export function SalesInvoiceStudio({
         );
       }
       if (icMatchedSibling) {
-        setIcMirrorModal({ sourceVoucherId: createdVoucher.id, mode: "save_prompt" });
+        if (isJournalSave || (savedHasEwb && savedHasIrn)) {
+          setIcMirrorModal({ sourceVoucherId: createdVoucher.id, mode: "save_prompt" });
+        } else {
+          onStatus(
+            `Saved ${createdVoucher.voucher_number} ✓ Inter-company mirror to ${icMatchedSibling.company_code} is held until BOTH E-Way Bill & e-Invoice (IRN) are completed.`
+          );
+        }
       }
 
       // Automatically remove the saved bill from the Batch Queue list
@@ -10361,11 +10375,16 @@ export function SalesInvoiceStudio({
             distanceKm: Number(json.resolvedDistanceKm || effectiveDist) || undefined,
           }),
         });
+        const patchJson = await patchRes.json().catch(() => ({}));
         if (!patchRes.ok) {
-          const pj = await patchRes.json().catch(() => ({}));
-          onError(`E-Way Bill ${ewbNo} generated on portal, but linking to bill failed: ${pj.error || patchRes.status}. Copy ${ewbNo} & click Save Part-A/B.`);
+          onError(`E-Way Bill ${ewbNo} generated on portal, but linking to bill failed: ${patchJson.error || patchRes.status}. Copy ${ewbNo} & click Save Part-A/B.`);
           return;
         }
+        const mirroredNote = patchJson?.autoMirror?.autoMirrored
+          ? ` • Auto-mirrored to ${patchJson.autoMirror.autoMirrored.targetEntityCode} as ${patchJson.autoMirror.autoMirrored.mirroredVoucherType} ${patchJson.autoMirror.autoMirrored.mirroredVoucherNumber} ✓`
+          : patchJson?.autoMirror?.syncedExisting
+            ? " • Synced EWB to subsidiary mirror ✓"
+            : "";
         setSavedInvoice((prev) =>
           prev
             ? {
@@ -10380,6 +10399,12 @@ export function SalesInvoiceStudio({
             : prev
         );
         await onReloadWorkspace();
+        onStatus(
+          `E-Way Bill ${ewbNo} ${json.recoveredFromDuplicate ? "recovered &" : ""} linked to ${invNo} (${
+            json.resolvedDistanceKm || effectiveDist
+          } km)${mirroredNote} ✓`
+        );
+        return;
       }
       onStatus(
         `E-Way Bill ${ewbNo} ${json.recoveredFromDuplicate ? "recovered &" : ""} linked to ${invNo} (${
@@ -10614,11 +10639,16 @@ export function SalesInvoiceStudio({
             ...(json.ewbNo ? { ewayBillNo: String(json.ewbNo), ewayDate: json.ewbDt || undefined, ewayValidUntil: json.ewbValidTill || undefined } : {}),
           }),
         });
+        const patchJson = await patchRes.json().catch(() => ({}));
         if (!patchRes.ok) {
-          const pj = await patchRes.json().catch(() => ({}));
-          onError(`IRN ${irnNo} generated on IRP, but linking failed: ${pj.error || patchRes.status}`);
+          onError(`IRN ${irnNo} generated on IRP, but linking failed: ${patchJson.error || patchRes.status}`);
           return;
         }
+        const mirroredNote = patchJson?.autoMirror?.autoMirrored
+          ? ` • Auto-mirrored to ${patchJson.autoMirror.autoMirrored.targetEntityCode} as ${patchJson.autoMirror.autoMirrored.mirroredVoucherType} ${patchJson.autoMirror.autoMirrored.mirroredVoucherNumber} ✓`
+          : patchJson?.autoMirror?.syncedExisting
+            ? " • Synced IRN to subsidiary mirror ✓"
+            : "";
         setSavedInvoice((prev) =>
           prev
             ? {
@@ -10632,6 +10662,12 @@ export function SalesInvoiceStudio({
             : prev
         );
         await onReloadWorkspace();
+        onStatus(
+          `E-Invoice IRN ${irnNo.slice(0, 12)}… ${json.recoveredFromDuplicate ? "recovered &" : ""} linked to ${invNo}${
+            json.ewbNo ? ` + EWB ${json.ewbNo}` : ""
+          }${mirroredNote} ✓`
+        );
+        return;
       }
       onStatus(
         `E-Invoice IRN ${irnNo.slice(0, 12)}… ${json.recoveredFromDuplicate ? "recovered &" : ""} linked to ${invNo}${

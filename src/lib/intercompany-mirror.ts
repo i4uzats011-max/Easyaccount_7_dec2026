@@ -34,6 +34,23 @@ export function isInterCompanyMirrorEligible(srcType: string): boolean {
   return ALLOWED_MIRROR_TYPE_SET.has(String(srcType || "").trim().toUpperCase());
 }
 
+/**
+ * Bill entries (Sales, Purchase, Credit Note, Debit Note) strictly require BOTH
+ * an E-Way Bill number and an e-Invoice IRN before inter-company mirroring is allowed.
+ * Journal vouchers do not require EWB/IRN and can be mirrored immediately.
+ */
+export function doesMirrorRequireEwbAndIrn(srcType: string): boolean {
+  const t = String(srcType || "").trim().toUpperCase();
+  return t === "SALES" || t === "PURCHASE" || t === "CREDIT_NOTE" || t === "DEBIT_NOTE";
+}
+
+export function hasCompletedEwbAndIrn(v: {
+  eway_bill_no?: string | null;
+  irn_no?: string | null;
+}): boolean {
+  return Boolean(String(v.eway_bill_no || "").trim() && String(v.irn_no || "").trim());
+}
+
 export function getMirrorTargetVoucherType(
   srcType: string
 ): AllowedMirrorType {
@@ -187,6 +204,14 @@ export async function mirrorVoucherToSiblingEntity(params: {
   if (String(src.narration || "").includes("[IC-MIRROR:")) {
     throw new Error("This voucher is already an auto-mirrored inter-company entry (reverse mirroring blocked to prevent loops).");
   }
+  if (doesMirrorRequireEwbAndIrn(src.voucher_type) && !hasCompletedEwbAndIrn(src)) {
+    const missing: string[] = [];
+    if (!String(src.eway_bill_no || "").trim()) missing.push("E-Way Bill");
+    if (!String(src.irn_no || "").trim()) missing.push("e-Invoice (IRN)");
+    throw new Error(
+      `Inter-company mirror for ${src.voucher_type} requires BOTH E-Way Bill and e-Invoice (IRN) first. Missing: ${missing.join(" & ")}.`
+    );
+  }
 
   const [srcEnt] = await db
     .select()
@@ -333,6 +358,9 @@ export async function mirrorVoucherToSiblingEntity(params: {
         assessable_value: src.assessable_value || "0",
         is_rcm: Boolean(src.is_rcm),
         eway_bill_no: src.eway_bill_no || "",
+        eway_date: src.eway_date || "",
+        eway_valid_until: src.eway_valid_until || "",
+        eway_qr_payload: src.eway_qr_payload || "",
         vehicle_no: src.vehicle_no || "",
         transporter_name: src.transporter_name || "",
         transporter_id: src.transporter_id || "",
@@ -728,4 +756,97 @@ export async function mirrorVoucherToSiblingEntity(params: {
     targetEntityName: targetEntity.name,
     totalAmount: rawTotal,
   };
+}
+
+/**
+ * Called after E-Way Bill / e-Invoice / logistics updates on a voucher:
+ * 1) If an inter-company mirror already exists (`[IC-MIRROR:<id>]`), syncs EWB/IRN/vehicle fields onto it.
+ * 2) If no mirror exists yet, the source is an eligible non-bank POSTED bill between subsidiaries,
+ *    and BOTH E-Way Bill and e-Invoice (IRN) are now present, automatically creates the mirror entry.
+ */
+export async function syncOrAutoMirrorAfterEwbIrn(params: {
+  tenantId: string;
+  sourceVoucherId: string;
+  actorUserId: string;
+  actorEmail: string;
+}): Promise<{
+  syncedExisting: boolean;
+  autoMirrored?: InterCompanyMirrorResult;
+  skippedReason?: string;
+}> {
+  const [src] = await db
+    .select()
+    .from(vouchers)
+    .where(and(eq(vouchers.id, params.sourceVoucherId), eq(vouchers.tenant_id, params.tenantId)))
+    .limit(1);
+  if (!src) return { syncedExisting: false, skippedReason: "source_not_found" };
+  if (String(src.narration || "").includes("[IC-MIRROR:")) {
+    return { syncedExisting: false, skippedReason: "already_a_mirror" };
+  }
+  if (!isInterCompanyMirrorEligible(src.voucher_type)) {
+    return { syncedExisting: false, skippedReason: "type_excluded" };
+  }
+
+  const mirrorTag = `[IC-MIRROR:${src.id}]`;
+  const [existingMirror] = await db
+    .select({ id: vouchers.id })
+    .from(vouchers)
+    .where(and(eq(vouchers.tenant_id, params.tenantId), sql`${vouchers.narration} LIKE ${"%" + mirrorTag + "%"}`))
+    .limit(1);
+
+  if (existingMirror) {
+    await db
+      .update(vouchers)
+      .set({
+        eway_bill_no: src.eway_bill_no || "",
+        eway_date: src.eway_date || "",
+        eway_valid_until: src.eway_valid_until || "",
+        eway_qr_payload: src.eway_qr_payload || "",
+        vehicle_no: src.vehicle_no || "",
+        transporter_name: src.transporter_name || "",
+        transporter_id: src.transporter_id || "",
+        irn_no: src.irn_no || "",
+        irn_ack_no: src.irn_ack_no || "",
+        irn_ack_date: src.irn_ack_date || "",
+        irn_signed_qr: src.irn_signed_qr || "",
+      })
+      .where(and(eq(vouchers.id, existingMirror.id), eq(vouchers.tenant_id, params.tenantId)));
+    return { syncedExisting: true };
+  }
+
+  if (String(src.status || "").toUpperCase() !== "POSTED") {
+    return { syncedExisting: false, skippedReason: "not_posted" };
+  }
+  if (doesMirrorRequireEwbAndIrn(src.voucher_type) && !hasCompletedEwbAndIrn(src)) {
+    return { syncedExisting: false, skippedReason: "pending_ewb_and_irn" };
+  }
+
+  // Only auto-mirror when counterparty unambiguously matches a sibling subsidiary (by GSTIN or exact Name)
+  const siblings = await db
+    .select({ id: entities.id, name: entities.name, gstin: entities.gstin })
+    .from(entities)
+    .where(and(eq(entities.tenant_id, params.tenantId), ne(entities.id, src.entity_id)));
+
+  const srcGstin = (src.party_gstin || "").trim().toUpperCase();
+  const srcPartyNorm = (src.party_name || "").trim().toLowerCase();
+  const matched =
+    (srcGstin.length === 15
+      ? siblings.find((e) => (e.gstin || "").trim().toUpperCase() === srcGstin)
+      : undefined) ||
+    (srcPartyNorm
+      ? siblings.find((e) => (e.name || "").trim().toLowerCase() === srcPartyNorm)
+      : undefined);
+
+  if (!matched) {
+    return { syncedExisting: false, skippedReason: "no_matching_subsidiary" };
+  }
+
+  const autoMirrored = await mirrorVoucherToSiblingEntity({
+    tenantId: params.tenantId,
+    sourceVoucherId: src.id,
+    targetEntityId: matched.id,
+    actorUserId: params.actorUserId,
+    actorEmail: params.actorEmail,
+  });
+  return { syncedExisting: false, autoMirrored };
 }

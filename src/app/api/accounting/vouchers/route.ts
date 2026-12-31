@@ -38,6 +38,7 @@ import { requireSessionUser } from "@/lib/auth/server";
 import { computePackingSummary, type PackingListData } from "@/lib/packing-list";
 import { saveUnstructuredArchive } from "@/lib/unstructured-store";
 import { parseEntityFeatures } from "@/lib/features";
+import { syncOrAutoMirrorAfterEwbIrn } from "@/lib/intercompany-mirror";
 import { appendTamperEvidentAuditLog } from "@/lib/audit-edit-log";
 import { evaluateDuplicatePurchaseRisk } from "@/lib/duplicate-purchase-guard";
 import {
@@ -4454,7 +4455,31 @@ export async function PATCH(request: Request) {
     },
   });
 
-  return NextResponse.json({ ok: true, voucher: updated });
+  let autoMirrorInfo: Awaited<ReturnType<typeof syncOrAutoMirrorAfterEwbIrn>> | null = null;
+  const touchedEwbOrIrn =
+    typeof body.ewayBillNo === "string" ||
+    typeof body.irnNo === "string" ||
+    typeof body.vehicleNo === "string" ||
+    typeof body.transporterName === "string" ||
+    typeof body.transporterId === "string";
+  if (touchedEwbOrIrn && (access.role === "MASTER_ADMIN" || access.permissions.canCreate)) {
+    try {
+      autoMirrorInfo = await syncOrAutoMirrorAfterEwbIrn({
+        tenantId: body.tenantId,
+        sourceVoucherId: updated.id,
+        actorUserId: user.id,
+        actorEmail: user.email || user.id,
+      });
+    } catch (mirrorErr) {
+      console.error("[autoMirror after EWB/IRN PATCH error]", mirrorErr);
+    }
+  }
+
+  return NextResponse.json({
+    ok: true,
+    voucher: updated,
+    ...(autoMirrorInfo ? { autoMirror: autoMirrorInfo } : {}),
+  });
 }
 
 export async function DELETE(request: Request) {
