@@ -4801,12 +4801,13 @@ export function EntityModulesConfigCard({
             <button
               type="button"
               onClick={() => setActiveView("profile")}
-              className={`rounded-md px-3 py-1.5 font-semibold transition ${
+              className={`rounded-md px-3 py-1.5 font-semibold transition inline-flex items-center gap-1 ${
                 activeView === "profile"
                   ? "bg-white text-[#4c3cce] shadow-sm"
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
+              {readOnly && <Lock className="h-3 w-3 text-amber-600 shrink-0" />}
               Profile &amp; Dates
             </button>
           </div>
@@ -4821,21 +4822,38 @@ export function EntityModulesConfigCard({
             <History className="h-3.5 w-3.5 text-sky-600" />
             History ({masterHist.length})
           </button>
-          {!readOnly && activeView === "profile" && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void saveModules()}
-              className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
-            >
-              {busy ? "Saving..." : "Save Profile"}
-            </button>
-          )}
+          {activeView === "profile" &&
+            (readOnly ? (
+              <button
+                type="button"
+                disabled
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-500 cursor-not-allowed"
+                title="Locked — Only Main User can edit and save Company Profile"
+              >
+                <Lock className="h-3.5 w-3.5" /> Locked
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void saveModules()}
+                className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                {busy ? "Saving..." : "Save Profile"}
+              </button>
+            ))}
         </div>
       </div>
 
       {activeView === "profile" && (
-        <fieldset disabled={readOnly} className="space-y-4 disabled:opacity-85">
+        <div className="space-y-3">
+          {readOnly && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900 flex items-center gap-2 font-medium">
+              <Lock className="h-3.5 w-3.5 text-amber-700 shrink-0" />
+              Company Profile, Scheme, Business Orientation &amp; FY Dates are locked in Read-Only mode (Main User Only).
+            </div>
+          )}
+          <fieldset disabled={readOnly} className="space-y-4 disabled:opacity-80">
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
             <div>
               <label className="block text-[11px] font-semibold text-slate-600 mb-1">Company / Trade Name</label>
@@ -5000,6 +5018,7 @@ export function EntityModulesConfigCard({
             </div>
           </div>
         </fieldset>
+        </div>
       )}
 
       {activeView === "features" && (
@@ -5108,20 +5127,26 @@ export function EntityModulesConfigCard({
                           <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
                             {item.desc}
                           </div>
-                          {mandatoryLock && (
+                          {mandatoryLock ? (
                             <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-amber-800">
                               <Lock className="h-3 w-3" /> Mandatory (MCA Rule 11(g))
                             </div>
-                          )}
+                          ) : readOnly ? (
+                            <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500">
+                              <Lock className="h-3 w-3" /> Locked (Main User Only)
+                            </div>
+                          ) : null}
                         </div>
                         <span
                           className={`shrink-0 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold ${
                             active
-                              ? "bg-emerald-600 border-emerald-600 text-white"
+                              ? readOnly
+                                ? "bg-emerald-600/80 border-emerald-600 text-white"
+                                : "bg-emerald-600 border-emerald-600 text-white"
                               : "bg-white border-slate-300 text-slate-500 group-hover:border-slate-400"
                           }`}
                         >
-                          {mandatoryLock && <Lock className="h-2.5 w-2.5" />}
+                          {(mandatoryLock || readOnly) && <Lock className="h-2.5 w-2.5" />}
                           {active ? "ON" : "OFF"}
                         </span>
                       </button>
@@ -5131,6 +5156,18 @@ export function EntityModulesConfigCard({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {readOnly && (flags.gst || flags.ewayBill || flags.tds || flags.tcs) && (
+        <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-slate-600">
+          <span className="inline-flex items-center gap-2 font-semibold">
+            <Lock className="h-3.5 w-3.5 text-amber-700 shrink-0" />
+            Statutory Credentials, GSTIN History &amp; E-Way NIC Settings
+          </span>
+          <span className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-white px-2.5 py-0.5 text-[10px] font-bold text-slate-600">
+            <Lock className="h-2.5 w-2.5" /> Main User Locked
+          </span>
         </div>
       )}
 

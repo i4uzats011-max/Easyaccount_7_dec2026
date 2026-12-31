@@ -15228,7 +15228,14 @@ export function SalesInvoiceStudio({
                       >
                         + Enable Multi-Currency (This Company)
                       </button>
-                    ) : null}
+                    ) : (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-500 cursor-not-allowed"
+                        title="Locked — Only Main User can enable Multi-Currency"
+                      >
+                        <Lock className="h-3 w-3" /> Multi-Currency Locked
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 text-[10px]">
                     <button
@@ -15252,18 +15259,26 @@ export function SalesInvoiceStudio({
                         >
                           + Currency Master
                         </button>
-                        {features.multiCurrencyEnabled && canManageCompanyFeatures && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (!currentEntity) return;
-                            setPendingFxToggle({ nextValue: false, busy: false });
-                          }}
-                          className="text-slate-500 hover:text-rose-600 hover:underline"
-                        >
-                          Turn Off
-                        </button>
-                        )}
+                        {features.multiCurrencyEnabled &&
+                          (canManageCompanyFeatures ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!currentEntity) return;
+                                setPendingFxToggle({ nextValue: false, busy: false });
+                              }}
+                              className="text-slate-500 hover:text-rose-600 hover:underline"
+                            >
+                              Turn Off
+                            </button>
+                          ) : (
+                            <span
+                              className="inline-flex items-center gap-0.5 text-slate-400 cursor-not-allowed"
+                              title="Locked — Only Main User can turn off Multi-Currency"
+                            >
+                              <Lock className="h-2.5 w-2.5" /> Locked
+                            </span>
+                          ))}
                       </>
                     )}
                   </div>

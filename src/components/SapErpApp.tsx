@@ -3632,6 +3632,12 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           <Icon className="h-4 w-4 shrink-0 text-indigo-300" />
                           <span className="truncate">{item.label}</span>
                         </span>
+                        {item.id === "entities" && !isMainUser && (
+                          <Lock
+                            className="h-3 w-3 shrink-0 text-amber-300/90"
+                            aria-label="Read-Only — Main User Only"
+                          />
+                        )}
                         {(children || reportTreeGroups.length > 0) && (
                           <span className="text-[10px] text-indigo-300 shrink-0">{active ? "▾" : "▸"}</span>
                         )}
@@ -7159,7 +7165,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         : "You can view all company details and enabled F11 features in Read-Only mode. Only the Main User (Master Admin / Owner) can make changes."}
                     </p>
                   </div>
-                  {isMainUser && (
+                  {isMainUser ? (
                     <div className="flex flex-wrap gap-2 text-xs">
                       <button
                         type="button"
@@ -7179,37 +7185,61 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                         <Plus className="h-3.5 w-3.5" /> {showAddCompanyDrawer ? "Close Add Form" : "Add Company"}
                       </button>
                     </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-2 text-xs">
+                      <button
+                        type="button"
+                        disabled
+                        title="Locked — Only Main User can import XML or sheets"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 font-semibold text-slate-500 cursor-not-allowed"
+                      >
+                        <Lock className="h-3.5 w-3.5" /> Import XML / Sheet
+                      </button>
+                      <button
+                        type="button"
+                        disabled
+                        title="Locked — Only Main User can add a new company"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-100 px-3.5 py-2 font-semibold text-slate-500 cursor-not-allowed"
+                      >
+                        <Lock className="h-3.5 w-3.5" /> Add Company
+                      </button>
+                    </div>
                   )}
                 </div>
 
                 {/* Clean Sub-Navigation Tabs */}
                 <div className="flex flex-wrap gap-1.5 border-t border-slate-100 pt-3 text-xs">
                   {(
-                    isMainUser
-                      ? ([
-                          ["features", "Select Company & F11 Features"],
-                          ["group", "Group, GSTINs & KMP"],
-                          ["imports", "XML & Sheet Imports"],
-                          ["users", "Users & Access"],
-                        ] as const)
-                      : ([
-                          ["features", "Company & F11 Features (View)"],
-                          ["group", "Group, GSTINs & KMP (View)"],
-                        ] as const)
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setEntitiesSubTab(id)}
-                      className={`rounded-lg px-3.5 py-1.5 font-semibold border transition ${
-                        effectiveEntitiesSubTab === id
-                          ? "bg-[#4c3cce] text-white border-[#4c3cce] shadow-sm"
-                          : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-indigo-50 hover:text-[#4c3cce]"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
+                    [
+                      ["features", isMainUser ? "Select Company & F11 Features" : "Company & F11 Features (View)"],
+                      ["group", isMainUser ? "Group, GSTINs & KMP" : "Group, GSTINs & KMP (View)"],
+                      ["imports", "XML & Sheet Imports"],
+                      ["users", "Users & Access"],
+                    ] as const
+                  ).map(([id, label]) => {
+                    const lockedTab = !isMainUser && (id === "imports" || id === "users");
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        disabled={lockedTab}
+                        onClick={() => {
+                          if (!lockedTab) setEntitiesSubTab(id);
+                        }}
+                        title={lockedTab ? "Locked — Main User Only" : undefined}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 font-semibold border transition ${
+                          lockedTab
+                            ? "bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed"
+                            : effectiveEntitiesSubTab === id
+                              ? "bg-[#4c3cce] text-white border-[#4c3cce] shadow-sm"
+                              : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                        }`}
+                      >
+                        {lockedTab && <Lock className="h-3 w-3 shrink-0" />}
+                        {label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -7737,9 +7767,24 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                                 </button>
                               </>
                             ) : (
-                              <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-600">
-                                <Lock className="h-3.5 w-3.5" /> Read-Only (Main User edits)
-                              </span>
+                              <>
+                                <button
+                                  type="button"
+                                  disabled
+                                  title="Locked — Only Main User can edit Company Master"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-500 cursor-not-allowed"
+                                >
+                                  <Lock className="h-3.5 w-3.5" /> Edit Company Master
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled
+                                  title="Locked — Only Main User can switch GST registration"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-500 cursor-not-allowed"
+                                >
+                                  <Lock className="h-3.5 w-3.5" /> Switch to {ent.is_gst_registered ? "Non-GST" : "GST"}
+                                </button>
+                              </>
                             )}
                             <button
                               type="button"
