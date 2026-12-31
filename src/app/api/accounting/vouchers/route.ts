@@ -2243,8 +2243,14 @@ export async function POST(request: Request) {
       );
     }
 
-    // Auto-enable Multi-Currency & Import/Export flags on company profile when any foreign-currency or import/export voucher is saved
-    if ((d.currencyCode.trim().toUpperCase() || "INR") !== "INR" || d.exchangeRate !== 1 || d.isImport || Boolean(d.billOfEntryNo)) {
+    // Auto-enable Multi-Currency & Import/Export flags only for Main User (Master Admin)
+    if (
+      access.role === "MASTER_ADMIN" &&
+      ((d.currencyCode.trim().toUpperCase() || "INR") !== "INR" ||
+        d.exchangeRate !== 1 ||
+        d.isImport ||
+        Boolean(d.billOfEntryNo))
+    ) {
       let fObj: Record<string, unknown> = {};
       try {
         const parsedFlags = JSON.parse(entity.feature_flags || "{}");

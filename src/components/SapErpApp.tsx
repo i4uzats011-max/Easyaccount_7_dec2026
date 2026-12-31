@@ -26,6 +26,7 @@ import {
   Landmark,
   Layers,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
   Newspaper,
@@ -36,6 +37,7 @@ import {
   RefreshCw,
   Search,
   Settings2,
+  ShieldAlert,
   ShieldCheck,
   ShoppingBag,
   Sliders,
@@ -77,6 +79,7 @@ import { authClient } from "@/lib/auth/client";
 import { ChangePasswordControl } from "@/components/ChangePasswordModal";
 import { VoucherAlterationModal } from "@/components/VoucherAlterationModal";
 import { UserAccessManagerCard } from "@/components/UserAccessManagerCard";
+import { FeatureConfirmModal } from "@/components/FeatureConfirmModal";
 import { MASTER_DOC_PRESET_LABELS, MasterDocumentsModal } from "@/components/MasterDocumentsModal";
 import {
   parseEntityFeatures,
@@ -742,6 +745,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
   const [editBooksFrom, setEditBooksFrom] = useState("2026-04-01");
   const [editBooksLockedUntil, setEditBooksLockedUntil] = useState("");
   const [editSyncLedgersEffective, setEditSyncLedgersEffective] = useState(true);
+  const [entitiesSubTab, setEntitiesSubTab] = useState<"features" | "group" | "imports" | "users">("features");
+  const [manageEntityId, setManageEntityId] = useState<string>("");
+  const [manageEntitySearch, setManageEntitySearch] = useState<string>("");
+  const [showAddCompanyDrawer, setShowAddCompanyDrawer] = useState<boolean>(false);
+  const [pendingGstToggleEntity, setPendingGstToggleEntity] = useState<Entity | null>(null);
 
   // RBAC
   const [memberEmail, setMemberEmail] = useState("");
@@ -2455,6 +2463,10 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     return (data.workspace?.attachments ?? []).filter((a) => a.voucher_id === selectedVoucher.id);
   }, [data.workspace, selectedVoucher]);
 
+  const isMainUser =
+    data.access?.role === "MASTER_ADMIN" ||
+    Boolean(data.activeTenant?.owner_user_id && data.activeTenant.owner_user_id === data.user?.id);
+
   const navSections: Array<{
     title: string;
     items: Array<{ id: TabId; label: string; icon: typeof LayoutDashboard }>;
@@ -2468,7 +2480,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
     {
       title: "2. MASTER CREATION",
       items: [
-        { id: "entities", label: "Entities / Companies (F11)", icon: Building2 },
+        { id: "entities", label: "Companies & F11", icon: Building2 },
         { id: "parties", label: "Parties & Vendors", icon: Users },
         { id: "inventory", label: "Items, Units & Stock", icon: Package },
         { id: "accounting", label: "Ledgers & Opening", icon: BookOpen },
@@ -4333,7 +4345,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     onClick={() => setActiveTab("entities")}
                     className="text-[11px] font-semibold text-[#4c3cce] hover:underline"
                   >
-                    Manage Companies &amp; F11 Toggles →
+                    {isMainUser ? "Manage Companies & F11 Toggles →" : "View Companies & F11 (Read-Only) →"}
                   </button>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
@@ -4440,7 +4452,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     onClick={() => setActiveTab("entities")}
                     className="rounded-lg border border-white/30 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/20"
                   >
-                    F11 Modules / + Company
+                    {isMainUser ? "F11 Modules / + Company" : "View Companies & F11"}
                   </button>
                 </div>
               </div>
@@ -4691,6 +4703,7 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
               entities={entities}
               selectedEntityId={voucherEntityId}
               onSelectEntityId={setVoucherEntityId}
+              canManageCompanyFeatures={isMainUser}
               voucherType={
                 voucherType === "SALES" ||
                 voucherType === "PURCHASE" ||
@@ -7079,75 +7092,153 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
             </div>
           )}
 
-          {/* ===================== 8. COMPANIES & AUTO MASTER LINK ===================== */}
-          {activeTab === "entities" && (
-            <div className="space-y-6">
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* ===================== 8. COMPANIES & F11 (EDIT: MAIN USER ONLY, VIEW: READ-ONLY FOR OTHERS) ===================== */}
+          {activeTab === "entities" && (() => {
+            const effectiveEntitiesSubTab =
+              !isMainUser && (entitiesSubTab === "imports" || entitiesSubTab === "users")
+                ? "features"
+                : entitiesSubTab;
+            const resolvedManageEntity =
+              entities.find((e) => e.id === manageEntityId) ??
+              entities.find((e) => e.id === selectedEntityId) ??
+              entities[0] ??
+              null;
+            const manageQueryNorm = manageEntitySearch.trim().toLowerCase();
+            const filteredManageEntities = entities.filter((ent) => {
+              if (!manageQueryNorm) return true;
+              return `${ent.name} ${ent.company_code} ${ent.gstin || ""} ${ent.branch_name || ""}`
+                .toLowerCase()
+                .includes(manageQueryNorm);
+            });
+            const F11_COUNT_KEYS: Array<keyof ReturnType<typeof parseEntityFeatures>> = [
+              "gst",
+              "ewayBill",
+              "tds",
+              "tcs",
+              "incomeTax",
+              "form3cdAudit",
+              "orderProcessing",
+              "importExport",
+              "manufacturing",
+              "bom",
+              "jobWork",
+              "batchTracking",
+              "costingTracking",
+              "financialAccountingAdvanced",
+              "indAsStandards",
+              "budgetControl",
+              "editLog",
+              "payroll",
+            ];
+            return (
+            <div className="space-y-4 pb-16">
+              {/* Header Bar */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <h2 className="text-base font-bold text-slate-900">
-                      Companies, Independent Subsidiaries &amp; Optional Branch Linking
-                    </h2>
-                    <p className="text-xs text-slate-500">
-                      Create completely independent companies (own PAN, GST, accounting &amp; management), or optionally link them as Parent Holding -&gt; Subsidiaries -&gt; Branches anytime.
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-base font-bold text-slate-900">
+                        Companies &amp; F11 Feature Settings
+                      </h2>
+                      {isMainUser ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 text-[10px] font-bold text-[#4c3cce]">
+                          <Lock className="h-2.5 w-2.5" /> Main User Controls
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-300 px-2.5 py-0.5 text-[10px] font-bold text-amber-800">
+                          <Eye className="h-2.5 w-2.5" /> Read-Only Mode
+                        </span>
+                      )}
+                      <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                        {entities.length} {entities.length === 1 ? "Company" : "Companies"}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {isMainUser
+                        ? "Select a company below to inspect or safely toggle its F11 modules. Every ON/OFF switch requires confirmation."
+                        : "You can view all company details and enabled F11 features in Read-Only mode. Only the Main User (Master Admin / Owner) can make changes."}
                     </p>
                   </div>
-                  <span className="rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-semibold text-emerald-700">
-                    {entities.length} Companies in Group
-                  </span>
+                  {isMainUser && (
+                    <div className="flex flex-wrap gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setEntitiesSubTab("imports")}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <Upload className="h-3.5 w-3.5 text-[#4c3cce]" /> Import XML / Sheet
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddCompanyDrawer((v) => !v);
+                          setEntitiesSubTab("features");
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#4c3cce] px-3.5 py-2 font-semibold text-white hover:bg-[#3f31b8]"
+                      >
+                        <Plus className="h-3.5 w-3.5" /> {showAddCompanyDrawer ? "Close Add Form" : "Add Company"}
+                      </button>
+                    </div>
+                  )}
                 </div>
 
-                <CorporateHierarchyPanel
-                  activeTenant={data.activeTenant}
-                  allTenants={data.tenants}
-                  entities={entities}
-                  members={data.workspace?.members ?? []}
-                  branchStatements={data.financials?.branchStatements ?? []}
-                  onLinkHierarchy={handleLinkHierarchy}
-                  onLinkTenants={handleLinkTenants}
-                  onSelectEntity={(eid) => {
-                    setSelectedEntityId(eid);
-                    if (eid !== "ALL") setVoucherEntityId(eid);
-                    setActiveTab("dashboard");
-                  }}
-                  onWorkspaceReload={() => void reloadWorkspace()}
-                  busy={busy}
-                />
-
-                <EntityGstRegistrationsPanel
-                  tenantId={data.activeTenant.id}
-                  entities={entities}
-                  defaultEntityId={selectedEntityId}
-                  onReloadWorkspace={() => void reloadWorkspace(data.activeTenant?.id, selectedEntityId)}
-                />
-
-                <KmpMasterPanel
-                  tenantId={data.activeTenant.id}
-                  entities={entities}
-                  selectedEntityId={selectedEntityId}
-                  onStatus={(m) => setStatusBanner(m)}
-                  onError={(m) => setErrorBanner(m)}
-                />
-
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs mt-3">
-                  <span className="font-bold text-slate-800">Choose How to Add a Company:</span>
-                  <div className="flex flex-wrap gap-2">
-                    <span className="rounded-lg bg-white border border-slate-300 px-3 py-1 font-semibold text-slate-900">
-                      Option A: Fill Form Manually Below
-                    </span>
+                {/* Clean Sub-Navigation Tabs */}
+                <div className="flex flex-wrap gap-1.5 border-t border-slate-100 pt-3 text-xs">
+                  {(
+                    isMainUser
+                      ? ([
+                          ["features", "Select Company & F11 Features"],
+                          ["group", "Group, GSTINs & KMP"],
+                          ["imports", "XML & Sheet Imports"],
+                          ["users", "Users & Access"],
+                        ] as const)
+                      : ([
+                          ["features", "Company & F11 Features (View)"],
+                          ["group", "Group, GSTINs & KMP (View)"],
+                        ] as const)
+                  ).map(([id, label]) => (
                     <button
+                      key={id}
                       type="button"
-                      onClick={() =>
-                        document.getElementById("bulk-xml-import-card")?.scrollIntoView({ behavior: "smooth" })
-                      }
-                      className="rounded-lg bg-[#4c3cce] px-3 py-1 font-semibold text-white hover:bg-[#3f31b8]"
+                      onClick={() => setEntitiesSubTab(id)}
+                      className={`rounded-lg px-3.5 py-1.5 font-semibold border transition ${
+                        effectiveEntitiesSubTab === id
+                          ? "bg-[#4c3cce] text-white border-[#4c3cce] shadow-sm"
+                          : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-indigo-50 hover:text-[#4c3cce]"
+                      }`}
                     >
-                      Option B: Auto-Create from Tally XML (2-Phase Queue) ↓
+                      {label}
                     </button>
-                  </div>
+                  ))}
                 </div>
+              </div>
 
-                <form onSubmit={handleCreateEntity} className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs border-t border-slate-100 pt-4 text-slate-900">
+              {/* Collapsible Add Company Form */}
+              {isMainUser && showAddCompanyDrawer && (
+                <div className="bg-white border border-indigo-200 rounded-2xl p-5 shadow-sm space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-slate-900">Add New Company / Subsidiary / Branch</span>
+                    <div className="flex flex-wrap gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddCompanyDrawer(false);
+                          setEntitiesSubTab("imports");
+                        }}
+                        className="rounded-lg bg-indigo-50 border border-indigo-200 px-3 py-1 font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                      >
+                        Or Auto-Create from Tally XML →
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowAddCompanyDrawer(false)}
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-600 hover:bg-slate-50"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                  <form onSubmit={handleCreateEntity} className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs border-t border-slate-100 pt-4 text-slate-900">
                   <div className="sm:col-span-3 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 flex flex-wrap items-center justify-between gap-2">
                     <span className="font-bold text-slate-800">
                       Step 1: Does this company/branch have GST registration?
@@ -7473,67 +7564,197 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                     + Create Company / Subsidiary / Branch (Link Optionally)
                   </button>
                 </form>
+                </div>
+              )}
 
-                <div className="space-y-3 pt-2">
-                  {entities.map((ent) => {
-                    const entFlags = parseEntityFeatures(ent.feature_flags, ent.is_gst_registered);
-                    return (
-                    <div key={ent.id} className="rounded-xl border border-slate-200 p-4 space-y-3 bg-slate-50/50">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <div className="text-sm font-bold text-slate-900">
-                            {ent.name} <span className="font-mono text-xs text-slate-500">({ent.company_code})</span>
+              {/* SUB-TAB 1: SELECT COMPANY -> SHOW PROFILE & SAFE F11 FEATURES */}
+              {effectiveEntitiesSubTab === "features" && (
+                <div className="space-y-4">
+                  {/* Step 1: Select Company */}
+                  <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                          Step 1 — Select Company to View &amp; Manage Features
+                        </h3>
+                        <p className="text-[11px] text-slate-500">
+                          Click any company card (or pick from the dropdown) to load only its F11 features and master details below.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        {entities.length > 3 && (
+                          <div className="relative">
+                            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              value={manageEntitySearch}
+                              onChange={(e) => setManageEntitySearch(e.target.value)}
+                              placeholder="Search company..."
+                              className="rounded-lg border border-slate-300 bg-slate-50 focus:bg-white pl-8 pr-3 py-1.5 text-xs text-slate-900 focus:border-[#4c3cce] focus:outline-none"
+                            />
                           </div>
-                          <div className="text-xs text-slate-600">
-                            Branch: {ent.branch_name} • {ent.is_gst_registered ? `GSTIN: ${ent.gstin || "Active"}` : "Non-GST Business"} • Currency: {entFlags.primaryCurrency?.code ?? "INR"} ({entFlags.primaryCurrency?.symbol ?? "₹"})
-                            {entFlags.legalName ? ` • Legal/Prop: ${entFlags.legalName}` : ""}
-                          </div>
-                          {(ent.address || ent.pincode) && (
-                            <div className="text-[11px] text-slate-500 mt-0.5">
-                              Address: {ent.address}{ent.pincode ? ` - ${ent.pincode}` : ""}
-                            </div>
-                          )}
-                          <div className="text-[11px] text-slate-500 mt-0.5 font-mono">
-                            FY: {ent.financial_year_start || "2026-04-01"} → {ent.financial_year_end || "2027-03-31"} • Books Commencement:{" "}
-                            <span className="font-bold text-indigo-700">
-                              {ent.books_beginning_from || ent.financial_year_start || "2026-04-01"}
-                            </span>
-                            {entFlags.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(entFlags.booksLockedUntil) && (
-                              <span className="ml-2 inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
-                                🔒 Frozen up to {entFlags.booksLockedUntil} (OB52)
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap gap-2">
+                        )}
+                        <select
+                          value={resolvedManageEntity?.id ?? ""}
+                          onChange={(e) => {
+                            setManageEntityId(e.target.value);
+                            setEditingEntityId(null);
+                          }}
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-800 text-xs"
+                        >
+                          {entities.map((ent) => (
+                            <option key={ent.id} value={ent.id}>
+                              {ent.name} ({ent.company_code}) — {ent.is_gst_registered ? "GST" : "Non-GST"}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                      {filteredManageEntities.map((ent) => {
+                        const entFlags = parseEntityFeatures(ent.feature_flags, ent.is_gst_registered);
+                        const onCount = F11_COUNT_KEYS.filter((k) => Boolean(entFlags[k])).length;
+                        const isSelected = resolvedManageEntity?.id === ent.id;
+                        const isLocked = Boolean(
+                          entFlags.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(entFlags.booksLockedUntil)
+                        );
+                        return (
                           <button
-                            type="button"
-                            onClick={() => openEditEntity(ent)}
-                            className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-100"
-                          >
-                            {editingEntityId === ent.id ? "Close Edit" : "Edit Company Master"}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleToggleGst(ent)}
-                            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-slate-50"
-                          >
-                            Switch to {ent.is_gst_registered ? "Non-GST" : "GST"}
-                          </button>
-                          <button
+                            key={ent.id}
                             type="button"
                             onClick={() => {
-                              setVoucherEntityId(ent.id);
-                              openCreateInvoice("SALES");
+                              setManageEntityId(ent.id);
+                              setEditingEntityId(null);
                             }}
-                            className="rounded-lg bg-[#4c3cce] px-3 py-1.5 text-xs font-semibold text-white"
+                            className={`rounded-xl border p-3 text-left transition ${
+                              isSelected
+                                ? "border-[#4c3cce] bg-indigo-50/70 ring-2 ring-[#4c3cce]/20 shadow-sm"
+                                : "border-slate-200 bg-slate-50/60 hover:border-indigo-300 hover:bg-white"
+                            }`}
                           >
-                            New Bill
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-slate-900 truncate">
+                                  {ent.name}
+                                </div>
+                                <div className="text-[11px] text-slate-500 font-mono truncate">
+                                  {ent.company_code} • {ent.is_gst_registered ? ent.gstin || "GST Active" : "Non-GST"}
+                                </div>
+                              </div>
+                              <span
+                                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold font-mono border ${
+                                  isSelected
+                                    ? "bg-[#4c3cce] border-[#4c3cce] text-white"
+                                    : "bg-white border-slate-200 text-slate-600"
+                                }`}
+                              >
+                                {onCount}/18 ON
+                              </span>
+                            </div>
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+                              <span>{ent.branch_name || "Main Branch"}</span>
+                              {isLocked && (
+                                <span className="inline-flex items-center gap-0.5 rounded bg-rose-50 border border-rose-200 px-1.5 py-0.5 font-mono font-bold text-rose-700">
+                                  <Lock className="h-2.5 w-2.5" /> Locked {entFlags.booksLockedUntil}
+                                </span>
+                              )}
+                            </div>
                           </button>
+                        );
+                      })}
+                      {filteredManageEntities.length === 0 && (
+                        <div className="sm:col-span-2 xl:col-span-3 rounded-xl border border-dashed border-slate-300 p-4 text-center text-xs text-slate-500">
+                          No companies match &ldquo;{manageEntitySearch}&rdquo;.
                         </div>
-                      </div>
+                      )}
+                    </div>
+                  </div>
 
-                      {editingEntityId === ent.id && (
+                  {/* Step 2: Selected Company Summary + Edit + Safe F11 Features */}
+                  {resolvedManageEntity && (() => {
+                    const ent = resolvedManageEntity;
+                    const entFlags = parseEntityFeatures(ent.feature_flags, ent.is_gst_registered);
+                    return (
+                    <div key={ent.id} className="space-y-4">
+                      <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3 shadow-sm">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-slate-900">
+                              <span>{ent.name}</span>
+                              <span className="font-mono text-xs text-[#4c3cce] bg-indigo-50 border border-indigo-200 rounded px-1.5 py-0.5">
+                                {ent.company_code}
+                              </span>
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-bold border ${
+                                  ent.is_gst_registered
+                                    ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                                    : "bg-slate-100 border-slate-300 text-slate-600"
+                                }`}
+                              >
+                                {ent.is_gst_registered ? `GSTIN: ${ent.gstin || "Active"}` : "Non-GST"}
+                              </span>
+                            </div>
+                            <div className="text-xs text-slate-600 mt-1">
+                              Branch: {ent.branch_name} • Currency: {entFlags.primaryCurrency?.code ?? "INR"} ({entFlags.primaryCurrency?.symbol ?? "₹"})
+                              {entFlags.legalName ? ` • Legal/Prop: ${entFlags.legalName}` : ""}
+                            </div>
+                            {(ent.address || ent.pincode) && (
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                Address: {ent.address}{ent.pincode ? ` - ${ent.pincode}` : ""}
+                              </div>
+                            )}
+                            <div className="text-[11px] text-slate-500 mt-0.5 font-mono">
+                              FY: {ent.financial_year_start || "2026-04-01"} → {ent.financial_year_end || "2027-03-31"} • Books Commencement:{" "}
+                              <span className="font-bold text-indigo-700">
+                                {ent.books_beginning_from || ent.financial_year_start || "2026-04-01"}
+                              </span>
+                              {entFlags.booksLockedUntil && /^\d{4}-\d{2}-\d{2}$/.test(entFlags.booksLockedUntil) && (
+                                <span className="ml-2 inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                  🔒 Frozen up to {entFlags.booksLockedUntil} (OB52)
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {isMainUser ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditEntity(ent)}
+                                  className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-[#4c3cce] hover:bg-indigo-100"
+                                >
+                                  {editingEntityId === ent.id ? "Close Edit" : "Edit Company Master"}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => setPendingGstToggleEntity(ent)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                                  title="Asks confirmation before switching GST status"
+                                >
+                                  <ShieldAlert className="h-3.5 w-3.5" />
+                                  Switch to {ent.is_gst_registered ? "Non-GST" : "GST"}
+                                </button>
+                              </>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-600">
+                                <Lock className="h-3.5 w-3.5" /> Read-Only (Main User edits)
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setVoucherEntityId(ent.id);
+                                openCreateInvoice("SALES");
+                              }}
+                              className="rounded-lg bg-[#4c3cce] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#3f31b8]"
+                            >
+                              New Bill
+                            </button>
+                          </div>
+                        </div>
+
+                        {isMainUser && editingEntityId === ent.id && (
                         <form
                           onSubmit={handleSaveEditEntity}
                           className="rounded-xl border border-indigo-200 bg-white p-4 space-y-3 text-xs text-slate-900 shadow-sm"
@@ -7754,22 +7975,71 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                           </div>
                         </form>
                       )}
-                      <div className="rounded-lg bg-slate-900 p-2">
-                        <EntityModulesConfigCard
-                          key={ent.id}
-                          tenantId={data.activeTenant!.id}
-                          entity={ent}
-                          onSaved={() => reloadWorkspace()}
-                          onNotify={setStatusBanner}
-                          onError={setErrorBanner}
-                        />
                       </div>
+
+                      <EntityModulesConfigCard
+                        key={ent.id}
+                        tenantId={data.activeTenant!.id}
+                        entity={ent}
+                        readOnly={!isMainUser}
+                        onSaved={() => reloadWorkspace()}
+                        onNotify={setStatusBanner}
+                        onError={setErrorBanner}
+                      />
                     </div>
                   );
-                  })}
+                  })()}
                 </div>
-              </div>
+              )}
 
+              {/* SUB-TAB 2: GROUP HIERARCHY, MULTI-STATE GSTINS & KMP */}
+              {effectiveEntitiesSubTab === "group" && (
+                <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-5">
+                  {!isMainUser && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-center gap-2">
+                      <Lock className="h-4 w-4 shrink-0 text-amber-700" />
+                      <span>
+                        <strong>Read-Only View:</strong> You can browse Group hierarchy, GST registrations, and KMP records below. Only the Main User (Master Admin / Owner) can save or modify them.
+                      </span>
+                    </div>
+                  )}
+                  <fieldset disabled={!isMainUser} className="space-y-5 disabled:opacity-85">
+                  <CorporateHierarchyPanel
+                    activeTenant={data.activeTenant}
+                    allTenants={data.tenants}
+                    entities={entities}
+                    members={data.workspace?.members ?? []}
+                    branchStatements={data.financials?.branchStatements ?? []}
+                    onLinkHierarchy={handleLinkHierarchy}
+                    onLinkTenants={handleLinkTenants}
+                    onSelectEntity={(eid) => {
+                      setSelectedEntityId(eid);
+                      if (eid !== "ALL") setVoucherEntityId(eid);
+                      setActiveTab("dashboard");
+                    }}
+                    onWorkspaceReload={() => void reloadWorkspace()}
+                    busy={busy}
+                  />
+                  <EntityGstRegistrationsPanel
+                    tenantId={data.activeTenant.id}
+                    entities={entities}
+                    defaultEntityId={resolvedManageEntity?.id ?? selectedEntityId}
+                    onReloadWorkspace={() => void reloadWorkspace(data.activeTenant?.id, selectedEntityId)}
+                  />
+                  <KmpMasterPanel
+                    tenantId={data.activeTenant.id}
+                    entities={entities}
+                    selectedEntityId={resolvedManageEntity?.id ?? selectedEntityId}
+                    onStatus={(m) => setStatusBanner(m)}
+                    onError={(m) => setErrorBanner(m)}
+                  />
+                  </fieldset>
+                </div>
+              )}
+
+              {/* SUB-TAB 3: XML & SHEET IMPORTS */}
+              {isMainUser && effectiveEntitiesSubTab === "imports" && (
+                <div className="space-y-4">
               {/* Option B: 2-Phase Background Tally XML Import/Export & Single-Godown Merge */}
               {data.activeTenant && (
                 <BulkXmlImportCard
@@ -7994,8 +8264,11 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                   )}
                 </div>
               )}
+                </div>
+              )}
 
-              {/* Multi-User Individual Login IDs, Passwords & Granular Rights (RBAC) */}
+              {/* SUB-TAB 4: MULTI-USER LOGIN & RBAC */}
+              {isMainUser && effectiveEntitiesSubTab === "users" && (
               <UserAccessManagerCard
                 tenantId={data.activeTenant.id}
                 entities={entities}
@@ -8009,8 +8282,35 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 }}
                 onError={(m) => setErrorBanner(m)}
               />
+              )}
+
+              <FeatureConfirmModal
+                open={Boolean(pendingGstToggleEntity)}
+                companyName={pendingGstToggleEntity?.name || ""}
+                companyCode={pendingGstToggleEntity?.company_code}
+                featureLabel="GST Registration"
+                featureDescription="Switches this company between GST Registered and Non-GST status."
+                currentValue={Boolean(pendingGstToggleEntity?.is_gst_registered)}
+                nextValue={!pendingGstToggleEntity?.is_gst_registered}
+                warningNote={
+                  pendingGstToggleEntity?.is_gst_registered
+                    ? "Switching to Non-GST stops GST tax calculations and GST return reporting for this company."
+                    : "Switching to GST enables tax invoices, CGST/SGST/IGST splits, and Rule 46 compliance checks."
+                }
+                busy={busy}
+                onCancel={() => {
+                  if (!busy) setPendingGstToggleEntity(null);
+                }}
+                onConfirm={async () => {
+                  if (!pendingGstToggleEntity) return;
+                  const target = pendingGstToggleEntity;
+                  await handleToggleGst(target);
+                  setPendingGstToggleEntity(null);
+                }}
+              />
             </div>
-          )}
+            );
+          })()}
 
           {/* ===================== 9. GOOGLE DRIVE BYOS & CLOUD VAULT ===================== */}
           {activeTab === "byos" && (
@@ -9402,9 +9702,13 @@ export function SapErpApp({ initialData, initialSealedVouchers }: Props) {
                 { label: "SE71 • Invoice Design, Header Logo & Signature Studio", group: "Invoice Format", run: () => setActiveTab("invoice_design") },
                 { label: "Display More Reports Hub (33 Reports Tree — Alt+D)", group: "Reports Hub", run: () => { setReportsViewMode("hub"); setActiveTab("financials"); } },
                 { label: "KP06 / KSB1 • Budgets & Cost Center Classes (Toggle-Gated)", group: "Cost & Budget", run: () => { setReportsViewMode("budgets"); setActiveTab("financials"); } },
-                { label: "OX02 • Multi-State GSTIN & PAN/CIN Registrations Master", group: "Entities / Setup", run: () => setActiveTab("entities") },
-                { label: "Add Subsidiary / Holding / Branch from XML Auto-Create", group: "Entities / XML", run: () => setActiveTab("entities") },
-                { label: "OB52 • Entities / Companies, Profile History & F11 Toggles", group: "Setup", run: () => setActiveTab("entities") },
+                { label: "OB52 • Companies, Profile History & F11 Toggles", group: isMainUser ? "Setup (Main User)" : "Setup (Read-Only)", run: () => { setEntitiesSubTab("features"); setActiveTab("entities"); } },
+                { label: "OX02 • Multi-State GSTIN & PAN/CIN Registrations Master", group: isMainUser ? "Companies & F11" : "Companies (Read-Only)", run: () => { setEntitiesSubTab("group"); setActiveTab("entities"); } },
+                ...(isMainUser
+                  ? [
+                      { label: "Add Subsidiary / Holding / Branch from XML Auto-Create", group: "Companies & F11 (Main User)", run: () => { setEntitiesSubTab("imports"); setActiveTab("entities"); } },
+                    ]
+                  : []),
                 { label: "PA30 / PC00 • Employees, Attendance, Payroll & EPFO ECR / ESIC", group: "Opt-In Module", run: () => setActiveTab("payroll") },
                 { label: "CS01 / CO01 • BOM, Job Work (ITC-04), Manufacturing & Costing", group: "Opt-In Module", run: () => setActiveTab("manufacturing") },
                 { label: "J1IN • TDS / FVU 26Q / 24Q / 27Q & Challan 281", group: "Opt-In Module", run: () => setActiveTab("statutory") },

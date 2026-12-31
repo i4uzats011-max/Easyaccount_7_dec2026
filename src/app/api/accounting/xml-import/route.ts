@@ -663,9 +663,9 @@ export async function POST(request: Request) {
   }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
-  if (!access || (mode === "import" && !access.permissions.canPost)) {
+  if (!access || (mode === "import" && access.role !== "MASTER_ADMIN")) {
     return NextResponse.json(
-      { error: "RBAC: Bulk XML import posts vouchers directly and requires posting permission (Owner/Admin/Manager)." },
+      { error: "RBAC: Only Main User (Master Admin) can run bulk XML import (updates company GST & module settings)." },
       { status: 403 }
     );
   }

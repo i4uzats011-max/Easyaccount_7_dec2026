@@ -804,9 +804,22 @@ export async function POST(request: Request) {
         const val = numClamp(rawCfg[k], min, max);
         if (val !== undefined) sanitizedCfg[k] = val;
       }
+      if (
+        typeof body?.enablePayroll === "boolean" &&
+        body.enablePayroll !== flags.payroll &&
+        access.role !== "MASTER_ADMIN"
+      ) {
+        return NextResponse.json(
+          { error: "RBAC: Only Main User (Master Admin) can enable or disable the Payroll module." },
+          { status: 403 }
+        );
+      }
       const nextFlags = {
         ...flags,
-        payroll: typeof body?.enablePayroll === "boolean" ? body.enablePayroll : flags.payroll,
+        payroll:
+          access.role === "MASTER_ADMIN" && typeof body?.enablePayroll === "boolean"
+            ? body.enablePayroll
+            : flags.payroll,
         payrollConfig: {
           ...mergeStatutoryConfig(flags.payrollConfig),
           ...sanitizedCfg,

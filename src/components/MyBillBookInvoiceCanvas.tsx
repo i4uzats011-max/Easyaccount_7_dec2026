@@ -18,7 +18,13 @@ import {
   Edit3,
   Upload,
 } from "lucide-react";
-import { formatFullSellerAddress, getInvoiceTemplate, hexToRgbTuple, type PdfInvoiceData } from "@/lib/invoice-pdf";
+import {
+  formatFullSellerAddress,
+  formatSimpleAddress,
+  getInvoiceTemplate,
+  hexToRgbTuple,
+  type PdfInvoiceData,
+} from "@/lib/invoice-pdf";
 
 export interface CanvasItemDisplayRow {
   id: string;
@@ -328,12 +334,20 @@ export function MyBillBookInvoiceCanvas({
               ) : (
                 <div className="text-[10px] opacity-75 italic">Reg. Office Address: configure in Company / Bill Details</div>
               )}
-              <div className="text-[10.5px] font-mono opacity-90 pt-0.5">
-                {isGstActive ? `GSTIN: ${pdfData.sellerGstin || "Active"}` : "Non-GST Business"}
-                {pdfData.sellerState ? ` • State: ${pdfData.sellerState}` : ""}
-                {pdfData.sellerPhone ? ` • Ph: ${pdfData.sellerPhone}` : ""}
-                {pdfData.sellerEmail ? ` • ${pdfData.sellerEmail}` : ""}
-              </div>
+              {(() => {
+                const sellerMeta = [
+                  isGstActive ? `GSTIN: ${pdfData.sellerGstin || "Active"}` : "",
+                  isGstActive && pdfData.sellerState ? `State: ${pdfData.sellerState}` : "",
+                  pdfData.sellerPhone ? `Ph: ${pdfData.sellerPhone}` : "",
+                  pdfData.sellerEmail || "",
+                ].filter(Boolean);
+                if (sellerMeta.length === 0) return null;
+                return (
+                  <div className="text-[10.5px] font-mono opacity-90 pt-0.5">
+                    {sellerMeta.join(" • ")}
+                  </div>
+                );
+              })()}
             </div>
           </div>
 
@@ -370,29 +384,40 @@ export function MyBillBookInvoiceCanvas({
               {hasParty ? (
                 <div className="space-y-0.5 pr-16">
                   <div className="text-sm font-extrabold text-slate-900">{pdfData.partyName}</div>
-                  {pdfData.partyAddress && (
-                    <div className="text-[11px] text-slate-600 leading-snug">{pdfData.partyAddress}</div>
-                  )}
+                  {(() => {
+                    const billAddr = formatSimpleAddress(pdfData.partyAddress, partyState, pdfData.partyPincode);
+                    return billAddr ? (
+                      <div className="text-[11px] text-slate-600 leading-snug">{billAddr}</div>
+                    ) : null;
+                  })()}
                   <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10.5px] font-mono text-slate-700 pt-0.5">
                     {isGstActive && <span>GSTIN: {pdfData.partyGstin || "Unregistered"}</span>}
-                    {partyState && <span>POS: {partyState}</span>}
+                    {isGstActive && partyState && <span>POS: {partyState}</span>}
                     {partyPhone && <span>Ph: {partyPhone}</span>}
                   </div>
-                  {(shipToName || shipToAddress) && (
-                    <div className="text-[10px] text-slate-600 pt-1 border-t border-slate-100 mt-1">
-                      <strong>Ship To:</strong> {shipToName}{shipToAddress ? ` — ${shipToAddress}` : ""}
-                    </div>
-                  )}
-                  {(dispatchFromName || dispatchFromAddress || dispatchFromGstin || dispatchFromPincode) && (
-                    <div className="text-[10px] text-indigo-800 pt-1 border-t border-indigo-100 mt-1">
-                      <strong>Dispatch From:</strong>{" "}
-                      {dispatchFromName || pdfData.sellerName}
-                      {dispatchFromAddress ? ` — ${dispatchFromAddress}` : ""}
-                      {dispatchFromState ? `, ${dispatchFromState}` : ""}
-                      {dispatchFromPincode ? ` - ${dispatchFromPincode}` : ""}
-                      {dispatchFromGstin ? ` (GSTIN: ${dispatchFromGstin})` : ""}
-                    </div>
-                  )}
+                  {(shipToName || shipToAddress) && (() => {
+                    const shipAddr = formatSimpleAddress(
+                      shipToAddress || pdfData.partyAddress,
+                      pdfData.shipToState || partyState,
+                      pdfData.shipToPincode || pdfData.partyPincode
+                    );
+                    return (
+                      <div className="text-[10px] text-slate-600 pt-1 border-t border-slate-100 mt-1">
+                        <strong>Ship To:</strong> {shipToName}{shipAddr ? ` — ${shipAddr}` : ""}
+                      </div>
+                    );
+                  })()}
+                  {(dispatchFromName || dispatchFromAddress || dispatchFromGstin || dispatchFromPincode) && (() => {
+                    const dispAddr = formatSimpleAddress(dispatchFromAddress, dispatchFromState, dispatchFromPincode);
+                    return (
+                      <div className="text-[10px] text-indigo-800 pt-1 border-t border-indigo-100 mt-1">
+                        <strong>Dispatch From:</strong>{" "}
+                        {dispatchFromName || pdfData.sellerName}
+                        {dispAddr ? ` — ${dispAddr}` : ""}
+                        {isGstActive && dispatchFromGstin ? ` (GSTIN: ${dispatchFromGstin})` : ""}
+                      </div>
+                    );
+                  })()}
                 </div>
               ) : (
                 <div className="py-3 text-center">

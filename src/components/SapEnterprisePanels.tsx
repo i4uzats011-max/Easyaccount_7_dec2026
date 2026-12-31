@@ -4,7 +4,8 @@ import { useEffect, useMemo, useState } from "react";
 import { formatDateDdMmYy } from "@/lib/date-format";
 import { csvSafeCell } from "@/lib/csv-safe";
 import { TRADE_COUNTRIES, normalizeCountryOption } from "@/lib/countries";
-import { AlertTriangle, BookOpen, Download, ExternalLink, Factory, FileSpreadsheet, History, Lock, Package, Paperclip, Plus, RefreshCw, Shield, Sparkles, Trash2, Truck, Unlock, Users } from "lucide-react";
+import { AlertTriangle, BookOpen, CheckCircle2, Download, ExternalLink, Factory, FileSpreadsheet, History, Lock, Package, Paperclip, Plus, RefreshCw, Search, Shield, ShieldAlert, Sparkles, Trash2, Truck, Unlock, Users } from "lucide-react";
+import { FeatureConfirmModal } from "@/components/FeatureConfirmModal";
 import { MasterDocumentsModal } from "@/components/MasterDocumentsModal";
 import type {
   Entity,
@@ -19,6 +20,7 @@ import type {
 } from "@/db/schema";
 import {
   parseEntityFeatures,
+  requiresMandatoryEditLog,
   type BusinessNatureType,
   type EntityFeatureFlags,
   type GoodsSubType,
@@ -4484,12 +4486,14 @@ export function EntityModulesConfigCard({
   onSaved,
   onNotify,
   onError,
+  readOnly = false,
 }: {
   tenantId: string;
   entity: Entity;
   onSaved: () => Promise<void>;
   onNotify: (msg: string) => void;
   onError: (msg: string) => void;
+  readOnly?: boolean;
 }) {
   const initialFlags = parseEntityFeatures(entity.feature_flags, entity.is_gst_registered);
   const [flags, setFlags] = useState<EntityFeatureFlags>(initialFlags);
@@ -4553,8 +4557,19 @@ export function EntityModulesConfigCard({
   const [ewayApiKey, setEwayApiKey] = useState("");
   const [ewayPassword, setEwayPassword] = useState("");
   const [busy, setBusy] = useState(false);
+  const [activeView, setActiveView] = useState<"features" | "profile">("features");
+  const [featureQuery, setFeatureQuery] = useState("");
+  const [featureFilter, setFeatureFilter] = useState<"ALL" | "ON" | "OFF">("ALL");
+  const [pendingToggle, setPendingToggle] = useState<{
+    key: keyof EntityFeatureFlags;
+    label: string;
+    desc: string;
+    currentValue: boolean;
+    nextValue: boolean;
+    warningNote?: string;
+  } | null>(null);
 
-  async function saveModules(override?: Partial<EntityFeatureFlags>) {
+  async function saveModules(override?: Partial<EntityFeatureFlags>, customMessage?: string) {
     setBusy(true);
     try {
       const merged: EntityFeatureFlags = {
@@ -4569,7 +4584,6 @@ export function EntityModulesConfigCard({
         goodsSubType,
         ...(override ?? {}),
       };
-      setFlags(merged);
       const res = await fetch("/api/accounting/entities", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -4595,9 +4609,13 @@ export function EntityModulesConfigCard({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Failed to update modules");
+      setFlags(merged);
       setEwayApiKey("");
       setEwayPassword("");
-      onNotify(`Saved Master Profile, History & Modules for ${entity.company_code} (${companyName.trim() || entity.name}).`);
+      onNotify(
+        customMessage ||
+          `Saved Master Profile, History & Modules for ${entity.company_code} (${companyName.trim() || entity.name}).`
+      );
       await onSaved();
     } catch (err) {
       onError(err instanceof Error ? err.message : "Module update failed");
@@ -4606,519 +4624,825 @@ export function EntityModulesConfigCard({
     }
   }
 
-  const toggleItems: Array<{ key: keyof EntityFeatureFlags; label: string; desc: string }> = [
-    { key: "gst", label: "GST & E-Invoicing", desc: "GSTR-1/2B/3B/4/5/6/7/8/9/9A/9B/9C" },
-    { key: "ewayBill", label: "E-Way Bill", desc: "Direct EWB generation using saved API Key & NIC credentials" },
-    { key: "tds", label: "TDS Applicability", desc: "TDS deduction + Challan 281 + FVU 26Q/27Q" },
-    { key: "tcs", label: "TCS Applicability", desc: "TCS 206C(1)/206C(1F) + FVU 27EQ (206C(1H) omitted FY25-26+)" },
-    { key: "incomeTax", label: "Income Tax ML", desc: "40A(3)/269ST alerts & WDV Depreciation" },
-    { key: "manufacturing", label: "Manufacturing", desc: "Production vouchers & Process WIP ledgers" },
-    { key: "bom", label: "Bill of Material (BOM)", desc: "Multi-component raw material recipes & costing" },
-    { key: "jobWork", label: "Job Work & ITC-04", desc: "Outward challans, scrap & subcontractor tracking" },
-    { key: "batchTracking", label: "Batch-Wise Stock", desc: "Batch lot numbers on production & stock" },
-    { key: "costingTracking", label: "Costing & Std Deviations", desc: "Standard vs Actual cost variance tracker" },
-    { key: "financialAccountingAdvanced", label: "Financial Accounting & Schedule III", desc: "Ratios, Cash Flow & MCA Schedule III statements" },
-    { key: "indAsStandards", label: "Ind AS / IAS / IFRS & SA Audit", desc: "Ind AS 1–116, ICAI AS & SA 200–705 standards" },
-    { key: "orderProcessing", label: "Purchase & Sales Orders (Optional)", desc: "Non-posting PO/SO commitments until billed" },
-    { key: "budgetControl", label: "Budget & Variance Control", desc: "Department / Ledger budgets vs actual spend" },
-    { key: "importExport", label: "Import BOE & Customs", desc: "Customs Bill of Entry, BCD, SWS & IGST ITC" },
-    { key: "form3cdAudit", label: "Form 3CD Audit Mode", desc: "Enable Sec 40A(3)/269ST/43B(h) alerts during entry" },
-    { key: "editLog", label: "Edit Log / Audit Trail", desc: "MCA Rule 11(g) immutable voucher edit log tracking" },
-    { key: "payroll", label: "Payroll (EPF/ESI/HR)", desc: "Employees, Attendance, ECR 2.0 & ESIC MC" },
+  const toggleItems: Array<{
+    key: keyof EntityFeatureFlags;
+    label: string;
+    desc: string;
+    category: "Tax & Statutory Compliance" | "Orders, Inventory & Manufacturing" | "Finance, Governance & HR";
+    warningOff?: string;
+    warningOn?: string;
+  }> = [
+    {
+      key: "gst",
+      label: "GST & E-Invoicing",
+      desc: "GSTR-1/2B/3B/4/5/6/7/8/9/9A/9B/9C",
+      category: "Tax & Statutory Compliance",
+      warningOff: "Turning GST OFF switches this company to Non-GST and stops GST tax calculations & return workflows.",
+      warningOn: "Turning GST ON enables GST tax splits, Rule 46 invoice checks, and GST return reporting.",
+    },
+    {
+      key: "ewayBill",
+      label: "E-Way Bill",
+      desc: "Direct EWB generation using saved API Key & NIC credentials",
+      category: "Tax & Statutory Compliance",
+      warningOff: "Disabling E-Way Bill stops direct EWB generation & Part-B updates for this company.",
+    },
+    {
+      key: "tds",
+      label: "TDS Applicability",
+      desc: "TDS deduction + Challan 281 + FVU 26Q/27Q",
+      category: "Tax & Statutory Compliance",
+      warningOff: "Disabling TDS hides TDS deduction prompts and Challan 281 / FVU workflows.",
+    },
+    {
+      key: "tcs",
+      label: "TCS Applicability",
+      desc: "TCS 206C(1)/206C(1F) + FVU 27EQ (206C(1H) omitted FY25-26+)",
+      category: "Tax & Statutory Compliance",
+    },
+    {
+      key: "incomeTax",
+      label: "Income Tax ML",
+      desc: "40A(3)/269ST alerts & WDV Depreciation",
+      category: "Tax & Statutory Compliance",
+    },
+    {
+      key: "form3cdAudit",
+      label: "Form 3CD Audit Mode",
+      desc: "Enable Sec 40A(3)/269ST/43B(h) alerts during entry",
+      category: "Tax & Statutory Compliance",
+    },
+    {
+      key: "orderProcessing",
+      label: "Purchase & Sales Orders (Optional)",
+      desc: "Non-posting PO/SO commitments until billed",
+      category: "Orders, Inventory & Manufacturing",
+    },
+    {
+      key: "importExport",
+      label: "Import BOE & Customs",
+      desc: "Customs Bill of Entry, BCD, SWS & IGST ITC",
+      category: "Orders, Inventory & Manufacturing",
+    },
+    {
+      key: "manufacturing",
+      label: "Manufacturing",
+      desc: "Production vouchers & Process WIP ledgers",
+      category: "Orders, Inventory & Manufacturing",
+    },
+    {
+      key: "bom",
+      label: "Bill of Material (BOM)",
+      desc: "Multi-component raw material recipes & costing",
+      category: "Orders, Inventory & Manufacturing",
+    },
+    {
+      key: "jobWork",
+      label: "Job Work & ITC-04",
+      desc: "Outward challans, scrap & subcontractor tracking",
+      category: "Orders, Inventory & Manufacturing",
+    },
+    {
+      key: "batchTracking",
+      label: "Batch-Wise Stock",
+      desc: "Batch lot numbers on production & stock",
+      category: "Orders, Inventory & Manufacturing",
+    },
+    {
+      key: "costingTracking",
+      label: "Costing & Std Deviations",
+      desc: "Standard vs Actual cost variance tracker",
+      category: "Orders, Inventory & Manufacturing",
+    },
+    {
+      key: "financialAccountingAdvanced",
+      label: "Financial Accounting & Schedule III",
+      desc: "Ratios, Cash Flow & MCA Schedule III statements",
+      category: "Finance, Governance & HR",
+    },
+    {
+      key: "indAsStandards",
+      label: "Ind AS / IAS / IFRS & SA Audit",
+      desc: "Ind AS 1–116, ICAI AS & SA 200–705 standards",
+      category: "Finance, Governance & HR",
+    },
+    {
+      key: "budgetControl",
+      label: "Budget & Variance Control",
+      desc: "Department / Ledger budgets vs actual spend",
+      category: "Finance, Governance & HR",
+    },
+    {
+      key: "editLog",
+      label: "Edit Log / Audit Trail",
+      desc: "MCA Rule 11(g) immutable voucher edit log tracking",
+      category: "Finance, Governance & HR",
+      warningOff: "Turning Edit Log OFF stops immutable voucher edit tracking (allowed only for non-company/non-LLP entities).",
+    },
+    {
+      key: "payroll",
+      label: "Payroll (EPF/ESI/HR)",
+      desc: "Employees, Attendance, ECR 2.0 & ESIC MC",
+      category: "Finance, Governance & HR",
+      warningOff: "Turning Payroll OFF hides Employees, Attendance, and EPF/ESIC payroll menus for this company.",
+    },
   ];
 
   const masterHist = Array.isArray(flags.masterProfileHistory) ? flags.masterProfileHistory : [];
+  const activeCount = toggleItems.filter((item) => Boolean(flags[item.key])).length;
+  const editLogLocked = requiresMandatoryEditLog(flags.legalConstitution || "PROPRIETORSHIP");
+  const normalizedQ = featureQuery.trim().toLowerCase();
+  const categories: Array<(typeof toggleItems)[number]["category"]> = [
+    "Tax & Statutory Compliance",
+    "Orders, Inventory & Manufacturing",
+    "Finance, Governance & HR",
+  ];
 
   return (
-    <div className="rounded-lg border border-slate-800 bg-slate-950 p-4 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4 text-slate-900 shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
         <div>
-          <div className="text-sm font-medium text-white">
-            <span className="font-mono text-emerald-300">{entity.company_code}</span> — {entity.name}
+          <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-slate-900">
+            <span className="rounded-md bg-indigo-50 border border-indigo-200 px-2 py-0.5 font-mono text-xs text-[#4c3cce]">
+              {entity.company_code}
+            </span>
+            <span>{entity.name}</span>
+            <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+              {activeCount} / {toggleItems.length} Features ON
+            </span>
           </div>
-          <div className="text-[11px] text-slate-400">
-            Core active by default: Purchase, Sale, Journal, Bank • Toggle Yes/No below per requirement:
+          <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5">
+            {readOnly ? (
+              <>
+                <Lock className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                Read-Only Mode — Only the Main User (Master Admin / Owner) can modify company settings or turn features ON/OFF.
+              </>
+            ) : (
+              <>
+                <ShieldAlert className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                Protected Main-User controls — every ON/OFF change asks confirmation before saving.
+              </>
+            )}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowMasterHistory((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
-          >
-            <History className="h-3.5 w-3.5 text-sky-400" />
-            Profile History ({masterHist.length})
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => saveModules()}
-            className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950"
-          >
-            {busy ? "Saving..." : "Save Master & Modules"}
-          </button>
-        </div>
-      </div>
-
-      {/* Editable Company Master Profile Fields */}
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs border-b border-slate-800 pb-3">
-        <div>
-          <label className="block text-[10px] text-slate-400 mb-0.5">Company / Trade Name</label>
-          <input
-            value={companyName}
-            onChange={(e) => setCompanyName(e.target.value)}
-            className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-white font-semibold"
-          />
-        </div>
-        <div>
-          <label className="block text-[10px] text-slate-400 mb-0.5">Proprietor / Legal Name</label>
-          <input
-            value={legalName}
-            onChange={(e) => setLegalName(e.target.value)}
-            placeholder="Legal Entity Name"
-            className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-white"
-          />
-        </div>
-        <div>
-          <label className="block text-[10px] text-slate-400 mb-0.5">GST Taxpayer Scheme Profile</label>
-          <select
-            value={taxpayerProfile}
-            onChange={(e) => setTaxpayerProfile(e.target.value as GstTaxpayerProfileType)}
-            className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-white"
-          >
-            <option value="REGULAR">Regular Taxpayer</option>
-            <option value="COMPOSITION">Composition Scheme</option>
-            <option value="QRMP">QRMP Scheme</option>
-            <option value="ECOM_OPERATOR">E-Commerce Operator</option>
-            <option value="ISD">ISD</option>
-            <option value="TDS_DEDUCTOR">Govt / PSU TDS Deductor</option>
-            <option value="SEZ_UNIT">SEZ Unit / Developer</option>
-          </select>
-        </div>
-        <div>
-          <label className="block text-[10px] text-sky-300 font-semibold mb-0.5">Profile Change Effective From</label>
-          <input
-            type="date"
-            value={effectiveFrom}
-            onChange={(e) => setEffectiveFrom(e.target.value)}
-            className="w-full rounded border border-sky-500/40 bg-slate-900 px-2.5 py-1 text-white font-mono"
-          />
-        </div>
-      </div>
-
-      {showMasterHistory && (
-        <div className="rounded-lg border border-slate-800 bg-slate-900/90 p-3 space-y-1.5 text-[11px] max-h-44 overflow-y-auto">
-          <div className="font-semibold text-sky-300">Company Master Profile Change History</div>
-          {masterHist.length === 0 ? (
-            <div className="text-slate-400">No historical profile changes logged yet. Edit any company field above and click Save to record history.</div>
-          ) : (
-            masterHist.map((item, idx) => (
-              <div key={idx} className="rounded border border-slate-800 bg-slate-950 px-2.5 py-1.5 flex justify-between gap-2">
-                <span className="text-slate-200">{item.summary}</span>
-                <span className="font-mono text-emerald-300 shrink-0">Eff: {formatDateDdMmYy(item.effectiveFrom)}</span>
-              </div>
-            ))
-          )}
-        </div>
-      )}
-
-      {/* Business Nature (Goods vs Services vs Mixed) for Smart Item Defaults */}
-      <div className="rounded-lg border border-indigo-500/30 bg-slate-900/90 p-2.5 space-y-2 text-xs">
-        <div className="font-semibold text-indigo-300 text-[11px]">
-          Business Orientation &amp; Default Item Classification (Goods / Services / Mixed)
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-          <div>
-            <label className="block text-[10px] text-slate-400 mb-0.5">Nature of Business</label>
-            <select
-              value={businessNature}
-              onChange={(e) => setBusinessNature(e.target.value as BusinessNatureType)}
-              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-semibold"
-            >
-              <option value="GOODS">Goods Oriented (Default Goods)</option>
-              <option value="SERVICES">Service Oriented (Default SAC)</option>
-              <option value="MIXED">Mixed (Goods + Services)</option>
-            </select>
-          </div>
-          {businessNature !== "SERVICES" && (
-            <div>
-              <label className="block text-[10px] text-slate-400 mb-0.5">Goods Business Sub-Type</label>
-              <select
-                value={goodsSubType}
-                onChange={(e) => setGoodsSubType(e.target.value as GoodsSubType)}
-                className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
-              >
-                <option value="TRADING">Trading</option>
-                <option value="MANUFACTURING">Manufacturing</option>
-                <option value="WHOLESALER">Wholesaler</option>
-                <option value="RETAIL_SHOP">Retail Shop</option>
-                <option value="DISTRIBUTOR">Distributor</option>
-              </select>
-            </div>
-          )}
-          {businessNature === "MIXED" && (
-            <>
-              <div>
-                <label className="block text-[10px] text-slate-400 mb-0.5">Goods Mix %</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={mixedGoodsPct}
-                  onChange={(e) => {
-                    const g = Math.max(0, Math.min(100, Number(e.target.value) || 0));
-                    setMixedGoodsPct(g);
-                    setMixedServicePct(100 - g);
-                  }}
-                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] text-slate-400 mb-0.5">Services Mix %</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={mixedServicePct}
-                  onChange={(e) => {
-                    const s = Math.max(0, Math.min(100, Number(e.target.value) || 0));
-                    setMixedServicePct(s);
-                    setMixedGoodsPct(100 - s);
-                  }}
-                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-mono"
-                />
-              </div>
-            </>
-          )}
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs pt-1">
-        <div>
-          <label className="block text-[10px] text-slate-400 mb-0.5">Financial Year Begins</label>
-          <input
-            type="date"
-            value={fyStart}
-            onChange={(e) => setFyStart(e.target.value)}
-            className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-white font-mono"
-          />
-        </div>
-        <div>
-          <label className="block text-[10px] text-slate-400 mb-0.5">Yearly Books Close (FY End)</label>
-          <input
-            type="date"
-            value={fyEnd}
-            onChange={(e) => setFyEnd(e.target.value)}
-            className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-white font-mono"
-          />
-        </div>
-        <div>
-          <label className="block text-[10px] text-emerald-300 font-semibold mb-0.5">
-            Books Starting Date (Commencement)
-          </label>
-          <input
-            type="date"
-            value={booksFrom}
-            onChange={(e) => setBooksFrom(e.target.value)}
-            className="w-full rounded border border-emerald-500/40 bg-slate-900 px-2.5 py-1 text-white font-mono"
-          />
-        </div>
-      </div>
-
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-        {toggleItems.map((item) => {
-          const active = flags[item.key];
-          return (
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs">
             <button
-              key={item.key}
               type="button"
-              onClick={() => setFlags((prev) => ({ ...prev, [item.key]: !prev[item.key] }))}
-              className={`rounded-lg border px-2.5 py-2 text-left transition ${
-                active
-                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
-                  : "border-slate-800 bg-slate-900/60 text-slate-400"
+              onClick={() => setActiveView("features")}
+              className={`rounded-md px-3 py-1.5 font-semibold transition ${
+                activeView === "features"
+                  ? "bg-white text-[#4c3cce] shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
               }`}
             >
-              <div className="flex items-center justify-between text-xs font-medium">
-                <span>{item.label}</span>
-                <span className="font-mono text-[10px]">{active ? "YES" : "NO"}</span>
-              </div>
-              <div className="text-[10px] opacity-75 truncate">{item.desc}</div>
+              F11 Features ({activeCount})
             </button>
-          );
-        })}
-      </div>
-
-      {(flags.gst || flags.ewayBill || flags.tds || flags.tcs) && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-800 text-xs">
-          <input
-            value={branchAddress}
-            onChange={(e) => setBranchAddress(e.target.value)}
-            placeholder="Dispatch Branch Address (for Bill & EWB)"
-            className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white"
-          />
-          <input
-            value={branchPincode}
-            onChange={(e) => setBranchPincode(normalizePincode(e.target.value))}
-            maxLength={6}
-            placeholder="Dispatch PIN Code (6-digit, e.g. 110001)"
-            className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-white font-mono"
-          />
-          {flags.gst && (
-            <div className="sm:col-span-2 space-y-2">
-              <GstSmartInput
-                value={gstin}
-                onChange={(val) => setGstin(val)}
-                placeholder="Enter State+PAN -> auto 1Z/2Z+Check"
-                className="w-full rounded border border-emerald-500/30 bg-slate-900 px-2.5 py-1.5 text-white uppercase font-mono text-xs"
-              />
-              {/* Editable Period-wise Monthly vs Quarterly GST Filing History */}
-              <div className="rounded-lg border border-emerald-500/30 bg-slate-900/90 p-2.5 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-emerald-300">
-                    Period-Wise GST Filing Profile History (Monthly / Quarterly / Composition)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setGstFilingHistory((prev) => [
-                        ...prev,
-                        {
-                          effectiveFrom: effectiveFrom || "2026-10-01",
-                          effectiveTo: fyEnd || "2027-03-31",
-                          frequency: "MONTHLY",
-                          scheme: "REGULAR",
-                          note: "Switched Filing Frequency",
-                        },
-                      ])
-                    }
-                    className="rounded border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200"
-                  >
-                    + Add Period Rule
-                  </button>
-                </div>
-                <div className="space-y-1.5">
-                  {gstFilingHistory.map((row, idx) => (
-                    <div key={idx} className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 items-center text-[11px]">
-                      <input
-                        type="date"
-                        value={row.effectiveFrom}
-                        onChange={(e) =>
-                          setGstFilingHistory((prev) =>
-                            prev.map((r, i) => (i === idx ? { ...r, effectiveFrom: e.target.value } : r))
-                          )
-                        }
-                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-mono"
-                      />
-                      <input
-                        type="date"
-                        value={row.effectiveTo || ""}
-                        onChange={(e) =>
-                          setGstFilingHistory((prev) =>
-                            prev.map((r, i) => (i === idx ? { ...r, effectiveTo: e.target.value } : r))
-                          )
-                        }
-                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-mono"
-                      />
-                      <select
-                        value={row.frequency}
-                        onChange={(e) => {
-                          const freq = e.target.value as GstFilingHistoryEntry["frequency"];
-                          setGstFilingHistory((prev) =>
-                            prev.map((r, i) =>
-                              i === idx
-                                ? {
-                                    ...r,
-                                    frequency: freq,
-                                    scheme: freq === "QUARTERLY" ? "QRMP" : freq === "COMPOSITION" ? "COMPOSITION" : "REGULAR",
-                                  }
-                                : r
-                            )
-                          );
-                        }}
-                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-semibold"
-                      >
-                        <option value="MONTHLY">Monthly Filer</option>
-                        <option value="QUARTERLY">Quarterly (QRMP)</option>
-                        <option value="COMPOSITION">Composition</option>
-                      </select>
-                      <select
-                        value={row.scheme}
-                        onChange={(e) =>
-                          setGstFilingHistory((prev) =>
-                            prev.map((r, i) =>
-                              i === idx ? { ...r, scheme: e.target.value as GstTaxpayerProfileType } : r
-                            )
-                          )
-                        }
-                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
-                      >
-                        <option value="REGULAR">Regular</option>
-                        <option value="QRMP">QRMP</option>
-                        <option value="COMPOSITION">Composition</option>
-                        <option value="ECOM_OPERATOR">ECO</option>
-                        <option value="TDS_DEDUCTOR">TDS Deductor</option>
-                        <option value="ISD">ISD</option>
-                        <option value="NRTP">NRTP</option>
-                      </select>
-                      <div className="flex gap-1">
-                        <input
-                          value={row.note || ""}
-                          onChange={(e) =>
-                            setGstFilingHistory((prev) =>
-                              prev.map((r, i) => (i === idx ? { ...r, note: e.target.value } : r))
-                            )
-                          }
-                          placeholder="Note"
-                          className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
-                        />
-                        {gstFilingHistory.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => setGstFilingHistory((prev) => prev.filter((_, i) => i !== idx))}
-                            className="rounded bg-rose-500/20 px-1.5 text-rose-300"
-                          >
-                            ✕
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* GST Registration Status History (Active / Suspended / Cancelled) */}
-              <div className="rounded-lg border border-amber-500/30 bg-slate-900/90 p-2.5 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-amber-300">
-                    GST Registration Status History (Active / Suspended / Cancelled — Governs ITC Logic)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setGstStatusHistory((prev) => [
-                        ...prev,
-                        {
-                          effectiveFrom: effectiveFrom || "2026-10-01",
-                          effectiveTo: "",
-                          status: "SUSPENDED",
-                          reason: "Temporary Suspension / Notice",
-                        },
-                      ])
-                    }
-                    className="rounded border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200"
-                  >
-                    + Add Status Event
-                  </button>
-                </div>
-                <div className="space-y-1.5">
-                  {gstStatusHistory.map((row, idx) => (
-                    <div key={idx} className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 items-center text-[11px]">
-                      <input
-                        type="date"
-                        value={row.effectiveFrom}
-                        onChange={(e) =>
-                          setGstStatusHistory((prev) =>
-                            prev.map((r, i) => (i === idx ? { ...r, effectiveFrom: e.target.value } : r))
-                          )
-                        }
-                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-mono"
-                      />
-                      <input
-                        type="date"
-                        value={row.effectiveTo || ""}
-                        onChange={(e) =>
-                          setGstStatusHistory((prev) =>
-                            prev.map((r, i) => (i === idx ? { ...r, effectiveTo: e.target.value } : r))
-                          )
-                        }
-                        title="Effective To (blank = ongoing)"
-                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-mono"
-                      />
-                      <select
-                        value={row.status}
-                        onChange={(e) =>
-                          setGstStatusHistory((prev) =>
-                            prev.map((r, i) =>
-                              i === idx ? { ...r, status: e.target.value as GstRegistrationStatus } : r
-                            )
-                          )
-                        }
-                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white font-semibold"
-                      >
-                        <option value="ACTIVE">ACTIVE (ITC Eligible)</option>
-                        <option value="SUSPENDED">SUSPENDED (Rule 21A — Blocked)</option>
-                        <option value="CANCELLED">CANCELLED (Sec 29 — Inactive)</option>
-                      </select>
-                      <div className="flex gap-1">
-                        <input
-                          value={row.reason || ""}
-                          onChange={(e) =>
-                            setGstStatusHistory((prev) =>
-                              prev.map((r, i) => (i === idx ? { ...r, reason: e.target.value } : r))
-                            )
-                          }
-                          placeholder="ARN / Notice Reason"
-                          className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-white"
-                        />
-                        {gstStatusHistory.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => setGstStatusHistory((prev) => prev.filter((_, i) => i !== idx))}
-                            className="rounded bg-rose-500/20 px-1.5 text-rose-300"
-                          >
-                            ✕
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-          {(flags.tds || flags.tcs) && (
-            <input
-              value={tan}
-              onChange={(e) => setTan(e.target.value)}
-              placeholder="TAN Number (for TDS/TCS & FVU)"
-              className="rounded border border-amber-500/30 bg-slate-900 px-2.5 py-1.5 text-white uppercase font-mono"
-            />
-          )}
-          {flags.ewayBill && (
-            <>
-              <input
-                value={ewayUser}
-                onChange={(e) => setEwayUser(e.target.value)}
-                placeholder="E-Way NIC Username (Saved)"
-                className="rounded border border-sky-500/30 bg-slate-900 px-2.5 py-1.5 text-white"
-              />
-              <input
-                type="password"
-                value={ewayPassword}
-                onChange={(e) => setEwayPassword(e.target.value)}
-                placeholder={
-                  entity.eway_password_enc === "SAVED"
-                    ? "Password: SAVED (enter only to change)"
-                    : "E-Way NIC Password (Saved Encrypted)"
-                }
-                className="rounded border border-sky-500/30 bg-slate-900 px-2.5 py-1.5 text-white"
-              />
-              <input
-                type="password"
-                value={ewayApiKey}
-                onChange={(e) => setEwayApiKey(e.target.value)}
-                placeholder={
-                  entity.eway_api_key_enc
-                    ? `API Key Saved (${entity.eway_api_key_enc})`
-                    : "E-Way GSP API Key (optional custom key)"
-                }
-                className="sm:col-span-2 rounded border border-sky-500/30 bg-slate-900 px-2.5 py-1.5 text-white"
-              />
-            </>
+            <button
+              type="button"
+              onClick={() => setActiveView("profile")}
+              className={`rounded-md px-3 py-1.5 font-semibold transition ${
+                activeView === "profile"
+                  ? "bg-white text-[#4c3cce] shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Profile &amp; Dates
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView("profile");
+              setShowMasterHistory((v) => !v);
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <History className="h-3.5 w-3.5 text-sky-600" />
+            History ({masterHist.length})
+          </button>
+          {!readOnly && activeView === "profile" && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void saveModules()}
+              className="rounded-lg bg-[#4c3cce] hover:bg-[#3f31b8] px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+            >
+              {busy ? "Saving..." : "Save Profile"}
+            </button>
           )}
         </div>
+      </div>
+
+      {activeView === "profile" && (
+        <fieldset disabled={readOnly} className="space-y-4 disabled:opacity-85">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Company / Trade Name</label>
+              <input
+                value={companyName}
+                onChange={(e) => setCompanyName(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900 font-semibold"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Proprietor / Legal Name</label>
+              <input
+                value={legalName}
+                onChange={(e) => setLegalName(e.target.value)}
+                placeholder="Legal Entity Name"
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">GST Taxpayer Scheme Profile</label>
+              <select
+                value={taxpayerProfile}
+                onChange={(e) => setTaxpayerProfile(e.target.value as GstTaxpayerProfileType)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
+              >
+                <option value="REGULAR">Regular Taxpayer</option>
+                <option value="COMPOSITION">Composition Scheme</option>
+                <option value="QRMP">QRMP Scheme</option>
+                <option value="ECOM_OPERATOR">E-Commerce Operator</option>
+                <option value="ISD">ISD</option>
+                <option value="TDS_DEDUCTOR">Govt / PSU TDS Deductor</option>
+                <option value="SEZ_UNIT">SEZ Unit / Developer</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#4c3cce] mb-1">Profile Change Effective From</label>
+              <input
+                type="date"
+                value={effectiveFrom}
+                onChange={(e) => setEffectiveFrom(e.target.value)}
+                className="w-full rounded-lg border border-indigo-300 bg-indigo-50/40 px-2.5 py-1.5 text-slate-900 font-mono"
+              />
+            </div>
+          </div>
+
+          {showMasterHistory && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5 text-[11px] max-h-44 overflow-y-auto">
+              <div className="font-bold text-slate-800">Company Master Profile Change History</div>
+              {masterHist.length === 0 ? (
+                <div className="text-slate-500">No historical profile changes logged yet. Edit any company field above and click Save Profile to record history.</div>
+              ) : (
+                masterHist.map((item, idx) => (
+                  <div key={idx} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 flex justify-between gap-2">
+                    <span className="text-slate-700">{item.summary}</span>
+                    <span className="font-mono text-emerald-700 font-semibold shrink-0">Eff: {formatDateDdMmYy(item.effectiveFrom)}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {/* Business Nature (Goods vs Services vs Mixed) for Smart Item Defaults */}
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-2 text-xs">
+            <div className="font-bold text-indigo-900 text-[11px]">
+              Business Orientation &amp; Default Item Classification (Goods / Services / Mixed)
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Nature of Business</label>
+                <select
+                  value={businessNature}
+                  onChange={(e) => setBusinessNature(e.target.value as BusinessNatureType)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900 font-semibold"
+                >
+                  <option value="GOODS">Goods Oriented (Default Goods)</option>
+                  <option value="SERVICES">Service Oriented (Default SAC)</option>
+                  <option value="MIXED">Mixed (Goods + Services)</option>
+                </select>
+              </div>
+              {businessNature !== "SERVICES" && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Goods Business Sub-Type</label>
+                  <select
+                    value={goodsSubType}
+                    onChange={(e) => setGoodsSubType(e.target.value as GoodsSubType)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
+                  >
+                    <option value="TRADING">Trading</option>
+                    <option value="MANUFACTURING">Manufacturing</option>
+                    <option value="WHOLESALER">Wholesaler</option>
+                    <option value="RETAIL_SHOP">Retail Shop</option>
+                    <option value="DISTRIBUTOR">Distributor</option>
+                  </select>
+                </div>
+              )}
+              {businessNature === "MIXED" && (
+                <>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Goods Mix %</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={mixedGoodsPct}
+                      onChange={(e) => {
+                        const g = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                        setMixedGoodsPct(g);
+                        setMixedServicePct(100 - g);
+                      }}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Services Mix %</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={mixedServicePct}
+                      onChange={(e) => {
+                        const s = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                        setMixedServicePct(s);
+                        setMixedGoodsPct(100 - s);
+                      }}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900 font-mono"
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Financial Year Begins</label>
+              <input
+                type="date"
+                value={fyStart}
+                onChange={(e) => setFyStart(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Yearly Books Close (FY End)</label>
+              <input
+                type="date"
+                value={fyEnd}
+                onChange={(e) => setFyEnd(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-emerald-700 mb-1">
+                Books Starting Date (Commencement)
+              </label>
+              <input
+                type="date"
+                value={booksFrom}
+                onChange={(e) => setBooksFrom(e.target.value)}
+                className="w-full rounded-lg border border-emerald-300 bg-emerald-50/40 px-2.5 py-1.5 text-slate-900 font-mono"
+              />
+            </div>
+          </div>
+        </fieldset>
       )}
+
+      {activeView === "features" && (
+        <div className="space-y-4">
+          {/* Search + Status Filter */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="relative flex-1 min-w-[200px] max-w-sm">
+              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                value={featureQuery}
+                onChange={(e) => setFeatureQuery(e.target.value)}
+                placeholder="Search feature (e.g. GST, TDS, Payroll, BOM)..."
+                className="w-full rounded-lg border border-slate-300 bg-slate-50 focus:bg-white pl-8 pr-3 py-1.5 text-xs text-slate-900 focus:border-[#4c3cce] focus:outline-none"
+              />
+            </div>
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
+              {(["ALL", "ON", "OFF"] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => setFeatureFilter(f)}
+                  className={`rounded-md px-3 py-1 font-semibold transition ${
+                    featureFilter === f
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {f === "ALL" ? `All (${toggleItems.length})` : f === "ON" ? `ON (${activeCount})` : `OFF (${toggleItems.length - activeCount})`}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {categories.map((cat) => {
+            const catItems = toggleItems.filter((item) => {
+              if (item.category !== cat) return false;
+              const isOn = Boolean(flags[item.key]);
+              if (featureFilter === "ON" && !isOn) return false;
+              if (featureFilter === "OFF" && isOn) return false;
+              if (
+                normalizedQ &&
+                !`${item.label} ${item.desc} ${item.category}`.toLowerCase().includes(normalizedQ)
+              ) {
+                return false;
+              }
+              return true;
+            });
+            if (catItems.length === 0) return null;
+            return (
+              <div key={cat} className="space-y-2">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center justify-between">
+                  <span>{cat}</span>
+                  <span className="font-mono text-[10px] text-slate-400">
+                    {catItems.filter((i) => Boolean(flags[i.key])).length} / {catItems.length} ON
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                  {catItems.map((item) => {
+                    const active = Boolean(flags[item.key]);
+                    const mandatoryLock = item.key === "editLog" && editLogLocked && active;
+                    const toggleLocked = readOnly || busy || mandatoryLock;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        disabled={toggleLocked}
+                        onClick={() => {
+                          if (readOnly) return;
+                          setPendingToggle({
+                            key: item.key,
+                            label: item.label,
+                            desc: item.desc,
+                            currentValue: active,
+                            nextValue: !active,
+                            warningNote: !active ? item.warningOn : item.warningOff,
+                          });
+                        }}
+                        className={`group rounded-xl border p-3 text-left transition flex items-start justify-between gap-3 ${
+                          mandatoryLock
+                            ? "border-amber-300 bg-amber-50/50 cursor-not-allowed"
+                            : readOnly
+                              ? active
+                                ? "border-emerald-200 bg-emerald-50/40 cursor-default"
+                                : "border-slate-200 bg-slate-50/40 cursor-default"
+                              : active
+                                ? "border-emerald-300 bg-emerald-50/60 hover:border-emerald-400"
+                                : "border-slate-200 bg-slate-50/60 hover:border-slate-300 hover:bg-white"
+                        }`}
+                        title={
+                          readOnly
+                            ? "Read-Only — Only Main User can change this feature"
+                            : mandatoryLock
+                              ? "Mandatory under MCA Rule 11(g) for Companies & LLPs"
+                              : `Click to confirm turning ${active ? "OFF" : "ON"} ${item.label}`
+                        }
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                            {active ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                            ) : (
+                              <span className="h-2 w-2 rounded-full bg-slate-300 shrink-0" />
+                            )}
+                            <span className="truncate">{item.label}</span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                            {item.desc}
+                          </div>
+                          {mandatoryLock && (
+                            <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-amber-800">
+                              <Lock className="h-3 w-3" /> Mandatory (MCA Rule 11(g))
+                            </div>
+                          )}
+                        </div>
+                        <span
+                          className={`shrink-0 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                            active
+                              ? "bg-emerald-600 border-emerald-600 text-white"
+                              : "bg-white border-slate-300 text-slate-500 group-hover:border-slate-400"
+                          }`}
+                        >
+                          {mandatoryLock && <Lock className="h-2.5 w-2.5" />}
+                          {active ? "ON" : "OFF"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {!readOnly && (flags.gst || flags.ewayBill || flags.tds || flags.tcs) && (
+        <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold text-slate-800">
+              Statutory Credentials &amp; GST Period History (Active Modules)
+            </span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void saveModules()}
+              className="rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
+            >
+              {busy ? "Saving..." : "Save Credentials & History"}
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <input
+              value={branchAddress}
+              onChange={(e) => setBranchAddress(e.target.value)}
+              placeholder="Dispatch Branch Address (for Bill & EWB)"
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900"
+            />
+            <input
+              value={branchPincode}
+              onChange={(e) => setBranchPincode(normalizePincode(e.target.value))}
+              maxLength={6}
+              placeholder="Dispatch PIN Code (6-digit, e.g. 110001)"
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-slate-900 font-mono"
+            />
+            {flags.gst && (
+              <div className="sm:col-span-2 space-y-2.5">
+                <GstSmartInput
+                  value={gstin}
+                  onChange={(val) => setGstin(val)}
+                  placeholder="Enter State+PAN -> auto 1Z/2Z+Check"
+                  className="w-full rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-slate-900 uppercase font-mono text-xs"
+                />
+                {/* Editable Period-wise Monthly vs Quarterly GST Filing History */}
+                <div className="rounded-lg border border-emerald-200 bg-white p-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-emerald-800">
+                      Period-Wise GST Filing Profile History (Monthly / Quarterly / Composition)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setGstFilingHistory((prev) => [
+                          ...prev,
+                          {
+                            effectiveFrom: effectiveFrom || "2026-10-01",
+                            effectiveTo: fyEnd || "2027-03-31",
+                            frequency: "MONTHLY",
+                            scheme: "REGULAR",
+                            note: "Switched Filing Frequency",
+                          },
+                        ])
+                      }
+                      className="rounded-md border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                    >
+                      + Add Period Rule
+                    </button>
+                  </div>
+                  <div className="space-y-1.5">
+                    {gstFilingHistory.map((row, idx) => (
+                      <div key={idx} className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 items-center text-[11px]">
+                        <input
+                          type="date"
+                          value={row.effectiveFrom}
+                          onChange={(e) =>
+                            setGstFilingHistory((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, effectiveFrom: e.target.value } : r))
+                            )
+                          }
+                          className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-900 font-mono"
+                        />
+                        <input
+                          type="date"
+                          value={row.effectiveTo || ""}
+                          onChange={(e) =>
+                            setGstFilingHistory((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, effectiveTo: e.target.value } : r))
+                            )
+                          }
+                          className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-900 font-mono"
+                        />
+                        <select
+                          value={row.frequency}
+                          onChange={(e) => {
+                            const freq = e.target.value as GstFilingHistoryEntry["frequency"];
+                            setGstFilingHistory((prev) =>
+                              prev.map((r, i) =>
+                                i === idx
+                                  ? {
+                                      ...r,
+                                      frequency: freq,
+                                      scheme: freq === "QUARTERLY" ? "QRMP" : freq === "COMPOSITION" ? "COMPOSITION" : "REGULAR",
+                                    }
+                                  : r
+                              )
+                            );
+                          }}
+                          className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-900 font-semibold"
+                        >
+                          <option value="MONTHLY">Monthly Filer</option>
+                          <option value="QUARTERLY">Quarterly (QRMP)</option>
+                          <option value="COMPOSITION">Composition</option>
+                        </select>
+                        <select
+                          value={row.scheme}
+                          onChange={(e) =>
+                            setGstFilingHistory((prev) =>
+                              prev.map((r, i) =>
+                                i === idx ? { ...r, scheme: e.target.value as GstTaxpayerProfileType } : r
+                              )
+                            )
+                          }
+                          className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-900"
+                        >
+                          <option value="REGULAR">Regular</option>
+                          <option value="QRMP">QRMP</option>
+                          <option value="COMPOSITION">Composition</option>
+                          <option value="ECOM_OPERATOR">ECO</option>
+                          <option value="TDS_DEDUCTOR">TDS Deductor</option>
+                          <option value="ISD">ISD</option>
+                          <option value="NRTP">NRTP</option>
+                        </select>
+                        <div className="flex gap-1">
+                          <input
+                            value={row.note || ""}
+                            onChange={(e) =>
+                              setGstFilingHistory((prev) =>
+                                prev.map((r, i) => (i === idx ? { ...r, note: e.target.value } : r))
+                              )
+                            }
+                            placeholder="Note"
+                            className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-slate-900"
+                          />
+                          {gstFilingHistory.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setGstFilingHistory((prev) => prev.filter((_, i) => i !== idx))}
+                              className="rounded bg-rose-50 border border-rose-200 px-1.5 text-rose-700 hover:bg-rose-100"
+                            >
+                              ✕
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* GST Registration Status History */}
+                <div className="rounded-lg border border-amber-200 bg-white p-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-amber-800">
+                      GST Registration Status History (Active / Suspended / Cancelled — Governs ITC Logic)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setGstStatusHistory((prev) => [
+                          ...prev,
+                          {
+                            effectiveFrom: effectiveFrom || "2026-10-01",
+                            effectiveTo: "",
+                            status: "SUSPENDED",
+                            reason: "Temporary Suspension / Notice",
+                          },
+                        ])
+                      }
+                      className="rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100"
+                    >
+                      + Add Status Event
+                    </button>
+                  </div>
+                  <div className="space-y-1.5">
+                    {gstStatusHistory.map((row, idx) => (
+                      <div key={idx} className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 items-center text-[11px]">
+                        <input
+                          type="date"
+                          value={row.effectiveFrom}
+                          onChange={(e) =>
+                            setGstStatusHistory((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, effectiveFrom: e.target.value } : r))
+                            )
+                          }
+                          className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-900 font-mono"
+                        />
+                        <input
+                          type="date"
+                          value={row.effectiveTo || ""}
+                          onChange={(e) =>
+                            setGstStatusHistory((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, effectiveTo: e.target.value } : r))
+                            )
+                          }
+                          title="Effective To (blank = ongoing)"
+                          className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-900 font-mono"
+                        />
+                        <select
+                          value={row.status}
+                          onChange={(e) =>
+                            setGstStatusHistory((prev) =>
+                              prev.map((r, i) =>
+                                i === idx ? { ...r, status: e.target.value as GstRegistrationStatus } : r
+                              )
+                            )
+                          }
+                          className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-900 font-semibold"
+                        >
+                          <option value="ACTIVE">ACTIVE (ITC Eligible)</option>
+                          <option value="SUSPENDED">SUSPENDED (Rule 21A — Blocked)</option>
+                          <option value="CANCELLED">CANCELLED (Sec 29 — Inactive)</option>
+                        </select>
+                        <div className="flex gap-1">
+                          <input
+                            value={row.reason || ""}
+                            onChange={(e) =>
+                              setGstStatusHistory((prev) =>
+                                prev.map((r, i) => (i === idx ? { ...r, reason: e.target.value } : r))
+                              )
+                            }
+                            placeholder="ARN / Notice Reason"
+                            className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-slate-900"
+                          />
+                          {gstStatusHistory.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setGstStatusHistory((prev) => prev.filter((_, i) => i !== idx))}
+                              className="rounded bg-rose-50 border border-rose-200 px-1.5 text-rose-700 hover:bg-rose-100"
+                            >
+                              ✕
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+            {(flags.tds || flags.tcs) && (
+              <input
+                value={tan}
+                onChange={(e) => setTan(e.target.value)}
+                placeholder="TAN Number (for TDS/TCS & FVU)"
+                className="rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-slate-900 uppercase font-mono"
+              />
+            )}
+            {flags.ewayBill && (
+              <>
+                <input
+                  value={ewayUser}
+                  onChange={(e) => setEwayUser(e.target.value)}
+                  placeholder="E-Way NIC Username (Saved)"
+                  className="rounded-lg border border-sky-300 bg-white px-2.5 py-1.5 text-slate-900"
+                />
+                <input
+                  type="password"
+                  value={ewayPassword}
+                  onChange={(e) => setEwayPassword(e.target.value)}
+                  placeholder={
+                    entity.eway_password_enc === "SAVED"
+                      ? "Password: SAVED (enter only to change)"
+                      : "E-Way NIC Password (Saved Encrypted)"
+                  }
+                  className="rounded-lg border border-sky-300 bg-white px-2.5 py-1.5 text-slate-900"
+                />
+                <input
+                  type="password"
+                  value={ewayApiKey}
+                  onChange={(e) => setEwayApiKey(e.target.value)}
+                  placeholder={
+                    entity.eway_api_key_enc
+                      ? `API Key Saved (${entity.eway_api_key_enc})`
+                      : "E-Way GSP API Key (optional custom key)"
+                  }
+                  className="sm:col-span-2 rounded-lg border border-sky-300 bg-white px-2.5 py-1.5 text-slate-900"
+                />
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      <FeatureConfirmModal
+        open={Boolean(pendingToggle)}
+        companyName={companyName.trim() || entity.name}
+        companyCode={entity.company_code}
+        featureLabel={pendingToggle?.label || ""}
+        featureDescription={pendingToggle?.desc}
+        currentValue={Boolean(pendingToggle?.currentValue)}
+        nextValue={Boolean(pendingToggle?.nextValue)}
+        warningNote={pendingToggle?.warningNote}
+        busy={busy}
+        onCancel={() => {
+          if (!busy) setPendingToggle(null);
+        }}
+        onConfirm={async () => {
+          if (!pendingToggle) return;
+          const target = pendingToggle;
+          await saveModules(
+            { [target.key]: target.nextValue },
+            `${target.label} turned ${target.nextValue ? "ON" : "OFF"} for ${entity.name} (${entity.company_code}).`
+          );
+          setPendingToggle(null);
+        }}
+      />
     </div>
   );
 }

@@ -9,6 +9,7 @@ import type {
 } from "@/lib/features";
 import {
   formatFullSellerAddress,
+  formatSimpleAddress,
   getInvoiceTemplate,
   hexToRgbTuple,
   type PdfInvoiceData,
@@ -173,6 +174,17 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
   const copyBadge = (data.copyBadge ?? "ORIGINAL FOR RECIPIENT").trim();
   const fullSellerAddress = formatFullSellerAddress(data);
   const missingGstSellerAddr = Boolean(data.isGstActive && !fullSellerAddress);
+  const billAddressDisplay = formatSimpleAddress(data.partyAddress, data.partyState, data.partyPincode);
+  const shipAddressDisplay = formatSimpleAddress(
+    data.shipToAddress || data.partyAddress,
+    data.shipToState || data.partyState,
+    data.shipToPincode || data.partyPincode
+  );
+  const dispatchAddressDisplay = formatSimpleAddress(
+    data.dispatchFromAddress,
+    data.dispatchFromState,
+    data.dispatchFromPincode
+  );
 
   const renderQrCard = (q: PreviewQrCard, compact = false) => (
     <div
@@ -274,34 +286,44 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
                     Supplier address missing — CGST Rule 46(a) violation
                   </div>
                 ) : null}
-                <div className="font-mono text-[8.5px] font-semibold">
-                  {data.isGstActive ? `GSTIN/UIN: ${data.sellerGstin || "Active"}` : "Non-GST Business"}
-                </div>
-                <div className="text-[8px] text-slate-600">
-                  State Name: {data.sellerState || "Delhi"}
-                  {data.sellerEmail ? ` • ${data.sellerEmail}` : ""}
-                </div>
+                {data.isGstActive && (
+                  <div className="font-mono text-[8.5px] font-semibold">
+                    {`GSTIN/UIN: ${data.sellerGstin || "Active"}`}
+                  </div>
+                )}
+                {(data.isGstActive || data.sellerEmail) && (
+                  <div className="text-[8px] text-slate-600">
+                    {data.isGstActive ? `State Name: ${data.sellerState || "Delhi"}` : ""}
+                    {data.isGstActive && data.sellerEmail ? " • " : ""}
+                    {data.sellerEmail || ""}
+                  </div>
+                )}
               </div>
             </div>
             <div className="p-2 leading-tight space-y-0.5" style={{ borderColor: borderCss }}>
               <div className="text-[8px] font-bold uppercase" style={{ color: accentCss }}>Consignee (Ship to)</div>
               <div className="font-bold">{data.shipToName || data.partyName}</div>
-              <div className="text-[8.5px] text-slate-600">{data.shipToAddress || data.partyAddress || "Same as Buyer"}</div>
+              {shipAddressDisplay && <div className="text-[8.5px] text-slate-600">{shipAddressDisplay}</div>}
               {data.isGstActive && (
                 <div className="font-mono text-[8px] text-slate-700">GSTIN/UIN: {data.shipToGstin || data.partyGstin || "Unregistered"}</div>
+              )}
+              {data.isGstActive && (
+                <div className="text-[8px] text-slate-600">State Name: {data.shipToState || data.partyState || data.placeOfSupply}</div>
               )}
             </div>
             <div className="p-2 leading-tight space-y-0.5" style={{ borderColor: borderCss }}>
               <div className="text-[8px] font-bold uppercase" style={{ color: accentCss }}>Buyer (Bill to)</div>
               <div className="font-bold">{data.partyName}</div>
-              {data.partyAddress && <div className="text-[8.5px] text-slate-600">{data.partyAddress}</div>}
+              {billAddressDisplay && <div className="text-[8.5px] text-slate-600">{billAddressDisplay}</div>}
               {data.isGstActive && (
                 <div className="font-mono text-[8px] text-slate-700">
                   GSTIN/UIN: {data.partyGstin || "Unregistered"}
                   {data.partyPan ? ` • PAN: ${data.partyPan}` : ""}
                 </div>
               )}
-              <div className="text-[8px] text-slate-600">State Name: {data.partyState || data.placeOfSupply}</div>
+              {data.isGstActive && (
+                <div className="text-[8px] text-slate-600">State Name: {data.partyState || data.placeOfSupply}</div>
+              )}
             </div>
           </div>
 
@@ -682,10 +704,12 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
               <div>
                 <div className="text-base font-extrabold tracking-tight">{data.sellerName}</div>
                 {data.sellerTagline && <div className="text-[9.5px] opacity-90">{data.sellerTagline}</div>}
-                <div className="text-[9.5px] font-mono opacity-95 mt-0.5">
-                  {data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"}` : "Non-GST Business"}
-                  {data.sellerPan ? ` | PAN: ${data.sellerPan}` : ""}
-                </div>
+                {data.isGstActive && (
+                  <div className="text-[9.5px] font-mono opacity-95 mt-0.5">
+                    {`GSTIN: ${data.sellerGstin || "Active"}`}
+                    {data.sellerPan ? ` | PAN: ${data.sellerPan}` : ""}
+                  </div>
+                )}
                 {(data.sellerPhone || data.sellerEmail) && (
                   <div className="text-[9px] opacity-85">{[data.sellerPhone, data.sellerEmail].filter(Boolean).join(" • ")}</div>
                 )}
@@ -737,10 +761,12 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
                     {data.sellerName}
                   </div>
                   {data.sellerTagline && <div className="text-[10px] text-slate-600">{data.sellerTagline}</div>}
-                  <div className="text-[9.5px] text-slate-800 font-semibold">
-                    {data.sellerPan ? `PAN: ${data.sellerPan}  ` : ""}
-                    {data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"}` : "Non-GST Business"}
-                  </div>
+                  {data.isGstActive && (
+                    <div className="text-[9.5px] text-slate-800 font-semibold">
+                      {data.sellerPan ? `PAN: ${data.sellerPan}  ` : ""}
+                      {`GSTIN: ${data.sellerGstin || "Active"}`}
+                    </div>
+                  )}
                   {(data.sellerPhone || data.sellerEmail) && (
                     <div className="text-[9.5px] text-slate-600">
                       {[data.sellerPhone ? `📞 ${data.sellerPhone}` : "", data.sellerEmail ? `✉ ${data.sellerEmail}` : ""]
@@ -806,7 +832,7 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
           <div className="px-4 pt-4">
             <div className="border border-slate-700">
               <div className="flex justify-between items-center px-3 py-1 border-b border-slate-700 text-[9px] font-bold">
-                <span>{data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"}` : "NON-GST"}</span>
+                <span>{data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"}` : ""}</span>
                 <span>{data.docTitle.toUpperCase()}</span>
                 <span>{data.sellerPhone ? `Ph: ${data.sellerPhone}` : copyBadge}</span>
               </div>
@@ -866,9 +892,11 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
               <div>
                 <div className="text-base font-extrabold" style={{ color: darkCss }}>{data.sellerName}</div>
                 {data.sellerTagline && <div className="text-[9.5px] text-slate-600">{data.sellerTagline}</div>}
-                <div className="text-[9.5px] font-mono text-slate-700 mt-0.5">
-                  {data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"}` : "Non-GST Business"} • {data.sellerCode}
-                </div>
+                {data.isGstActive && (
+                  <div className="text-[9.5px] font-mono text-slate-700 mt-0.5">
+                    {`GSTIN: ${data.sellerGstin || "Active"}`}
+                  </div>
+                )}
                 {fullSellerAddress ? (
                   <div className="text-[9px] text-slate-600 max-w-xs">{fullSellerAddress}</div>
                 ) : missingGstSellerAddr ? (
@@ -915,11 +943,13 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
             <div className="space-y-0.5 pr-2">
               <div className="text-[9px] font-bold uppercase" style={{ color: accentCss }}>Bill To</div>
               <div className="font-bold text-slate-900">{data.partyName}</div>
-              {data.partyAddress && <div className="text-[9px] text-slate-600">{data.partyAddress}</div>}
+              {billAddressDisplay && <div className="text-[9px] text-slate-600">{billAddressDisplay}</div>}
               {data.isGstActive && (
                 <div className="text-[9px] font-mono text-slate-700">GSTIN: {data.partyGstin || "Unregistered"}</div>
               )}
-              <div className="text-[9px] text-slate-600">Place of Supply: {data.placeOfSupply}</div>
+              {data.isGstActive && (
+                <div className="text-[9px] text-slate-600">Place of Supply: {data.placeOfSupply}</div>
+              )}
               {(data.partyPhone || data.partyEmail) && (
                 <div className="text-[9px] font-mono text-slate-700">
                   {[data.partyPhone ? `Ph: ${data.partyPhone}` : "", data.partyEmail || ""].filter(Boolean).join(" • ")}
@@ -934,7 +964,10 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
             <div className="space-y-0.5 px-2">
               <div className="text-[9px] font-bold uppercase" style={{ color: accentCss }}>Ship To</div>
               <div className="font-bold text-slate-900">{data.shipToName || data.partyName}</div>
-              <div className="text-[9px] text-slate-600">{data.shipToAddress || data.partyAddress || "Same as Billing Address"}</div>
+              {shipAddressDisplay && <div className="text-[9px] text-slate-600">{shipAddressDisplay}</div>}
+              {data.shipToPhone && (
+                <div className="text-[9px] font-mono text-slate-700">Ph: {data.shipToPhone}</div>
+              )}
               {(data.vehicleNo || data.ewayBillNo || data.driverMobile) && (
                 <div className="text-[9px] font-mono text-slate-700">
                   {[
@@ -954,17 +987,13 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
               <div className="space-y-0.5 pl-2">
                 <div className="text-[9px] font-bold uppercase" style={{ color: accentCss }}>Dispatch From</div>
                 <div className="font-bold text-slate-900">{data.dispatchFromName || data.sellerName}</div>
-                {data.dispatchFromAddress && (
-                  <div className="text-[9px] text-slate-600">{data.dispatchFromAddress}</div>
+                {dispatchAddressDisplay && (
+                  <div className="text-[9px] text-slate-600">{dispatchAddressDisplay}</div>
                 )}
-                {(data.dispatchFromState || data.dispatchFromPincode) && (
-                  <div className="text-[9px] text-slate-600">
-                    {data.dispatchFromState || ""}
-                    {data.dispatchFromState && data.dispatchFromPincode ? " - " : ""}
-                    {data.dispatchFromPincode || ""}
-                  </div>
+                {data.dispatchFromPhone && (
+                  <div className="text-[9px] font-mono text-slate-700">Ph: {data.dispatchFromPhone}</div>
                 )}
-                {data.dispatchFromGstin && (
+                {data.isGstActive && data.dispatchFromGstin && (
                   <div className="text-[9px] font-mono text-slate-700">GSTIN: {data.dispatchFromGstin}</div>
                 )}
               </div>

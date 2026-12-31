@@ -92,6 +92,7 @@ import { InvoiceLivePreview } from "./InvoiceLivePreview";
 import { MyBillBookInvoiceCanvas } from "./MyBillBookInvoiceCanvas";
 import { EwayBillPopupModal } from "./EwayBillPopupModal";
 import { InterCompanyMirrorModal, INTERCOMPANY_MIRROR_TYPES } from "./InterCompanyMirrorModal";
+import { FeatureConfirmModal } from "./FeatureConfirmModal";
 import { MASTER_DOC_PRESET_LABELS, MasterDocumentsModal } from "./MasterDocumentsModal";
 import { PackingListModal } from "./PackingListModal";
 import {
@@ -759,6 +760,7 @@ interface SalesInvoiceStudioProps {
   onReloadWorkspace: () => Promise<void>;
   onStatus: (msg: string) => void;
   onError: (msg: string | null) => void;
+  canManageCompanyFeatures?: boolean;
 }
 
 function sanitizeUnitLabel(raw: unknown): string {
@@ -841,6 +843,7 @@ export function SalesInvoiceStudio({
   onReloadWorkspace,
   onStatus,
   onError,
+  canManageCompanyFeatures = true,
 }: SalesInvoiceStudioProps) {
   const [entityPreloadedItems, setEntityPreloadedItems] = useState<InventoryItem[]>([]);
   const [entityPreloadedParties, setEntityPreloadedParties] = useState<PartyProfile[]>([]);
@@ -1003,6 +1006,10 @@ export function SalesInvoiceStudio({
     loading?: boolean;
   } | null>(null);
   const [showCurrencyModal, setShowCurrencyModal] = useState(false);
+  const [pendingFxToggle, setPendingFxToggle] = useState<{
+    nextValue: boolean;
+    busy: boolean;
+  } | null>(null);
   const [showBoeCalculator, setShowBoeCalculator] = useState(false);
   const [showPinDistBox, setShowPinDistBox] = useState(false);
   const [newSecCurCode, setNewSecCurCode] = useState("USD");
@@ -3745,7 +3752,7 @@ export function SalesInvoiceStudio({
     setPartyGstin(resolvedAlterGstin);
     setPartyPan(matchedAlterParty?.pan || (resolvedAlterGstin.length >= 12 ? resolvedAlterGstin.slice(2, 12) : ""));
     if (matchedAlterParty?.state) setBuyerState(matchedAlterParty.state);
-    if (matchedAlterParty?.address) setBuyerAddress(matchedAlterParty.address);
+    setBuyerAddress(matchedAlterParty?.address || "");
     const matchedAlterPin = normalizePincode(matchedAlterParty?.pincode || extractPincodeFromText(matchedAlterParty?.address));
     setPartyPincode(matchedAlterPin);
     const alterNarr = alteringVoucher.narration || "";
@@ -8237,11 +8244,11 @@ export function SalesInvoiceStudio({
       shipToPincode: consigneePincode || toPincode,
       shipToPhone: consigneePhone || (!isSales ? features.invoiceFormatConfig?.companyPhone || "" : partyPhone),
       dispatchFromName: (showDispatchFrom || dispatchFromName || dispatchFromAddress || (!isSales && partyName)) ? (dispatchFromName || (isSales ? currentEntity?.name : partyName)) : undefined,
-      dispatchFromAddress: (showDispatchFrom || dispatchFromAddress || (!isSales && buyerAddress)) ? (dispatchFromAddress || (!isSales ? buyerAddress : undefined)) : undefined,
-      dispatchFromGstin: (showDispatchFrom || dispatchFromGstin || (!isSales && partyGstin)) ? (dispatchFromGstin || (!isSales ? partyGstin : undefined)) : undefined,
-      dispatchFromState: dispatchFromState || (!isSales ? buyerState : undefined) || undefined,
-      dispatchFromPincode: dispatchFromPincode || fromPincode || (!isSales ? partyPincode : undefined) || undefined,
-      dispatchFromPhone: dispatchFromPhone || (!isSales ? partyPhone : undefined) || undefined,
+      dispatchFromAddress: (showDispatchFrom || dispatchFromAddress || (!isSales && buyerAddress)) ? (dispatchFromAddress || (isSales ? currentEntity?.address || undefined : buyerAddress || undefined)) : undefined,
+      dispatchFromGstin: (showDispatchFrom || dispatchFromGstin || (!isSales && partyGstin)) ? (dispatchFromGstin || (isSales ? currentEntity?.gstin || undefined : partyGstin || undefined)) : undefined,
+      dispatchFromState: (showDispatchFrom || dispatchFromName || dispatchFromAddress || (!isSales && partyName)) ? (dispatchFromState || (isSales ? GST_STATE_NAMES[ownState] || currentEntity?.state_code || undefined : buyerState || undefined)) : undefined,
+      dispatchFromPincode: (showDispatchFrom || dispatchFromName || dispatchFromAddress || (!isSales && partyName)) ? (dispatchFromPincode || fromPincode || (isSales ? currentEntity?.pincode || undefined : partyPincode || undefined)) : undefined,
+      dispatchFromPhone: (showDispatchFrom || dispatchFromName || dispatchFromAddress || (!isSales && partyName)) ? (dispatchFromPhone || (isSales ? cfg.companyPhone || undefined : partyPhone || undefined)) : undefined,
       billCustomFields: showOtherDetailsOnPrint
         ? [
             ...(partyBillDetails.trim()
@@ -15173,34 +15180,19 @@ export function SalesInvoiceStudio({
                       >
                         🌐 Double Currency ($ USD / € EUR / ¥ CNY)
                       </button>
-                    ) : (
+                    ) : canManageCompanyFeatures ? (
                       <button
                         type="button"
-                        onClick={async () => {
+                        onClick={() => {
                           if (!currentEntity) return;
-                          const res = await fetch("/api/accounting/entities", {
-                            method: "PATCH",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({
-                              tenantId,
-                              entityId: currentEntity.id,
-                              featureFlags: { multiCurrencyEnabled: true },
-                            }),
-                          });
-                          if (!res.ok) {
-                            const j = await res.json().catch(() => ({}));
-                            onStatus(`Failed to enable Multi-Currency: ${typeof j.error === "string" ? j.error : res.statusText}`);
-                            return;
-                          }
-                          await onReloadWorkspace();
-                          onStatus(`Multi-Currency enabled for ${currentEntity.name} ✓`);
+                          setPendingFxToggle({ nextValue: true, busy: false });
                         }}
                         className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[10.5px] font-semibold text-slate-600 hover:border-indigo-300 hover:text-[#4c3cce]"
-                        title="Turn on Multi-Currency only for this company profile"
+                        title="Turn on Multi-Currency only for this company profile (asks confirmation)"
                       >
                         + Enable Multi-Currency (This Company)
                       </button>
-                    )}
+                    ) : null}
                   </div>
                   <div className="flex items-center gap-2 text-[10px]">
                     <button
@@ -15224,29 +15216,12 @@ export function SalesInvoiceStudio({
                         >
                           + Currency Master
                         </button>
-                        {features.multiCurrencyEnabled && (
+                        {features.multiCurrencyEnabled && canManageCompanyFeatures && (
                         <button
                           type="button"
-                          onClick={async () => {
+                          onClick={() => {
                             if (!currentEntity) return;
-                            setActiveCurrencyCode(primaryCurrency.code);
-                            setInvoiceExchangeRate("1");
-                            const res = await fetch("/api/accounting/entities", {
-                              method: "PATCH",
-                              headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({
-                                tenantId,
-                                entityId: currentEntity.id,
-                                featureFlags: { multiCurrencyEnabled: false },
-                              }),
-                            });
-                            if (!res.ok) {
-                              const j = await res.json().catch(() => ({}));
-                              onStatus(`Failed to disable Multi-Currency: ${typeof j.error === "string" ? j.error : res.statusText}`);
-                              return;
-                            }
-                            await onReloadWorkspace();
-                            onStatus(`Multi-Currency disabled for ${currentEntity.name}`);
+                            setPendingFxToggle({ nextValue: false, busy: false });
                           }}
                           className="text-slate-500 hover:text-rose-600 hover:underline"
                         >
@@ -27748,6 +27723,56 @@ export function SalesInvoiceStudio({
           </div>
         </div>
       )}
+
+      <FeatureConfirmModal
+        open={Boolean(pendingFxToggle && currentEntity)}
+        companyName={currentEntity?.name || ""}
+        companyCode={currentEntity?.company_code}
+        featureLabel="Multi-Currency (Forex / Double Currency)"
+        featureDescription="Enables USD, EUR, GBP, CNY, AED foreign currency billing and exchange rate conversion for this company."
+        currentValue={!pendingFxToggle?.nextValue}
+        nextValue={Boolean(pendingFxToggle?.nextValue)}
+        warningNote={
+          pendingFxToggle?.nextValue === false
+            ? "Turning Multi-Currency OFF resets the active invoice back to primary currency and hides forex toggles for this company."
+            : undefined
+        }
+        busy={Boolean(pendingFxToggle?.busy)}
+        onCancel={() => {
+          if (!pendingFxToggle?.busy) setPendingFxToggle(null);
+        }}
+        onConfirm={async () => {
+          if (!pendingFxToggle || !currentEntity) return;
+          const nextVal = pendingFxToggle.nextValue;
+          setPendingFxToggle({ nextValue: nextVal, busy: true });
+          try {
+            const res = await fetch("/api/accounting/entities", {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                tenantId,
+                entityId: currentEntity.id,
+                featureFlags: { multiCurrencyEnabled: nextVal },
+              }),
+            });
+            if (!res.ok) {
+              const j = await res.json().catch(() => ({}));
+              onStatus(
+                `Failed to ${nextVal ? "enable" : "disable"} Multi-Currency: ${typeof j.error === "string" ? j.error : res.statusText}`
+              );
+              return;
+            }
+            if (!nextVal) {
+              setActiveCurrencyCode(primaryCurrency.code);
+              setInvoiceExchangeRate("1");
+            }
+            await onReloadWorkspace();
+            onStatus(`Multi-Currency ${nextVal ? "enabled" : "disabled"} for ${currentEntity.name} ✓`);
+          } finally {
+            setPendingFxToggle(null);
+          }
+        }}
+      />
     </div>
   );
 }

@@ -435,10 +435,13 @@ export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
                 <div className="text-xs text-indigo-300 font-semibold uppercase tracking-wider">Verified Smart Invoice</div>
                 <h1 className="text-xl font-extrabold">{data.company.name}</h1>
                 {data.company.tagline && <div className="text-xs text-slate-300">{data.company.tagline}</div>}
-                <div className="text-xs font-mono text-slate-200 mt-1">
-                  {data.company.gstin ? `GSTIN: ${data.company.gstin}` : "Non-GST Business"}
-                  {data.company.pan ? ` • PAN: ${data.company.pan}` : ""}
-                </div>
+                {(data.company.gstin || (data.company.isGstRegistered && data.company.pan)) && (
+                  <div className="text-xs font-mono text-slate-200 mt-1">
+                    {data.company.gstin ? `GSTIN: ${data.company.gstin}` : ""}
+                    {data.company.gstin && data.company.pan ? " • " : ""}
+                    {data.company.pan ? `PAN: ${data.company.pan}` : ""}
+                  </div>
+                )}
                 {data.company.address?.trim() ? (
                   <div className="text-[11px] text-slate-300 mt-0.5 max-w-md leading-snug">
                     {data.company.address.trim()}

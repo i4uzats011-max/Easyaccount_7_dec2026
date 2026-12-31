@@ -100,8 +100,8 @@ export async function POST(request: Request) {
   }
 
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
-  if (!access || (!access.permissions.canPost && access.role !== "MASTER_ADMIN")) {
-    return NextResponse.json({ error: "RBAC: permission denied" }, { status: 403 });
+  if (!access || access.role !== "MASTER_ADMIN") {
+    return NextResponse.json({ error: "RBAC: Only Main User (Master Admin) can manage company GST registrations." }, { status: 403 });
   }
   if (access.permissions.entityId && access.permissions.entityId !== d.entityId) {
     return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
@@ -186,8 +186,8 @@ export async function PATCH(request: Request) {
 
   const d = parsed.data;
   const access = await ensureTenantAccess(d.tenantId, user.id, user.email);
-  if (!access || (!access.permissions.canPost && access.role !== "MASTER_ADMIN")) {
-    return NextResponse.json({ error: "RBAC: permission denied" }, { status: 403 });
+  if (!access || access.role !== "MASTER_ADMIN") {
+    return NextResponse.json({ error: "RBAC: Only Main User (Master Admin) can manage company GST registrations." }, { status: 403 });
   }
   if (access.permissions.entityId && access.permissions.entityId !== d.entityId) {
     return NextResponse.json({ error: "RBAC: user restricted to another branch" }, { status: 403 });
@@ -291,8 +291,8 @@ export async function DELETE(request: Request) {
   }
 
   const access = await ensureTenantAccess(tenantId, user.id, user.email);
-  if (!access || (!access.permissions.canDelete && access.role !== "MASTER_ADMIN")) {
-    return NextResponse.json({ error: "RBAC: delete permission required" }, { status: 403 });
+  if (!access || access.role !== "MASTER_ADMIN") {
+    return NextResponse.json({ error: "RBAC: Only Main User (Master Admin) can delete company GST registrations." }, { status: 403 });
   }
 
   await ensureErpSchemaReady();

@@ -911,9 +911,39 @@ function buildBankLines(data: PdfInvoiceData): string[] {
 }
 
 /**
+ * Formats an actual postal address simply without redundant `State:`/`PIN:`/`Code:`
+ * prefixes or duplicate tokens already present inside `address`.
+ */
+export function formatSimpleAddress(
+  address?: string | null,
+  state?: string | null,
+  pincode?: string | null
+): string {
+  const base = (address || "").trim().replace(/\s+/g, " ").replace(/[,;\s]+$/, "");
+  const pin = (pincode || "").replace(/\D/g, "").slice(0, 6);
+  const rawState = (state || "").trim();
+  const st = rawState && !/^\d+$/.test(rawState) ? rawState : "";
+
+  if (!base) {
+    return [st, pin].filter(Boolean).join(" - ");
+  }
+
+  const parts: string[] = [base];
+  const lower = base.toLowerCase();
+  if (st && !lower.includes(st.toLowerCase())) {
+    parts.push(st);
+  }
+  if (pin && !base.includes(pin)) {
+    parts.push(pin);
+  }
+  return parts.join(", ");
+}
+
+/**
  * Formats the complete statutory supplier legal address (CGST Rule 46(a))
  * including State, GST State Code, and PIN Code without duplicating tokens
- * already present in `sellerAddress`. Returns "" if address is blank.
+ * already present in `sellerAddress`. Non-GST businesses get the simple actual
+ * address without statutory prefixes. Returns "" if address is blank.
  */
 export function formatFullSellerAddress(
   data: Pick<
@@ -923,6 +953,9 @@ export function formatFullSellerAddress(
 ): string {
   const base = (data.sellerAddress || "").trim().replace(/\s+/g, " ");
   if (!base) return "";
+  if (!data.isGstActive) {
+    return formatSimpleAddress(base, data.sellerState, data.sellerPincode);
+  }
   const lower = base.toLowerCase();
   const parts: string[] = [base.replace(/[,;\s]+$/, "")];
 
@@ -938,7 +971,7 @@ export function formatFullSellerAddress(
   const st = (data.sellerState || "").trim();
   if (st && !lower.includes(st.toLowerCase())) {
     parts.push(stateCode ? `${st} (${stateCode})` : st);
-  } else if (data.isGstActive && stateCode && !new RegExp(`\\(${stateCode}\\)|code\\s*:?\\s*${stateCode}\\b`, "i").test(base)) {
+  } else if (stateCode && !new RegExp(`\\(${stateCode}\\)|code\\s*:?\\s*${stateCode}\\b`, "i").test(base)) {
     parts.push(`State Code: ${stateCode}`);
   }
   return parts.join(", ");
@@ -1107,14 +1140,14 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
       data.sellerTagline || "",
       data.isGstActive
         ? `GSTIN: ${data.sellerGstin || "Active"}${data.sellerPan ? ` | PAN: ${data.sellerPan}` : ""}`
-        : `Non-GST Business | Code: ${data.sellerCode}`,
+        : "",
       [data.sellerPhone ? `Ph: ${data.sellerPhone}` : "", data.sellerEmail || ""].filter(Boolean).join(" | "),
       fullSellerAddress || (sellerAddressMissing ? RULE_46_MISSING_MSG : ""),
     ].filter(Boolean);
     const wrappedMeta = doc.splitTextToSize(metaLines.join("\n"), metaMaxW) as string[];
     const bannerH = Math.max(
       topLeftQrs.length || topRightQrs.length ? 38 : 34,
-      17 + wrappedMeta.length * 3.35 + 4.5,
+      17 + wrappedMeta.length * 3.6 + 5,
       data.partyBillNo ? 35 : 33
     );
 
@@ -1145,7 +1178,7 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(7.5);
-    doc.text(wrappedMeta, leftX, 16.5);
+    doc.text(wrappedMeta, leftX, 17, { lineHeightFactor: 1.35 });
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(12.5);
@@ -1204,15 +1237,17 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
       sy += 3.8;
     }
     const taxLine = [
-      data.sellerPan ? `PAN: ${data.sellerPan}` : "",
-      data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"}` : "Non-GST Business",
+      data.isGstActive && data.sellerPan ? `PAN: ${data.sellerPan}` : "",
+      data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"}` : "",
     ]
       .filter(Boolean)
       .join("   ");
-    doc.setFont("helvetica", "bold");
-    doc.setTextColor(15, 23, 42);
-    doc.text(taxLine, leftX, sy);
-    sy += 3.8;
+    if (taxLine) {
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(15, 23, 42);
+      doc.text(taxLine, leftX, sy);
+      sy += 3.8;
+    }
     doc.setFont("helvetica", "normal");
     doc.setTextColor(71, 85, 105);
     if (data.sellerPhone || data.sellerEmail) {
@@ -1347,7 +1382,7 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
     doc.setFontSize(7.5);
     const sideMetaLines = doc.splitTextToSize(
       [
-        data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"} | ${data.sellerCode}` : `Code: ${data.sellerCode}`,
+        data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"}` : "",
         [data.sellerPhone ? `Ph: ${data.sellerPhone}` : "", data.sellerEmail || ""].filter(Boolean).join(" | "),
         fullSellerAddress || (sellerAddressMissing ? RULE_46_MISSING_MSG : ""),
       ]
@@ -1413,7 +1448,7 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
     doc.setTextColor(sellerAddressMissing ? 190 : 100, sellerAddressMissing ? 18 : 116, sellerAddressMissing ? 60 : 139);
     const minLines = doc.splitTextToSize(
       [
-        [data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"}` : "Non-GST", data.sellerPhone ? `Ph: ${data.sellerPhone}` : ""].filter(Boolean).join(" • "),
+        [data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"}` : "", data.sellerPhone ? `Ph: ${data.sellerPhone}` : ""].filter(Boolean).join(" • "),
         fullSellerAddress || (sellerAddressMissing ? RULE_46_MISSING_MSG : ""),
       ]
         .filter(Boolean)
@@ -1448,7 +1483,7 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
     doc.setFontSize(7.5);
     const tbLines = doc.splitTextToSize(
       [
-        data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"} | ${data.sellerCode}` : `Non-GST | ${data.sellerCode}`,
+        data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"}` : "",
         fullSellerAddress || (sellerAddressMissing ? RULE_46_MISSING_MSG : ""),
       ]
         .filter(Boolean)
@@ -1510,15 +1545,13 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
       : spMatch
         ? `${formatDateDdMmYy(spMatch[1])} to ${formatDateDdMmYy(spMatch[2])}`
         : "";
+  const billAddrFormatted = formatSimpleAddress(data.partyAddress, data.partyState, data.partyPincode);
   const billMetaRaw = [
-    data.partyAddress || "",
-    [data.partyState ? `State: ${data.partyState}` : "", data.partyPincode ? `PIN: ${data.partyPincode}` : ""]
-      .filter(Boolean)
-      .join(" | "),
+    billAddrFormatted,
     data.isGstActive
       ? `GSTIN: ${data.partyGstin || "Unregistered"}${data.partyPan ? ` | PAN: ${data.partyPan}` : ""}`
-      : data.partyRegType || "Regular Party",
-    `Place of Supply: ${data.placeOfSupply}`,
+      : "",
+    data.isGstActive ? `Place of Supply: ${data.placeOfSupply}` : "",
     data.referenceNo ? `PO / Ref No: ${data.referenceNo}` : "",
     servicePeriodText ? `Service Period: ${servicePeriodText}` : "",
     data.isGstActive ? `Reverse Charge (Y/N): ${data.isRcm ? "YES" : "NO"}` : "",
@@ -1527,21 +1560,19 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
   ].filter(Boolean);
   const billMetaLines = doc.splitTextToSize(billMetaRaw.join("\n"), cardWidth - 5);
 
+  const shipAddrFormatted = formatSimpleAddress(
+    data.shipToAddress || data.partyAddress,
+    data.shipToState || data.partyState,
+    data.shipToPincode || data.partyPincode
+  );
   const shipMetaRaw = [
-    data.shipToAddress || data.partyAddress || "Same as Registered Address",
-    [
-      data.shipToState ? `State: ${data.shipToState}` : "",
-      data.shipToPincode ? `PIN: ${data.shipToPincode}` : "",
-      data.shipToPhone ? `Ph: ${data.shipToPhone}` : "",
-    ]
-      .filter(Boolean)
-      .join(" | "),
-    data.shipToGstin ? `Ship GSTIN: ${data.shipToGstin}` : "",
+    shipAddrFormatted,
+    data.shipToPhone ? `Ph: ${data.shipToPhone}` : "",
+    data.isGstActive && data.shipToGstin ? `Ship GSTIN: ${data.shipToGstin}` : "",
     [
       data.vehicleNo ? `Veh: ${data.vehicleNo}` : "",
       data.driverMobile ? `Driver: ${data.driverMobile}` : "",
       data.ewayBillNo ? `EWB: ${data.ewayBillNo}` : "",
-      data.distanceKm ? `${data.distanceKm} km` : "",
     ]
       .filter(Boolean)
       .join(" | "),
@@ -1549,17 +1580,14 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
   ].filter(Boolean);
   const shipMetaLines = doc.splitTextToSize(shipMetaRaw.join("\n"), cardWidth - 5);
 
+  const dispatchAddrFormatted = hasDispatchCard
+    ? formatSimpleAddress(data.dispatchFromAddress, data.dispatchFromState, data.dispatchFromPincode)
+    : "";
   const dispatchMetaRaw = hasDispatchCard
     ? [
-        data.dispatchFromAddress || "",
-        [
-          data.dispatchFromState ? `State: ${data.dispatchFromState}` : "",
-          data.dispatchFromPincode ? `PIN: ${data.dispatchFromPincode}` : "",
-          data.dispatchFromPhone ? `Ph: ${data.dispatchFromPhone}` : "",
-        ]
-          .filter(Boolean)
-          .join(" | "),
-        data.dispatchFromGstin ? `GSTIN: ${data.dispatchFromGstin}` : "",
+        dispatchAddrFormatted,
+        data.dispatchFromPhone ? `Ph: ${data.dispatchFromPhone}` : "",
+        data.isGstActive && data.dispatchFromGstin ? `GSTIN: ${data.dispatchFromGstin}` : "",
       ].filter(Boolean)
     : [];
   const dispatchMetaLines = hasDispatchCard
@@ -2027,8 +2055,10 @@ function generateTallyPrimePdf(
   const sellerLines = doc.splitTextToSize(
     [
       fullTallySellerAddr || (tallySellerAddrMissing ? "ADDRESS MISSING — CGST Rule 46(a) Violation!" : ""),
-      data.isGstActive ? `GSTIN/UIN: ${data.sellerGstin || "Active"}` : "Non-GST Business",
-      `State Name : ${data.sellerState || "Delhi"}${data.sellerGstin && /^\d{2}/.test(data.sellerGstin) ? `, Code : ${data.sellerGstin.slice(0, 2)}` : ""}`,
+      data.isGstActive ? `GSTIN/UIN: ${data.sellerGstin || "Active"}` : "",
+      data.isGstActive
+        ? `State Name : ${data.sellerState || "Delhi"}${data.sellerGstin && /^\d{2}/.test(data.sellerGstin) ? `, Code : ${data.sellerGstin.slice(0, 2)}` : ""}`
+        : "",
       [data.sellerEmail ? `E-Mail : ${data.sellerEmail}` : "", data.sellerPhone ? `Ph: ${data.sellerPhone}` : ""].filter(Boolean).join(" | "),
     ].filter(Boolean).join("\n"),
     contentWidth * 0.5 - (sTextX - margin) - 3
@@ -2081,9 +2111,13 @@ function generateTallyPrimePdf(
   doc.text(
     doc.splitTextToSize(
       [
-        data.shipToAddress || data.partyAddress || "",
+        formatSimpleAddress(
+          data.shipToAddress || data.partyAddress,
+          data.shipToState || data.partyState,
+          data.shipToPincode || data.partyPincode
+        ),
         data.isGstActive ? `GSTIN/UIN : ${data.shipToGstin || data.partyGstin || "Unregistered"}` : "",
-        `State Name : ${data.shipToState || data.partyState || data.placeOfSupply}`,
+        data.isGstActive ? `State Name : ${data.shipToState || data.partyState || data.placeOfSupply}` : "",
       ].filter(Boolean).join("\n"),
       contentWidth * 0.5 - 4.4
     ).slice(0, 4),
@@ -2106,9 +2140,9 @@ function generateTallyPrimePdf(
   doc.text(
     doc.splitTextToSize(
       [
-        data.partyAddress || "",
+        formatSimpleAddress(data.partyAddress, data.partyState, data.partyPincode),
         data.isGstActive ? `GSTIN/UIN : ${data.partyGstin || "Unregistered"}${data.partyPan ? ` | PAN: ${data.partyPan}` : ""}` : "",
-        `State Name : ${data.partyState || data.placeOfSupply}`,
+        data.isGstActive ? `State Name : ${data.partyState || data.placeOfSupply}` : "",
       ].filter(Boolean).join("\n"),
       contentWidth * 0.5 - 4.4
     ).slice(0, 4),

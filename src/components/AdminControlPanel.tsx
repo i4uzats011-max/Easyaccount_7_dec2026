@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Activity, CheckCircle2, Cpu, Globe, RefreshCw, ShieldAlert, Sliders, XCircle } from "lucide-react";
 import type { EntityFeatureFlags } from "@/lib/features";
+import { FeatureConfirmModal } from "@/components/FeatureConfirmModal";
 
 interface AdminOverviewData {
   stats: {
@@ -74,6 +75,16 @@ export function AdminControlPanel({
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
   const [agentOutput, setAgentOutput] = useState<Record<string, unknown> | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pendingToggle, setPendingToggle] = useState<{
+    entityId: string;
+    entityName: string;
+    companyCode: string;
+    currentFlags: EntityFeatureFlags;
+    key: keyof EntityFeatureFlags;
+    label: string;
+    currentValue: boolean;
+    nextValue: boolean;
+  } | null>(null);
   const originUrl = useSyncExternalStore(
     () => () => {},
     () => window.location.origin,
@@ -360,11 +371,22 @@ export function AdminControlPanel({
                         key={fk.key}
                         type="button"
                         disabled={busy}
-                        onClick={() => toggleEntityFlag(ent.id, ent.flags, fk.key)}
+                        onClick={() =>
+                          setPendingToggle({
+                            entityId: ent.id,
+                            entityName: ent.name,
+                            companyCode: ent.companyCode,
+                            currentFlags: ent.flags,
+                            key: fk.key,
+                            label: fk.label,
+                            currentValue: Boolean(on),
+                            nextValue: !on,
+                          })
+                        }
                         className={`rounded px-2.5 py-1 text-[11px] font-mono border transition ${
                           on
-                            ? "border-emerald-500/40 bg-emerald-500/20 text-emerald-200"
-                            : "border-slate-800 bg-slate-900 text-slate-500"
+                            ? "border-emerald-500/40 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30"
+                            : "border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-600 hover:text-slate-200"
                         }`}
                       >
                         {fk.label}: {on ? "ON" : "OFF"}
@@ -413,6 +435,32 @@ export function AdminControlPanel({
           </div>
         </div>
       )}
+
+      <FeatureConfirmModal
+        open={Boolean(pendingToggle)}
+        companyName={pendingToggle?.entityName || ""}
+        companyCode={pendingToggle?.companyCode}
+        featureLabel={pendingToggle?.label || ""}
+        currentValue={Boolean(pendingToggle?.currentValue)}
+        nextValue={Boolean(pendingToggle?.nextValue)}
+        warningNote={
+          pendingToggle?.key === "gst"
+            ? "Switching GST status affects tax calculation, GST returns, and invoice compliance for this company."
+            : pendingToggle?.nextValue === false
+              ? "Turning this feature OFF hides its controls and stops its module workflows for this company until re-enabled."
+              : undefined
+        }
+        busy={busy}
+        onCancel={() => {
+          if (!busy) setPendingToggle(null);
+        }}
+        onConfirm={async () => {
+          if (!pendingToggle) return;
+          const target = pendingToggle;
+          await toggleEntityFlag(target.entityId, target.currentFlags, target.key);
+          setPendingToggle(null);
+        }}
+      />
     </div>
   );
 }
