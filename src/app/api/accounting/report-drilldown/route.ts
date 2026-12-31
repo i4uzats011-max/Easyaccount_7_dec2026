@@ -298,8 +298,7 @@ export async function GET(request: Request) {
         netBalance: s.closingVal,
         voucherCount: s.vIds.size,
       }))
-      .sort((a, b) => b.netBalance - a.netBalance || b.debit - a.debit)
-      .slice(0, 150);
+      .sort((a, b) => b.netBalance - a.netBalance || b.debit - a.debit);
 
     return NextResponse.json({
       level: "MONTH_SUMMARY",

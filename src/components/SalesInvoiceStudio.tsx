@@ -1798,8 +1798,11 @@ export function SalesInvoiceStudio({
   const [selectedPartyId, setSelectedPartyId] = useState<string>("");
   const [partyName, setPartyName] = useState("");
 
-  // Resolve Party GL across ALL accounts (never silently fall back to an unrelated Debtor like Saikrishna Mart when a Sundry Creditor is billed on Sales!)
+  // Resolve Party GL safely across ALL accounts:
+  // - Match punctuation-insensitively (e.g. "YUREI TRADING CO. LTD" === "YUREI TRADING CO LTD.")
+  // - NEVER silently fall back to an unrelated party like partyGroupAccounts[0] when partyName is typed!
   const resolvedPartyGlAccount = useMemo(() => {
+    const normKey = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
     if (partyGlId) {
       const explicit = accounts.find((a) => a.id === partyGlId);
       if (explicit) return explicit;
@@ -1808,9 +1811,22 @@ export function SalesInvoiceStudio({
     if (cleanParty) {
       const exactMatch = accounts.find((a) => a.name.trim().toLowerCase() === cleanParty);
       if (exactMatch) return exactMatch;
+      const cleanNorm = normKey(cleanParty);
+      if (cleanNorm) {
+        const normMatch = accounts.find((a) => normKey(a.name) === cleanNorm);
+        if (normMatch) return normMatch;
+      }
+      const fuzzyId = matchPartyLedgerAccountId(accounts, partyName, {
+        preferredRole: isSales ? "DEBTOR" : "CREDITOR",
+      });
+      if (fuzzyId) {
+        const fuzzyAcc = accounts.find((a) => a.id === fuzzyId);
+        if (fuzzyAcc) return fuzzyAcc;
+      }
+      return null;
     }
     return partyGroupAccounts[0] ?? accounts[0] ?? null;
-  }, [accounts, partyGlId, partyGroupAccounts, partyName]);
+  }, [accounts, isSales, partyGlId, partyGroupAccounts, partyName]);
   const resolvedPartyGlId = resolvedPartyGlAccount?.id ?? "";
 
   const packingListSummary = useMemo(() => computePackingSummary(packingList), [packingList]);
@@ -5250,9 +5266,15 @@ export function SalesInvoiceStudio({
     if (p.payment_terms_days && p.payment_terms_days > 0 && p.payment_terms_days !== 30) {
       setPaymentTermsDays(String(p.payment_terms_days));
     }
-    const matchedGl = accounts.find(
-      (a) => a.name.trim().toLowerCase() === p.name.trim().toLowerCase()
-    );
+    const normKey = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+    const pNorm = normKey(p.name);
+    const matchedGl =
+      accounts.find((a) => a.name.trim().toLowerCase() === p.name.trim().toLowerCase()) ??
+      (pNorm ? accounts.find((a) => normKey(a.name) === pNorm) : undefined) ??
+      (() => {
+        const id = matchPartyLedgerAccountId(accounts, p.name, { preferredRole: isSales ? "DEBTOR" : "CREDITOR" });
+        return id ? accounts.find((a) => a.id === id) : undefined;
+      })();
     setPartyGlId(matchedGl ? matchedGl.id : "");
     setPartyDropdownOpen(false);
     setSelectedEntryLocationId("");
@@ -13678,10 +13700,12 @@ export function SalesInvoiceStudio({
                     );
                     if (exact) {
                       setSelectedPartyId(exact.id);
-                      const matchedGl = accounts.find(
-                        (a) => a.name.trim().toLowerCase() === exact.name.trim().toLowerCase()
-                      );
-                      if (matchedGl) setPartyGlId(matchedGl.id);
+                      const normKey = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+                      const eNorm = normKey(exact.name);
+                      const matchedGl =
+                        accounts.find((a) => a.name.trim().toLowerCase() === exact.name.trim().toLowerCase()) ??
+                        (eNorm ? accounts.find((a) => normKey(a.name) === eNorm) : undefined);
+                      setPartyGlId(matchedGl ? matchedGl.id : "");
                       if (exact.gstin) setPartyGstin(exact.gstin);
                       if (exact.pan) setPartyPan(exact.pan);
                       if (exact.state) setBuyerState(exact.state);

@@ -1456,7 +1456,7 @@ export function AccountingReportsRenderer({
           <div className="rounded-xl border border-indigo-200 bg-indigo-50/30 p-3 space-y-2 text-xs">
             <div className="font-bold text-slate-900">Drill-Down: {selectedAcc.label} ({selectedAcc.records.length})</div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 max-h-56 overflow-y-auto">
-              {selectedAcc.records.slice(0, 120).map((rec, i) => (
+              {selectedAcc.records.map((rec, i) => (
                 <div key={i} className="rounded border border-slate-200 bg-white px-2 py-1">
                   <div className="font-semibold truncate">{rec.name}</div>
                   <div className="text-[10px] text-slate-500 truncate">{rec.sub}</div>
@@ -1490,7 +1490,7 @@ export function AccountingReportsRenderer({
   const ledgers = abActive
     ? rankFuzzy(rawLedgers, (l) => l.name, (l) => l.groupName)
     : [...rawLedgers].sort((a, b) => a.name.localeCompare(b.name));
-  const visibleLedgers = ledgers.slice(0, 150);
+  const visibleLedgers = ledgers;
 
   return (
     <div className="space-y-3">
@@ -1500,7 +1500,7 @@ export function AccountingReportsRenderer({
           {cashBank.length === 0 ? (
             <div className="py-4 text-center text-slate-400">No matching Cash / Bank ledgers.</div>
           ) : (
-            cashBank.slice(0, 100).map((cb) => (
+            cashBank.map((cb) => (
               <div
                 key={String(cb.accountId)}
                 onClick={() => onDrillLedger(String(cb.name), String(cb.accountId))}

@@ -207,7 +207,7 @@ export function PanPartyConsolidationPanel({
       const qs = new URLSearchParams({
         tenantId,
         onlyMultiSubsidiary: String(onlyMulti),
-        limit: "250",
+        limit: "5000",
       });
       if (search.trim()) qs.set("search", search.trim());
       if (selectedEntityId && selectedEntityId !== "ALL") qs.set("entityId", selectedEntityId);

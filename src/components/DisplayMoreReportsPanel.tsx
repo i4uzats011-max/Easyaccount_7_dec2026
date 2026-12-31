@@ -311,7 +311,7 @@ export function DisplayMoreReportsPanel({
       const qs = new URLSearchParams({
         tenantId,
         search: q,
-        limit: "60",
+        limit: "5000",
       });
       if (activeRegVType) qs.set("voucherType", activeRegVType);
       if (entityScopeIds.length === 1) qs.set("entityId", entityScopeIds[0]);

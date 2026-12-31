@@ -232,7 +232,6 @@ async function loadTenantDataset(opts: ReportFilterOptions): Promise<LoadedDatas
             AND (COALESCE(a.parent_group_name,'') || ' ' || COALESCE(a.sub_group,'') || ' ' || COALESCE(a.name,'')) !~* 'bank|cash\\s*credit|cc\\s*a/c|cash\\s*back|cashback|cash\\s*discount|cash\\s*sales|cash\\s*purchase'
           )
         )
-      LIMIT 5000
     `);
     const cashVchIds = ((cashRes.rows ?? []) as Array<{ voucher_id: string }>).map((r) => r.voucher_id);
     vchWhereParts.push(
@@ -245,7 +244,7 @@ async function loadTenantDataset(opts: ReportFilterOptions): Promise<LoadedDatas
     vchWhereParts.push(ne(vouchers.status, "CANCELLED"));
   }
   const hasSearch = Boolean((opts.search || "").trim());
-  const colLimit = opts.limit || 250;
+  const colLimit = opts.limit || 250000;
 
   // Fetch metadata + scoped vouchers first so heavy child lines only load for matching vouchers
   const [
@@ -2524,7 +2523,7 @@ interface TrialBalanceTreeNode {
         readyForUpload: b2bSales.filter((v) => v.gst_filing_status !== "FILED").length,
         notRelevant: gstVchs.length - salesVchs.length,
         uncertainCount: uncertainVchs.length,
-        uncertainVouchers: uncertainVchs.slice(0, 200).map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "UNCERTAIN" })),
+        uncertainVouchers: uncertainVchs.map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "UNCERTAIN" })),
         tables: gstr1Tables,
         hsnB2b: buildHsnTable([...b2bSales, ...exportSales]),
         hsnB2c: buildHsnTable([...b2clSales, ...b2csSales]),
@@ -2533,7 +2532,7 @@ interface TrialBalanceTreeNode {
           cancelled: salesVchs.filter((v) => v.status === "CANCELLED").length,
           netIssued: salesVchs.filter((v) => v.status === "POSTED").length,
         },
-        partyDrilldown: b2bSales.slice(0, 300).map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "B2B" })),
+        partyDrilldown: b2bSales.map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "B2B" })),
         allVouchers: [
           ...b2bSales.map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "B2B" })),
           ...b2clSales.map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "B2CL" })),
@@ -2541,8 +2540,8 @@ interface TrialBalanceTreeNode {
           ...cdnrSales.map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "CDNR" })),
           ...cdnurSales.map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "CDNUR" })),
           ...b2csSales.map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "B2CS" })),
-        ].slice(0, 1000),
-        nilVouchers: nilSales.slice(0, 300).map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "NIL" })),
+        ],
+        nilVouchers: nilSales.map((v) => ({ ...enrichVoucherRow(v, ds), sectionKey: "NIL" })),
       },
       gstr3b: {
         totalVouchers: gstVchs.length,
@@ -2592,7 +2591,7 @@ interface TrialBalanceTreeNode {
         pending: ds.portalRows.filter((p) => p.ims_action === "PENDING").length,
         accepted: ds.portalRows.filter((p) => p.ims_action === "ACCEPT").length,
         rejected: ds.portalRows.filter((p) => p.ims_action === "REJECT").length,
-        records: ds.portalRows.slice(0, 100),
+        records: ds.portalRows,
       },
       reverseCharge: (() => {
         const totalLiability = round2(rcmVchs.reduce((s, v) => s + Number(v.gst_amount || 0), 0));
@@ -2808,7 +2807,6 @@ interface TrialBalanceTreeNode {
     }
     const repeated = Array.from(dupMap.values())
       .filter((arr) => arr.length >= 2)
-      .slice(0, 50)
       .map((arr) => ({ party: arr[0].party_name, type: arr[0].voucher_type, amount: Number(arr[0].total_amount), count: arr.length, dates: arr.map((x) => x.posting_date) }));
 
     // RSF (Relative Size Factor) = Max Txn / 2nd Max Txn per party per entity
@@ -2835,7 +2833,6 @@ interface TrialBalanceTreeNode {
     const holidays = postedVouchers
       .map((v) => ({ v, h: isSundayOrHoliday(v.posting_date) }))
       .filter((x) => x.h.hit)
-      .slice(0, 100)
       .map((x) => ({ voucherId: x.v.id, date: x.v.posting_date, reason: x.h.reason, voucherNo: x.v.voucher_number, type: x.v.voucher_type, party: x.v.party_name, amount: Number(x.v.total_amount || 0) }));
 
     const cashContra = postedVouchers
@@ -2847,21 +2844,20 @@ interface TrialBalanceTreeNode {
             /\bcash\b/i.test(v.narration || "") &&
             !/\b(?:neft|rtgs|imps|upi|online|card|cash\s+discount)\b/i.test(v.narration || ""))
       )
-      .slice(0, 60)
       .map((v) => ({ voucherId: v.id, date: v.posting_date, voucherNo: v.voucher_number, type: v.voucher_type, amount: Number(v.total_amount || 0), narration: v.narration }));
 
     const byValDesc = [...postedVouchers].filter((v) => Number(v.total_amount || 0) > 0).sort((a, b) => Number(b.total_amount) - Number(a.total_amount));
     const highest = byValDesc.slice(0, 15).map((v) => enrichVoucherRow(v, ds));
     const lowest = byValDesc.slice(-15).reverse().map((v) => enrichVoucherRow(v, ds));
-    const pendingDocs = postedVouchers.filter((v) => (v.voucher_type === "PURCHASE" && !v.supplier_invoice_no) || (v.voucher_type === "SALES" && Number(v.total_amount || 0) > 50000 && !v.eway_bill_no)).slice(0, 100).map((v) => enrichVoucherRow(v, ds));
+    const pendingDocs = postedVouchers.filter((v) => (v.voucher_type === "PURCHASE" && !v.supplier_invoice_no) || (v.voucher_type === "SALES" && Number(v.total_amount || 0) > 50000 && !v.eway_bill_no)).map((v) => enrichVoucherRow(v, ds));
     const pendingAdvances = ds.bills.filter((b) => {
       const v = b.voucher_id ? vchMap.get(b.voucher_id) : undefined;
       return (!v || v.status === "POSTED") && (b.bill_type === "Advance" || b.bill_type === "On Account");
-    }).slice(0, 80);
+    });
     const staleCheques = ds.banks.filter((b) => {
       const v = vchMap.get(b.voucher_id);
       return (!v || v.status === "POSTED") && b.brs_status === "Pending" && daysBetween(b.instrument_date || ds.asOfDate, ds.asOfDate) > 90;
-    }).slice(0, 80);
+    });
 
     return {
       meta,
@@ -2931,7 +2927,7 @@ interface TrialBalanceTreeNode {
       },
       byType: Array.from(byTypeMap.values()).sort((a, b) => a.voucherType.localeCompare(b.voucherType)),
       monthlySampling,
-      vouchers: rows.slice(0, 200).map((v) => enrichVoucherRow(v, ds)),
+      vouchers: rows.map((v) => enrichVoucherRow(v, ds)),
     };
   }
 

@@ -406,7 +406,7 @@ export async function GET(request: Request) {
   const includeOptional = url.searchParams.get("includeOptional") === "true";
   const page = Math.max(1, Number(url.searchParams.get("page") || "1") || 1);
   const rawPageSize = Number(url.searchParams.get("pageSize") || "50") || 50;
-  const maxPageSize = mode === "ledger_statement" ? 50000 : 500;
+  const maxPageSize = mode === "ledger_statement" ? 250000 : 100000;
   const pageSize = Math.min(maxPageSize, Math.max(10, rawPageSize));
   const offset = (page - 1) * pageSize;
   const exportCsv = url.searchParams.get("exportCsv") === "true";
@@ -1932,7 +1932,7 @@ export async function GET(request: Request) {
                 ? sql`i.name DESC`
                 : sql`i.name ASC`;
 
-      const rowLimit = exportCsv ? 5000 : pageSize;
+      const rowLimit = exportCsv ? 100000 : pageSize;
       const rowOffset = exportCsv ? 0 : offset;
 
       const [kpiRes, matchedRes, listRes, grpRes] = await Promise.all([
@@ -2296,7 +2296,7 @@ export async function GET(request: Request) {
           ? sql`v.voucher_type = ${vchTypeFilter}`
           : sql`TRUE`;
       const searchPat = search ? `%${search}%` : "";
-      const rowLimit = exportCsv ? 2000 : pageSize;
+      const rowLimit = exportCsv ? 100000 : pageSize;
       const rowOffset = exportCsv ? 0 : offset;
 
       if (category === "negative_stock") {
@@ -3192,7 +3192,7 @@ export async function GET(request: Request) {
         ? sql`(v.party_name ILIKE ${searchPat} OR v.party_gstin ILIKE ${searchPat} OR v.voucher_number ILIKE ${searchPat} OR v.supplier_invoice_no ILIKE ${searchPat} OR v.bill_of_entry_no ILIKE ${searchPat} OR v.bill_of_lading_no ILIKE ${searchPat} OR v.port_code ILIKE ${searchPat} OR v.voucher_type ILIKE ${searchPat})`
         : sql`TRUE`;
 
-      const rowLimit = exportCsv ? 5000 : pageSize;
+      const rowLimit = exportCsv ? 100000 : pageSize;
       const rowOffset = exportCsv ? 0 : offset;
 
       if (groupBy === "party") {

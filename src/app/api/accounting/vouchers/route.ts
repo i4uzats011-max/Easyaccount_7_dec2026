@@ -858,7 +858,7 @@ export async function GET(request: Request) {
     if (historyKind === "PARTY" && hName) {
       const hFrom = (url.searchParams.get("fromDate") || "").trim();
       const hTo = (url.searchParams.get("toDate") || "").trim();
-      const hLimit = Math.min(25000, Math.max(100, Number(url.searchParams.get("limit") || "25000") || 25000));
+      const hLimit = Math.min(250000, Math.max(100, Number(url.searchParams.get("limit") || "250000") || 250000));
       const partyCond = [
         eq(vouchers.tenant_id, tenantId),
         eq(vouchers.status, "POSTED"),
@@ -955,7 +955,7 @@ export async function GET(request: Request) {
       }
       const hFrom = (url.searchParams.get("fromDate") || "").trim();
       const hTo = (url.searchParams.get("toDate") || "").trim();
-      const hLimit = Math.min(25000, Math.max(100, Number(url.searchParams.get("limit") || "25000") || 25000));
+      const hLimit = Math.min(250000, Math.max(100, Number(url.searchParams.get("limit") || "250000") || 250000));
       const jCond = [
         eq(journalLines.tenant_id, tenantId),
         eq(journalLines.account_id, hAccountId),
@@ -1065,7 +1065,7 @@ export async function GET(request: Request) {
   const to = (url.searchParams.get("to") || "").trim();
   const search = (url.searchParams.get("search") || "").trim();
   const page = Math.max(1, Number(url.searchParams.get("page") || "1") || 1);
-  const limit = Math.min(5000, Math.max(1, Number(url.searchParams.get("limit") || "50") || 50));
+  const limit = Math.min(100000, Math.max(1, Number(url.searchParams.get("limit") || "50") || 50));
 
   const conditions = [eq(vouchers.tenant_id, tenantId)];
   if (scopedEntityId) conditions.push(eq(vouchers.entity_id, scopedEntityId));
@@ -2026,6 +2026,52 @@ export async function POST(request: Request) {
       : null;
 
     let effectiveJournalLines = [...d.lines];
+
+    // Safeguard: Never allow a party bill line to post onto an unrelated vendor/customer ledger
+    // (e.g., when punctuation differs like "YUREI TRADING CO. LTD" vs "YUREI TRADING CO LTD.").
+    if (
+      d.partyName.trim() &&
+      ["PURCHASE", "SALES", "CREDIT_NOTE", "DEBIT_NOTE", "EXPENSE"].includes(d.voucherType) &&
+      effectiveJournalLines.length > 0
+    ) {
+      const normKey = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+      const targetNorm = normKey(d.partyName);
+      const targetTokens = d.partyName
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, " ")
+        .split(/\s+/)
+        .filter((w) => w.length >= 4 && !/^(limited|private|trading|company|enterprise|enterprises|overseas|india|international|traders|sons|industries)$/.test(w));
+      const pIdx = effectiveJournalLines.findIndex(
+        (ln) => Boolean(ln.isPartyLedger) || /^import purchase \(forex \/ boe\):/i.test(ln.description || "")
+      );
+      if (pIdx >= 0 && targetNorm.length >= 3) {
+        const entityAcctsGuard = await tx
+          .select({ id: chartOfAccounts.id, name: chartOfAccounts.name })
+          .from(chartOfAccounts)
+          .where(and(eq(chartOfAccounts.tenant_id, d.tenantId), eq(chartOfAccounts.entity_id, d.entityId)));
+        const curAcc = entityAcctsGuard.find((a) => a.id === effectiveJournalLines[pIdx].accountId);
+        const curNorm = curAcc ? normKey(curAcc.name) : "";
+        const curLower = curAcc ? curAcc.name.toLowerCase() : "";
+        const sharesDistinctToken =
+          curNorm === targetNorm ||
+          (targetTokens.length > 0 && targetTokens.some((tok) => curLower.includes(tok)));
+        if (!sharesDistinctToken) {
+          const betterAcc =
+            entityAcctsGuard.find((a) => normKey(a.name) === targetNorm) ??
+            entityAcctsGuard.find((a) => targetNorm.length >= 8 && normKey(a.name).includes(targetNorm)) ??
+            entityAcctsGuard.find((a) => {
+              const an = normKey(a.name);
+              return an.length >= 8 && targetNorm.includes(an);
+            });
+          if (betterAcc) {
+            effectiveJournalLines[pIdx] = {
+              ...effectiveJournalLines[pIdx],
+              accountId: betterAcc.id,
+            };
+          }
+        }
+      }
+    }
     let prepaidAccountId: string | null = null;
     let splitExpenseAccountId: string | null = null;
     if (prepaidSplit?.valid && prepaidSplit.needsSplit && prepaidSplit.prepaidTotal > 0.01) {

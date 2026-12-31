@@ -392,7 +392,7 @@ export function QuickReportsHome({
   const [ledPage, setLedPage] = useState(1);
   const [ledPageSize, setLedPageSize] = useState(50);
   const [ledFocusIdx, setLedFocusIdx] = useState(0);
-  const [stmtPageSize, setStmtPageSize] = useState(50000);
+  const [stmtPageSize, setStmtPageSize] = useState(250000);
   const [stmtAllDates, setStmtAllDates] = useState(false);
   const lastPeriodSeqRef = useRef<number | undefined>(periodApplySeq);
   const modeHistoryRef = useRef<QuickReportMode[]>([mode]);
@@ -1124,7 +1124,7 @@ export function QuickReportsHome({
               <option value={250}>250 / page</option>
               <option value={500}>500 / page</option>
               {allowAllOption && (
-                <option value={50000}>All (Full Period)</option>
+                <option value={250000}>All (Full Period)</option>
               )}
             </select>
           )}
@@ -3251,12 +3251,12 @@ export function QuickReportsHome({
                   {stmtData.totalCount > stmtData.rows.length && (
                     <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-900 flex flex-wrap items-center justify-between gap-2">
                       <span>
-                        Showing <strong>{fmtCount(stmtData.rows.length)}</strong> of <strong>{fmtCount(stmtData.totalCount)}</strong> entries in this period. Select <strong>All (Full Period)</strong> to view up to 50,000 rows or use Export Excel for complete data.
+                        Showing <strong>{fmtCount(stmtData.rows.length)}</strong> of <strong>{fmtCount(stmtData.totalCount)}</strong> entries in this period. Select <strong>All (Full Period)</strong> to view all entries or use Export Excel for complete data.
                       </span>
-                      {stmtPageSize < 50000 && (
+                      {stmtPageSize < 250000 && (
                         <button
                           type="button"
-                          onClick={() => { setStmtPageSize(50000); setStmtPage(1); }}
+                          onClick={() => { setStmtPageSize(250000); setStmtPage(1); }}
                           className="rounded bg-amber-700 px-2.5 py-0.5 font-bold text-white hover:bg-amber-800"
                         >
                           Load Full Period
@@ -3668,7 +3668,7 @@ export function QuickReportsHome({
             <div className="flex-1 overflow-y-auto p-3 space-y-2">
               {histTab === "party" ? (
                 <>
-                  {renderPager(histPage, histData?.partyTotalCount || 0, setHistPage, histPageSize, setHistPageSize)}
+                  {renderPager(histPage, histData?.partyTotalCount || 0, setHistPage, histPageSize, setHistPageSize, true)}
                   <div className="overflow-x-auto rounded-xl border border-slate-200">
                     <table className="w-full text-[11px]">
                       <thead className="bg-slate-100 border-b border-slate-200 text-slate-700">
@@ -3715,7 +3715,7 @@ export function QuickReportsHome({
                 </>
               ) : histTab === "voucher" ? (
                 <>
-                  {renderPager(histPage, histData?.voucherTotalCount || 0, setHistPage, histPageSize, setHistPageSize)}
+                  {renderPager(histPage, histData?.voucherTotalCount || 0, setHistPage, histPageSize, setHistPageSize, true)}
                   {vchModalMsg && (
                     <div
                       className={`rounded-lg border px-3 py-1.5 text-[11px] flex items-center justify-between ${
