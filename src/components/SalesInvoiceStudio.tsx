@@ -77,6 +77,7 @@ import {
   getInvoiceTemplate,
   hexToRgbTuple,
   INVOICE_TEMPLATE_CATALOG,
+  validateGstRule46Invoice,
   type InvoiceFormatId,
   type InvoiceTemplateSpec,
 } from "@/lib/invoice-pdf";
@@ -9038,8 +9039,24 @@ export function SalesInvoiceStudio({
   }
 
   function handleDirectPdfDownload() {
-    void downloadBeautifulInvoicePdf(buildPdfPayload());
-    onStatus("Downloaded styled PDF invoice with 4-QR & custom theme!");
+    const payload = buildPdfPayload();
+    const rule46 = validateGstRule46Invoice(payload);
+    if (!rule46.ok) {
+      onError(
+        `Cannot generate GST Tax Invoice PDF — ${rule46.errors.join(" ")} Please update Company Details first.`
+      );
+      if (rule46.errors.some((e) => /address/i.test(e))) {
+        setInlineSellerAddress(currentEntity?.address || "");
+        setCanvasModal("FOOTER");
+      }
+      return;
+    }
+    void downloadBeautifulInvoicePdf(payload);
+    onStatus(
+      rule46.warnings.length > 0
+        ? `Downloaded PDF (Note: ${rule46.warnings[0]})`
+        : "Downloaded CGST Rule 46 compliant PDF invoice!"
+    );
   }
 
   function handleDirectEwayPdfDownload(format?: "nic_portal" | "nic_detailed") {

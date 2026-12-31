@@ -1,5 +1,6 @@
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import { formatDateDdMmYy } from "@/lib/date-format";
 import type {
   InvoiceBackgroundTheme,
   InvoiceBorderStyle,
@@ -769,7 +770,7 @@ async function resolveAllQrItems(data: PdfInvoiceData): Promise<{
         indexNo: 1,
         label: "1. e-Invoice IRN QR",
         captionLine1: data.irnNo ? `IRN: ${data.irnNo.slice(0, 14)}...` : "IRP Signed QR",
-        captionLine2: data.irnAckNo ? `Ack: ${data.irnAckNo}` : data.irnAckDate || "GST Rule 48(4)",
+        captionLine2: data.irnAckNo ? `Ack: ${data.irnAckNo}` : (data.irnAckDate ? formatDateDdMmYy(data.irnAckDate) : "GST Rule 48(4)"),
         position: data.qrPosEinvoice ?? "TOP_RIGHT",
         dataUrl: img,
       });
@@ -910,6 +911,88 @@ function buildBankLines(data: PdfInvoiceData): string[] {
 }
 
 /**
+ * Formats the complete statutory supplier legal address (CGST Rule 46(a))
+ * including State, GST State Code, and PIN Code without duplicating tokens
+ * already present in `sellerAddress`. Returns "" if address is blank.
+ */
+export function formatFullSellerAddress(
+  data: Pick<
+    PdfInvoiceData,
+    "sellerAddress" | "sellerState" | "sellerPincode" | "sellerGstin" | "isGstActive"
+  >
+): string {
+  const base = (data.sellerAddress || "").trim().replace(/\s+/g, " ");
+  if (!base) return "";
+  const lower = base.toLowerCase();
+  const parts: string[] = [base.replace(/[,;\s]+$/, "")];
+
+  const pin = (data.sellerPincode || "").replace(/\D/g, "").slice(0, 6);
+  if (pin && !base.includes(pin)) {
+    parts.push(`PIN: ${pin}`);
+  }
+
+  const stateCode =
+    data.sellerGstin && /^\d{2}/.test(data.sellerGstin.trim())
+      ? data.sellerGstin.trim().slice(0, 2)
+      : "";
+  const st = (data.sellerState || "").trim();
+  if (st && !lower.includes(st.toLowerCase())) {
+    parts.push(stateCode ? `${st} (${stateCode})` : st);
+  } else if (data.isGstActive && stateCode && !new RegExp(`\\(${stateCode}\\)|code\\s*:?\\s*${stateCode}\\b`, "i").test(base)) {
+    parts.push(`State Code: ${stateCode}`);
+  }
+  return parts.join(", ");
+}
+
+export interface GstRule46ValidationResult {
+  ok: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
+/**
+ * Validates mandatory particulars of a Tax Invoice under CGST Rule 46, 2017.
+ * Non-GST bills return `{ ok: true, errors: [], warnings: [] }`.
+ */
+export function validateGstRule46Invoice(data: PdfInvoiceData): GstRule46ValidationResult {
+  if (!data.isGstActive) {
+    return { ok: true, errors: [], warnings: [] };
+  }
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  if (!(data.sellerName || "").trim()) {
+    errors.push("CGST Rule 46(a): Supplier name is mandatory.");
+  }
+  if (!formatFullSellerAddress(data)) {
+    errors.push("CGST Rule 46(a): Supplier registered address is mandatory on a GST Tax Invoice.");
+  }
+  const gstin = (data.sellerGstin || "").trim().toUpperCase();
+  if (!/^[0-9A-Z]{15}$/.test(gstin)) {
+    errors.push("CGST Rule 46(a): Valid 15-character Supplier GSTIN is mandatory.");
+  }
+  const invNo = (data.invoiceNumber || "").trim();
+  if (!invNo) {
+    errors.push("CGST Rule 46(b): Consecutive invoice serial number is mandatory.");
+  } else if (invNo.length > 16) {
+    warnings.push(`CGST Rule 46(b): Invoice number "${invNo}" exceeds 16 characters (${invNo.length}).`);
+  }
+  if (!(data.invoiceDate || "").trim()) {
+    errors.push("CGST Rule 46(c): Date of issue is mandatory.");
+  }
+  if (!(data.partyName || "").trim()) {
+    errors.push("CGST Rule 46(d)/(e): Recipient name is mandatory.");
+  }
+  if (!(data.placeOfSupply || "").trim()) {
+    warnings.push("CGST Rule 46(m): Place of supply should be explicitly stated.");
+  }
+  if (data.items.some((it) => !(it.hsnCode || "").trim())) {
+    warnings.push("CGST Rule 46(g): One or more items are missing HSN/SAC code.");
+  }
+  return { ok: errors.length === 0, errors, warnings };
+}
+
+/**
  * Generates & downloads a fully styled Invoice PDF with custom background themes, borders,
  * watermarks, logo, digital signature, Bank details, all 8 real layout archetypes, AND the
  * configurable 4-QR suite (e-Invoice IRN QR, E-Way Bill QR, UPI Payment QR, Universal Company + NanoID QR).
@@ -1001,52 +1084,68 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
   const copyBadge = (data.copyBadge ?? "ORIGINAL FOR RECIPIENT").trim();
 
   let cursorY = 12;
+  const fullSellerAddress = formatFullSellerAddress(data);
+  const sellerAddressMissing = Boolean(data.isGstActive && !fullSellerAddress);
+  const RULE_46_MISSING_MSG = "SUPPLIER ADDRESS MISSING — CGST Rule 46(a) Violation! Update Company Master.";
+  const fmtInvDate = formatDateDdMmYy(data.invoiceDate);
+  const fmtDueDate = formatDateDdMmYy(data.dueDate);
 
   // ==================== HEADER BY LAYOUT ARCHETYPE ====================
   if (tpl.layoutStyle === "banner") {
-    const bannerH = topLeftQrs.length || topRightQrs.length ? 38 : 34;
-    doc.setFillColor(accent[0], accent[1], accent[2]);
-    doc.rect(0, 0, pageWidth, bannerH, "F");
-    // subtle accent bottom trim
-    doc.setFillColor(dark[0], dark[1], dark[2]);
-    doc.rect(0, bannerH - 1.3, pageWidth, 1.3, "F");
-
     let leftX = margin;
-    if (topLeftQrs.length > 0) {
-      drawQrCard(doc, topLeftQrs[0], margin, 4.5, topQrSizeMm, accent);
-      leftX += topQrSizeMm + 8;
-    } else if (hasLogo && logoPos === "LEFT") {
-      drawHeaderLogo(margin, 8, Math.min(logoMm, 17));
-      leftX += Math.min(logoMm, 17) + 3.5;
-    }
-    if (hasLogo && logoPos === "CENTER") drawHeaderLogo(pageWidth / 2 - 8, 4, 15);
+    if (topLeftQrs.length > 0) leftX += topQrSizeMm + 8;
+    else if (hasLogo && logoPos === "LEFT") leftX += Math.min(logoMm, 17) + 3.5;
 
     let rightEdge = pageWidth - margin;
-    if (topRightQrs.length > 0) {
-      const cardW = topQrSizeMm + 7.2;
-      drawQrCard(doc, topRightQrs[0], rightEdge - cardW, 4.5, topQrSizeMm, accent);
-      rightEdge -= cardW + 3;
-    } else if (hasLogo && logoPos === "RIGHT") {
-      drawHeaderLogo(rightEdge - 16, 8, 16);
-      rightEdge -= 19;
-    }
-
-    doc.setTextColor(255, 255, 255);
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(15);
-    doc.text((data.sellerName || "Business Enterprise").slice(0, 40), leftX, 12);
+    if (topRightQrs.length > 0) rightEdge -= topQrSizeMm + 7.2 + 3;
+    else if (hasLogo && logoPos === "RIGHT") rightEdge -= 19;
 
     doc.setFont("helvetica", "normal");
-    doc.setFontSize(7.6);
+    doc.setFontSize(7.5);
+    const metaMaxW = Math.max(62, rightEdge - leftX - 46);
     const metaLines = [
       data.sellerTagline || "",
       data.isGstActive
         ? `GSTIN: ${data.sellerGstin || "Active"}${data.sellerPan ? ` | PAN: ${data.sellerPan}` : ""}`
         : `Non-GST Business | Code: ${data.sellerCode}`,
       [data.sellerPhone ? `Ph: ${data.sellerPhone}` : "", data.sellerEmail || ""].filter(Boolean).join(" | "),
-      data.sellerAddress || "",
+      fullSellerAddress || (sellerAddressMissing ? RULE_46_MISSING_MSG : ""),
     ].filter(Boolean);
-    doc.text(doc.splitTextToSize(metaLines.join("\n"), Math.max(58, rightEdge - leftX - 48)).slice(0, 4), leftX, 17);
+    const wrappedMeta = doc.splitTextToSize(metaLines.join("\n"), metaMaxW) as string[];
+    const bannerH = Math.max(
+      topLeftQrs.length || topRightQrs.length ? 38 : 34,
+      17 + wrappedMeta.length * 3.35 + 4.5,
+      data.partyBillNo ? 35 : 33
+    );
+
+    doc.setFillColor(accent[0], accent[1], accent[2]);
+    doc.rect(0, 0, pageWidth, bannerH, "F");
+    // subtle accent bottom trim
+    doc.setFillColor(dark[0], dark[1], dark[2]);
+    doc.rect(0, bannerH - 1.3, pageWidth, 1.3, "F");
+
+    if (topLeftQrs.length > 0) {
+      drawQrCard(doc, topLeftQrs[0], margin, 4.5, topQrSizeMm, accent);
+    } else if (hasLogo && logoPos === "LEFT") {
+      drawHeaderLogo(margin, 8, Math.min(logoMm, 17));
+    }
+    if (hasLogo && logoPos === "CENTER") drawHeaderLogo(pageWidth / 2 - 8, 4, 15);
+
+    if (topRightQrs.length > 0) {
+      const cardW = topQrSizeMm + 7.2;
+      drawQrCard(doc, topRightQrs[0], pageWidth - margin - cardW, 4.5, topQrSizeMm, accent);
+    } else if (hasLogo && logoPos === "RIGHT") {
+      drawHeaderLogo(pageWidth - margin - 16, 8, 16);
+    }
+
+    doc.setTextColor(255, 255, 255);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(14.5);
+    doc.text((data.sellerName || "Business Enterprise").slice(0, 52), leftX, 11.5);
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.5);
+    doc.text(wrappedMeta, leftX, 16.5);
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(12.5);
@@ -1061,9 +1160,13 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
     doc.text(`No: ${data.invoiceNumber}`, rightEdge, 21, { align: "right" });
     doc.setFont("helvetica", "normal");
     doc.setFontSize(7.6);
-    doc.text(`Date: ${data.invoiceDate} | Due: ${data.dueDate}`, rightEdge, 25.8, { align: "right" });
+    doc.text(`Date: ${fmtInvDate} | Due: ${fmtDueDate}`, rightEdge, 25.8, { align: "right" });
     if (data.partyBillNo) {
       doc.text(`Party Bill: ${data.partyBillNo}`, rightEdge, 30.2, { align: "right" });
+    }
+    if (data.isGstActive) {
+      doc.setFontSize(6.5);
+      doc.text(`Reverse Charge: ${data.isRcm ? "YES" : "NO"}`, rightEdge, data.partyBillNo ? 34.1 : 30.2, { align: "right" });
     }
     cursorY = bannerH + 5;
   } else if (tpl.layoutStyle === "mybillbook_ornate") {
@@ -1120,10 +1223,17 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
       );
       sy += 3.8;
     }
-    if (data.sellerAddress) {
-      const addrLines = doc.splitTextToSize(data.sellerAddress, Math.max(60, rightEdge - leftX - 44));
-      doc.text(addrLines.slice(0, 2), leftX, sy);
-      sy += addrLines.slice(0, 2).length * 3.5;
+    if (fullSellerAddress) {
+      const addrLines = doc.splitTextToSize(fullSellerAddress, Math.max(60, rightEdge - leftX - 44)) as string[];
+      doc.text(addrLines.slice(0, 3), leftX, sy);
+      sy += addrLines.slice(0, 3).length * 3.5;
+    } else if (sellerAddressMissing) {
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(190, 18, 60);
+      doc.text(RULE_46_MISSING_MSG, leftX, sy);
+      doc.setFont("helvetica", "normal");
+      doc.setTextColor(71, 85, 105);
+      sy += 3.8;
     }
 
     // Top-right Title + Boxed Copy Badge
@@ -1151,8 +1261,8 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
 
     const metaCols: Array<{ k: string; v: string }> = [
       { k: "Invoice No.", v: data.invoiceNumber },
-      { k: "Invoice Date", v: data.invoiceDate },
-      { k: "Due Date", v: data.dueDate },
+      { k: "Invoice Date", v: fmtInvDate },
+      { k: "Due Date", v: fmtDueDate },
     ];
     if (data.ewayBillNo) metaCols.push({ k: "E-Way Bill", v: data.ewayBillNo });
     if (data.vehicleNo) metaCols.push({ k: "Vehicle No.", v: data.vehicleNo });
@@ -1176,9 +1286,15 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
     cursorY += 3.5;
   } else if (tpl.layoutStyle === "billbook_grid") {
     // === TRADITIONAL INDIAN GST BILL BOOK GRID ===
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.4);
+    const bbAddrText = fullSellerAddress || (sellerAddressMissing ? RULE_46_MISSING_MSG : "");
+    const bbAddrLines = bbAddrText ? (doc.splitTextToSize(bbAddrText, contentWidth - 42) as string[]).slice(0, 3) : [];
+    const bbBoxH = Math.max(26, 22 + (data.sellerTagline ? 4 : 0) + bbAddrLines.length * 3.4);
+
     doc.setDrawColor(borderColor[0], borderColor[1], borderColor[2]);
     doc.setLineWidth(0.35);
-    doc.rect(margin - 1, 10, contentWidth + 2, 26);
+    doc.rect(margin - 1, 10, contentWidth + 2, bbBoxH);
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(7);
@@ -1190,16 +1306,27 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
 
     if (hasLogo) drawHeaderLogo(margin + 1.5, 17.5, 16);
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(17);
+    doc.setFontSize(16);
     doc.setTextColor(dark[0], dark[1], dark[2]);
-    doc.text((data.sellerName || "Business Enterprise").slice(0, 34), pageWidth / 2, 23.5, { align: "center" });
+    doc.text((data.sellerName || "Business Enterprise").slice(0, 44), pageWidth / 2, 23.2, { align: "center" });
     doc.setFont("helvetica", "normal");
-    doc.setFontSize(7.5);
+    doc.setFontSize(7.4);
     doc.setTextColor(51, 65, 85);
-    if (data.sellerTagline) doc.text(data.sellerTagline.slice(0, 76), pageWidth / 2, 28, { align: "center" });
-    if (data.sellerAddress) doc.text(data.sellerAddress.slice(0, 88), pageWidth / 2, 32.5, { align: "center" });
+    let bby = 27.6;
+    if (data.sellerTagline) {
+      doc.text(data.sellerTagline.slice(0, 76), pageWidth / 2, bby, { align: "center" });
+      bby += 3.8;
+    }
+    if (bbAddrLines.length > 0) {
+      if (sellerAddressMissing) {
+        doc.setFont("helvetica", "bold");
+        doc.setTextColor(190, 18, 60);
+      }
+      doc.text(bbAddrLines, pageWidth / 2, bby, { align: "center" });
+      doc.setTextColor(51, 65, 85);
+    }
 
-    cursorY = 36;
+    cursorY = 10 + bbBoxH;
     doc.setFillColor(soft[0], soft[1], soft[2]);
     doc.rect(margin - 1, cursorY, contentWidth + 2, 6.5, "FD");
     doc.setFont("helvetica", "bold");
@@ -1207,50 +1334,52 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
     doc.setTextColor(15, 23, 42);
     doc.text(`Inv. No.: ${data.invoiceNumber}`, margin + 1, cursorY + 4.3);
     doc.text(`Reverse Charge (Y/N): ${data.isRcm ? "YES" : "NO"}`, pageWidth / 2, cursorY + 4.3, { align: "center" });
-    doc.text(`Date: ${data.invoiceDate}`, pageWidth - margin - 1, cursorY + 4.3, { align: "right" });
+    doc.text(`Date: ${fmtInvDate}`, pageWidth - margin - 1, cursorY + 4.3, { align: "right" });
     cursorY += 8.5;
   } else if (tpl.layoutStyle === "sidebar_accent") {
+    let leftX = margin;
+    if (hasLogo && logoPos === "LEFT") leftX += Math.min(logoMm, 16) + 3.5;
+    let rightEdge = pageWidth - margin;
+    if (topRightQrs.length > 0) rightEdge -= topQrSizeMm + 7.2 + 3;
+    else if (hasLogo && logoPos === "RIGHT") rightEdge -= 19;
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.5);
+    const sideMetaLines = doc.splitTextToSize(
+      [
+        data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"} | ${data.sellerCode}` : `Code: ${data.sellerCode}`,
+        [data.sellerPhone ? `Ph: ${data.sellerPhone}` : "", data.sellerEmail || ""].filter(Boolean).join(" | "),
+        fullSellerAddress || (sellerAddressMissing ? RULE_46_MISSING_MSG : ""),
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      Math.max(60, rightEdge - leftX - 46)
+    ) as string[];
+    const sideBannerH = Math.max(35, 17.5 + sideMetaLines.length * 3.35 + 4);
+
     doc.setFillColor(accent[0], accent[1], accent[2]);
     doc.rect(0, 0, 5.5, pageHeight, "F");
     doc.setFillColor(soft[0], soft[1], soft[2]);
-    doc.rect(5.5, 0, pageWidth - 5.5, 35, "F");
+    doc.rect(5.5, 0, pageWidth - 5.5, sideBannerH, "F");
 
-    let leftX = margin;
     if (hasLogo && logoPos === "LEFT") {
       drawHeaderLogo(margin, 8, Math.min(logoMm, 16));
-      leftX += Math.min(logoMm, 16) + 3.5;
     }
-    let rightEdge = pageWidth - margin;
     if (topRightQrs.length > 0) {
       const cardW = topQrSizeMm + 7.2;
-      drawQrCard(doc, topRightQrs[0], rightEdge - cardW, 4.5, topQrSizeMm, accent);
-      rightEdge -= cardW + 3;
+      drawQrCard(doc, topRightQrs[0], pageWidth - margin - cardW, 4.5, topQrSizeMm, accent);
     } else if (hasLogo && logoPos === "RIGHT") {
-      drawHeaderLogo(rightEdge - 16, 8, 16);
-      rightEdge -= 19;
+      drawHeaderLogo(pageWidth - margin - 16, 8, 16);
     }
 
     doc.setTextColor(dark[0], dark[1], dark[2]);
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(15);
-    doc.text((data.sellerName || "Business Enterprise").slice(0, 40), leftX, 12.5);
+    doc.setFontSize(14.5);
+    doc.text((data.sellerName || "Business Enterprise").slice(0, 52), leftX, 12.5);
     doc.setFont("helvetica", "normal");
-    doc.setFontSize(7.6);
-    doc.setTextColor(71, 85, 105);
-    doc.text(
-      doc.splitTextToSize(
-        [
-          data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"} | ${data.sellerCode}` : `Code: ${data.sellerCode}`,
-          [data.sellerPhone ? `Ph: ${data.sellerPhone}` : "", data.sellerEmail || ""].filter(Boolean).join(" | "),
-          data.sellerAddress || "",
-        ]
-          .filter(Boolean)
-          .join("\n"),
-        Math.max(60, rightEdge - leftX - 46)
-      ).slice(0, 3),
-      leftX,
-      17.5
-    );
+    doc.setFontSize(7.5);
+    doc.setTextColor(sellerAddressMissing ? 190 : 71, sellerAddressMissing ? 18 : 85, sellerAddressMissing ? 60 : 105);
+    doc.text(sideMetaLines, leftX, 17.5);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(12.5);
     doc.setTextColor(accent[0], accent[1], accent[2]);
@@ -1259,9 +1388,9 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
     doc.setFontSize(8);
     doc.setTextColor(30, 41, 59);
     doc.text(`No: ${data.invoiceNumber}`, rightEdge, 18.5, { align: "right" });
-    doc.text(`Date: ${data.invoiceDate} | Due: ${data.dueDate}`, rightEdge, 23.5, { align: "right" });
+    doc.text(`Date: ${fmtInvDate} | Due: ${fmtDueDate}`, rightEdge, 23.5, { align: "right" });
     if (copyBadge) doc.text(copyBadge, rightEdge, 28, { align: "right" });
-    cursorY = 40;
+    cursorY = sideBannerH + 5;
   } else if (tpl.layoutStyle === "minimal_clean") {
     let leftX = margin;
     if (hasLogo && logoPos === "LEFT") {
@@ -1276,26 +1405,23 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
     }
 
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(16);
+    doc.setFontSize(15.5);
     doc.setTextColor(dark[0], dark[1], dark[2]);
-    doc.text((data.sellerName || "Business Enterprise").slice(0, 42), leftX, 15);
+    doc.text((data.sellerName || "Business Enterprise").slice(0, 52), leftX, 15);
     doc.setFont("helvetica", "normal");
-    doc.setFontSize(7.6);
-    doc.setTextColor(100, 116, 139);
-    doc.text(
-      doc.splitTextToSize(
-        [
-          data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"}` : "Non-GST",
-          data.sellerPhone ? `Ph: ${data.sellerPhone}` : "",
-          data.sellerAddress || "",
-        ]
-          .filter(Boolean)
-          .join(" • "),
-        Math.max(65, rightEdge - leftX - 42)
-      ).slice(0, 2),
-      leftX,
-      20
-    );
+    doc.setFontSize(7.5);
+    doc.setTextColor(sellerAddressMissing ? 190 : 100, sellerAddressMissing ? 18 : 116, sellerAddressMissing ? 60 : 139);
+    const minLines = doc.splitTextToSize(
+      [
+        [data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"}` : "Non-GST", data.sellerPhone ? `Ph: ${data.sellerPhone}` : ""].filter(Boolean).join(" • "),
+        fullSellerAddress || (sellerAddressMissing ? RULE_46_MISSING_MSG : ""),
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      Math.max(65, rightEdge - leftX - 42)
+    ) as string[];
+    doc.text(minLines, leftX, 19.5);
+    const minLineY = Math.max(32, 19.5 + minLines.length * 3.35 + 3);
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(12);
@@ -1304,52 +1430,54 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8);
     doc.setTextColor(51, 65, 85);
-    doc.text(`#${data.invoiceNumber}  |  ${data.invoiceDate}`, rightEdge, 20, { align: "right" });
-    doc.text(`Due: ${data.dueDate}`, rightEdge, 24.5, { align: "right" });
+    doc.text(`#${data.invoiceNumber}  |  ${fmtInvDate}`, rightEdge, 20, { align: "right" });
+    doc.text(`Due: ${fmtDueDate}`, rightEdge, 24.5, { align: "right" });
     doc.setDrawColor(accent[0], accent[1], accent[2]);
     doc.setLineWidth(0.6);
-    doc.line(margin, 32, pageWidth - margin, 32);
+    doc.line(margin, minLineY, pageWidth - margin, minLineY);
     doc.setLineWidth(0.2);
-    cursorY = 37;
+    cursorY = minLineY + 5;
   } else {
     // Tally Boxed / Export Customs
-    doc.setFillColor(soft[0], soft[1], soft[2]);
-    doc.rect(margin - 1, 10, contentWidth + 2, 26, "F");
-    doc.setDrawColor(accent[0], accent[1], accent[2]);
-    doc.line(margin - 1, 36, pageWidth - margin + 1, 36);
-
     let leftX = margin + 1;
+    if (hasLogo && logoPos === "LEFT") leftX += Math.min(logoMm, 17) + 3.5;
+    let rightEdge = pageWidth - margin - 1;
+    if (topRightQrs.length > 0) rightEdge -= topQrSizeMm + 7.2 + 3;
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.5);
+    const tbLines = doc.splitTextToSize(
+      [
+        data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"} | ${data.sellerCode}` : `Non-GST | ${data.sellerCode}`,
+        fullSellerAddress || (sellerAddressMissing ? RULE_46_MISSING_MSG : ""),
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      Math.max(60, rightEdge - leftX - 42)
+    ) as string[];
+    const tbBoxH = Math.max(26, 11.5 + tbLines.length * 3.35 + 4);
+
+    doc.setFillColor(soft[0], soft[1], soft[2]);
+    doc.rect(margin - 1, 10, contentWidth + 2, tbBoxH, "F");
+    doc.setDrawColor(accent[0], accent[1], accent[2]);
+    doc.line(margin - 1, 10 + tbBoxH, pageWidth - margin + 1, 10 + tbBoxH);
+
     if (hasLogo && logoPos === "LEFT") {
       drawHeaderLogo(margin + 1, 12.5, Math.min(logoMm, 17));
-      leftX += Math.min(logoMm, 17) + 3.5;
     }
-    let rightEdge = pageWidth - margin - 1;
     if (topRightQrs.length > 0) {
       const cardW = topQrSizeMm + 7.2;
-      drawQrCard(doc, topRightQrs[0], rightEdge - cardW, 10.5, topQrSizeMm, accent);
-      rightEdge -= cardW + 3;
+      drawQrCard(doc, topRightQrs[0], pageWidth - margin - 1 - cardW, 10.5, topQrSizeMm, accent);
     }
 
     doc.setTextColor(dark[0], dark[1], dark[2]);
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(14);
-    doc.text((data.sellerName || "Business Enterprise").slice(0, 40), leftX, 16.5);
+    doc.setFontSize(13.5);
+    doc.text((data.sellerName || "Business Enterprise").slice(0, 50), leftX, 16.5);
     doc.setFont("helvetica", "normal");
-    doc.setFontSize(7.6);
-    doc.setTextColor(51, 65, 85);
-    doc.text(
-      doc.splitTextToSize(
-        [
-          data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"} | ${data.sellerCode}` : `Non-GST | ${data.sellerCode}`,
-          data.sellerAddress || "",
-        ]
-          .filter(Boolean)
-          .join("\n"),
-        Math.max(60, rightEdge - leftX - 42)
-      ).slice(0, 3),
-      leftX,
-      21.5
-    );
+    doc.setFontSize(7.5);
+    doc.setTextColor(sellerAddressMissing ? 190 : 51, sellerAddressMissing ? 18 : 65, sellerAddressMissing ? 60 : 85);
+    doc.text(tbLines, leftX, 21.5);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(11.5);
     doc.setTextColor(accent[0], accent[1], accent[2]);
@@ -1358,9 +1486,9 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
     doc.setTextColor(15, 23, 42);
     doc.text(`Voucher No: ${data.invoiceNumber}`, rightEdge, 21.5, { align: "right" });
     doc.setFont("helvetica", "normal");
-    doc.text(`Date: ${data.invoiceDate} | Due: ${data.dueDate}`, rightEdge, 26.5, { align: "right" });
+    doc.text(`Date: ${fmtInvDate} | Due: ${fmtDueDate}`, rightEdge, 26.5, { align: "right" });
     if (copyBadge) doc.text(copyBadge, rightEdge, 31.5, { align: "right" });
-    cursorY = 40;
+    cursorY = 10 + tbBoxH + 4;
   }
 
   // ==================== PARTY INFO CARDS (Bill To / Ship To / Optional Dispatch From) ====================
@@ -1378,9 +1506,9 @@ export async function downloadBeautifulInvoicePdf(data: PdfInvoiceData): Promise
   const spMatch = (data.notes || "").match(/\[Service Period:\s*(\d{4}-\d{2}-\d{2})\s+to\s+(\d{4}-\d{2}-\d{2})\]/i);
   const servicePeriodText =
     data.serviceFromDate && data.serviceToDate
-      ? `${data.serviceFromDate} to ${data.serviceToDate}`
+      ? `${formatDateDdMmYy(data.serviceFromDate)} to ${formatDateDdMmYy(data.serviceToDate)}`
       : spMatch
-        ? `${spMatch[1]} to ${spMatch[2]}`
+        ? `${formatDateDdMmYy(spMatch[1])} to ${formatDateDdMmYy(spMatch[2])}`
         : "";
   const billMetaRaw = [
     data.partyAddress || "",
@@ -1883,13 +2011,29 @@ function generateTallyPrimePdf(
     doc.text(data.irnNo.trim(), margin + 12, y + 3.8);
     doc.setFont("helvetica", "bold");
     doc.text(`Ack No. : ${data.irnAckNo || "—"}`, margin + 2, y + 8);
-    doc.text(`Ack Date : ${data.irnAckDate || "—"}`, margin + 62, y + 8);
+    doc.text(`Ack Date : ${data.irnAckDate ? formatDateDdMmYy(data.irnAckDate) : "—"}`, margin + 62, y + 8);
     y += 10.5;
   }
 
   // Top 50/50 Boxed Grid: Left (Seller / Consignee / Buyer), Right (2x7 Tally Meta Grid)
   const gridStartY = y;
-  const sellerBoxH = 25;
+  const fullTallySellerAddr = formatFullSellerAddress(data);
+  const tallySellerAddrMissing = Boolean(data.isGstActive && !fullTallySellerAddr);
+  let sTextX = margin + 2.2;
+  const hasTallyLogo = data.showLogo !== false && Boolean(data.logoDataUrl?.startsWith("data:image/"));
+  if (hasTallyLogo) sTextX += 15;
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(6.8);
+  const sellerLines = doc.splitTextToSize(
+    [
+      fullTallySellerAddr || (tallySellerAddrMissing ? "ADDRESS MISSING — CGST Rule 46(a) Violation!" : ""),
+      data.isGstActive ? `GSTIN/UIN: ${data.sellerGstin || "Active"}` : "Non-GST Business",
+      `State Name : ${data.sellerState || "Delhi"}${data.sellerGstin && /^\d{2}/.test(data.sellerGstin) ? `, Code : ${data.sellerGstin.slice(0, 2)}` : ""}`,
+      [data.sellerEmail ? `E-Mail : ${data.sellerEmail}` : "", data.sellerPhone ? `Ph: ${data.sellerPhone}` : ""].filter(Boolean).join(" | "),
+    ].filter(Boolean).join("\n"),
+    contentWidth * 0.5 - (sTextX - margin) - 3
+  ) as string[];
+  const sellerBoxH = Math.max(25, 10 + sellerLines.length * 3.15 + 2.5);
   const partyBoxH = 21.5;
   const rightCellH = (sellerBoxH + partyBoxH * 2) / 7;
 
@@ -1906,11 +2050,9 @@ function generateTallyPrimePdf(
   // Seller Box (tinted subtly!)
   doc.setFillColor(soft[0], soft[1], soft[2]);
   doc.rect(margin + 0.15, gridStartY + 0.15, contentWidth * 0.5 - 0.3, sellerBoxH - 0.3, "F");
-  let sTextX = margin + 2.2;
-  if (data.showLogo !== false && data.logoDataUrl?.startsWith("data:image/")) {
+  if (hasTallyLogo && data.logoDataUrl) {
     try {
       doc.addImage(data.logoDataUrl, inferImageFormat(data.logoDataUrl), margin + 2, gridStartY + 2.5, 13, 13);
-      sTextX += 15;
     } catch {
       // skip invalid logo
     }
@@ -1918,20 +2060,11 @@ function generateTallyPrimePdf(
   doc.setTextColor(dark[0], dark[1], dark[2]);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(9.5);
-  doc.text((data.sellerName || "Business Enterprise").slice(0, 42), sTextX, gridStartY + 5);
+  doc.text((data.sellerName || "Business Enterprise").slice(0, 48), sTextX, gridStartY + 5);
   doc.setFont("helvetica", "normal");
   doc.setFontSize(6.8);
-  doc.setTextColor(30, 41, 59);
-  const sellerLines = doc.splitTextToSize(
-    [
-      data.sellerAddress || "",
-      data.isGstActive ? `GSTIN/UIN: ${data.sellerGstin || "Active"}` : "Non-GST Business",
-      `State Name : ${data.sellerState || "Delhi"}${data.sellerGstin && /^\d{2}/.test(data.sellerGstin) ? `, Code : ${data.sellerGstin.slice(0, 2)}` : ""}`,
-      [data.sellerEmail ? `E-Mail : ${data.sellerEmail}` : "", data.sellerPhone ? `Ph: ${data.sellerPhone}` : ""].filter(Boolean).join(" | "),
-    ].filter(Boolean).join("\n"),
-    contentWidth * 0.5 - (sTextX - margin) - 3
-  );
-  doc.text(sellerLines.slice(0, 6), sTextX, gridStartY + 9);
+  doc.setTextColor(tallySellerAddrMissing ? 190 : 30, tallySellerAddrMissing ? 18 : 41, tallySellerAddrMissing ? 60 : 59);
+  doc.text(sellerLines, sTextX, gridStartY + 9);
 
   // Consignee (Ship to)
   const shipY = gridStartY + sellerBoxH;
@@ -1985,11 +2118,11 @@ function generateTallyPrimePdf(
 
   // Right 2x7 Tally Meta Grid
   const metaPairs: Array<[string, string, string, string]> = [
-    ["Invoice No.", data.invoiceNumber, "Dated", data.invoiceDate],
-    ["e-Way Bill No.", data.ewayBillNo || "", "Mode/Terms of Payment", data.dueDate ? `Due ${data.dueDate}` : ""],
-    ["Reference No. & Date.", data.referenceNo || data.partyBillNo || "", "Other References", data.partyBillDate || ""],
-    ["Buyer's Order No.", data.referenceNo || "", "Dated", data.partyBillDate || ""],
-    ["Dispatch Doc No.", data.lrNo || "", "Delivery Note Date", data.ewayDate || ""],
+    ["Invoice No.", data.invoiceNumber, "Dated", formatDateDdMmYy(data.invoiceDate)],
+    ["e-Way Bill No.", data.ewayBillNo || "", "Mode/Terms of Payment", data.dueDate ? `Due ${formatDateDdMmYy(data.dueDate)}` : ""],
+    ["Reference No. & Date.", data.referenceNo || data.partyBillNo || "", "Other References", data.partyBillDate ? formatDateDdMmYy(data.partyBillDate) : ""],
+    ["Buyer's Order No.", data.referenceNo || "", "Dated", data.partyBillDate ? formatDateDdMmYy(data.partyBillDate) : ""],
+    ["Dispatch Doc No.", data.lrNo || "", "Delivery Note Date", data.ewayDate ? formatDateDdMmYy(data.ewayDate) : ""],
     ["Dispatched through", data.transporterName || "", "Destination", data.shipToState || data.placeOfSupply],
     ["Bill of Lading/LR-RR No.", data.lrNo || "", "Motor Vehicle No.", data.vehicleNo || ""],
   ];
@@ -2246,9 +2379,16 @@ function generateThermalReceiptPdf(
   doc.text(data.sellerName, 40, y, { align: "center", maxWidth: 72 });
   y += 5;
   doc.setFont("helvetica", "normal");
-  doc.setFontSize(7.2);
-  if (data.sellerAddress) {
-    doc.text(data.sellerAddress.slice(0, 48), 40, y, { align: "center", maxWidth: 72 });
+  doc.setFontSize(7.0);
+  const thermalAddr = formatFullSellerAddress(data);
+  if (thermalAddr) {
+    const tAddrLines = doc.splitTextToSize(thermalAddr, 72) as string[];
+    doc.text(tAddrLines, 40, y, { align: "center" });
+    y += tAddrLines.length * 3.2 + 0.8;
+  } else if (data.isGstActive) {
+    doc.setFont("helvetica", "bold");
+    doc.text("ADDR MISSING — CGST RULE 46", 40, y, { align: "center" });
+    doc.setFont("helvetica", "normal");
     y += 4;
   }
   if (data.isGstActive && data.sellerGstin) {
@@ -2257,7 +2397,7 @@ function generateThermalReceiptPdf(
   }
   doc.text(`${data.docTitle} • ${data.invoiceNumber}`, 40, y, { align: "center" });
   y += 4;
-  doc.text(`Date: ${data.invoiceDate} | Party: ${data.partyName}`, 40, y, { align: "center", maxWidth: 72 });
+  doc.text(`Date: ${formatDateDdMmYy(data.invoiceDate)} | Party: ${data.partyName}`, 40, y, { align: "center", maxWidth: 72 });
   y += 5;
   doc.line(4, y, 76, y);
   y += 4;

@@ -439,6 +439,16 @@ export function PublicInvoiceViewer({ nanoId }: { nanoId: string }) {
                   {data.company.gstin ? `GSTIN: ${data.company.gstin}` : "Non-GST Business"}
                   {data.company.pan ? ` • PAN: ${data.company.pan}` : ""}
                 </div>
+                {data.company.address?.trim() ? (
+                  <div className="text-[11px] text-slate-300 mt-0.5 max-w-md leading-snug">
+                    {data.company.address.trim()}
+                    {data.company.pincode && !data.company.address.includes(data.company.pincode) ? ` - ${data.company.pincode}` : ""}
+                  </div>
+                ) : data.company.isGstRegistered ? (
+                  <div className="mt-1 inline-flex rounded border border-rose-400/70 bg-rose-950/60 px-2 py-0.5 text-[10px] font-bold text-rose-200">
+                    Supplier address missing — CGST Rule 46(a)
+                  </div>
+                ) : null}
               </div>
             </div>
             <div className="text-right">

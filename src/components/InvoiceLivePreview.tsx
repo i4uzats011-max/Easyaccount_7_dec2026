@@ -8,6 +8,7 @@ import type {
   QrSlotPosition,
 } from "@/lib/features";
 import {
+  formatFullSellerAddress,
   getInvoiceTemplate,
   hexToRgbTuple,
   type PdfInvoiceData,
@@ -170,6 +171,8 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
   const hasLogo = data.showLogo !== false && Boolean(data.logoDataUrl);
   const logoPos = data.logoPosition ?? "LEFT";
   const copyBadge = (data.copyBadge ?? "ORIGINAL FOR RECIPIENT").trim();
+  const fullSellerAddress = formatFullSellerAddress(data);
+  const missingGstSellerAddr = Boolean(data.isGstActive && !fullSellerAddress);
 
   const renderQrCard = (q: PreviewQrCard, compact = false) => (
     <div
@@ -217,11 +220,11 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
     const hsnRows = Array.from(hsnMap.values());
     const totHsnTax = hsnRows.reduce((s, h) => s + h.tax, 0);
     const metaGrid: Array<[string, string, string, string]> = [
-      ["Invoice No.", data.invoiceNumber, "Dated", data.invoiceDate],
+      ["Invoice No.", data.invoiceNumber, "Dated", formatDateDdMmYy(data.invoiceDate)],
       ["e-Way Bill No.", data.ewayBillNo || "—", "Mode/Terms of Payment", data.dueDate ? `Due ${formatDateDdMmYy(data.dueDate)}` : "—"],
-      ["Reference No. & Date", data.referenceNo || data.partyBillNo || "—", "Other References", data.partyBillDate || "—"],
-      ["Buyer's Order No.", data.referenceNo || "—", "Dated", data.partyBillDate || "—"],
-      ["Dispatch Doc No.", data.lrNo || "—", "Delivery Note Date", data.ewayDate || "—"],
+      ["Reference No. & Date", data.referenceNo || data.partyBillNo || "—", "Other References", data.partyBillDate ? formatDateDdMmYy(data.partyBillDate) : "—"],
+      ["Buyer's Order No.", data.referenceNo || "—", "Dated", data.partyBillDate ? formatDateDdMmYy(data.partyBillDate) : "—"],
+      ["Dispatch Doc No.", data.lrNo || "—", "Delivery Note Date", data.ewayDate ? formatDateDdMmYy(data.ewayDate) : "—"],
       ["Dispatched through", data.transporterName || "—", "Destination", data.shipToState || data.placeOfSupply],
       ["LR-RR / BL No.", data.lrNo || "—", "Motor Vehicle No.", data.vehicleNo || "—"],
     ];
@@ -251,7 +254,7 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
           >
             <span className="break-all"><strong>IRN:</strong> {data.irnNo.trim()}</span>
             {data.irnAckNo && <span><strong>Ack No:</strong> {data.irnAckNo}</span>}
-            {data.irnAckDate && <span><strong>Ack Dt:</strong> {data.irnAckDate}</span>}
+            {data.irnAckDate && <span><strong>Ack Dt:</strong> {formatDateDdMmYy(data.irnAckDate)}</span>}
           </div>
         )}
 
@@ -264,7 +267,13 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
               )}
               <div className="min-w-0 leading-tight space-y-0.5">
                 <div className="font-extrabold text-[11px]" style={{ color: darkCss }}>{data.sellerName}</div>
-                {data.sellerAddress && <div className="text-[8.5px] text-slate-700">{data.sellerAddress}</div>}
+                {fullSellerAddress ? (
+                  <div className="text-[8.5px] text-slate-700">{fullSellerAddress}</div>
+                ) : missingGstSellerAddr ? (
+                  <div className="text-[8px] font-bold text-rose-700 bg-rose-50 border border-rose-300 rounded px-1 py-0.5">
+                    Supplier address missing — CGST Rule 46(a) violation
+                  </div>
+                ) : null}
                 <div className="font-mono text-[8.5px] font-semibold">
                   {data.isGstActive ? `GSTIN/UIN: ${data.sellerGstin || "Active"}` : "Non-GST Business"}
                 </div>
@@ -516,7 +525,11 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
       <div className="bg-white border border-slate-300 shadow-xl rounded-md w-full max-w-[300px] mx-auto p-4 text-[10.5px] font-mono text-slate-900 space-y-2">
         <div className="text-center space-y-0.5 border-b border-dashed border-slate-400 pb-2">
           <div className="font-bold text-sm font-sans">{data.sellerName}</div>
-          {data.sellerAddress && <div className="text-[9.5px] text-slate-600">{data.sellerAddress}</div>}
+          {fullSellerAddress ? (
+            <div className="text-[9.5px] text-slate-600">{fullSellerAddress}</div>
+          ) : missingGstSellerAddr ? (
+            <div className="text-[8.5px] font-bold text-rose-700">Address missing — CGST Rule 46(a)</div>
+          ) : null}
           {data.isGstActive && data.sellerGstin && <div className="text-[9.5px]">GSTIN: {data.sellerGstin}</div>}
           <div className="font-bold pt-1">{data.docTitle} • {data.invoiceNumber}</div>
           <div className="text-[9px] text-slate-600">Dt: {formatDateDdMmYy(data.invoiceDate)} | {data.partyName}</div>
@@ -676,7 +689,13 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
                 {(data.sellerPhone || data.sellerEmail) && (
                   <div className="text-[9px] opacity-85">{[data.sellerPhone, data.sellerEmail].filter(Boolean).join(" • ")}</div>
                 )}
-                {data.sellerAddress && <div className="text-[9px] opacity-85 max-w-xs">{data.sellerAddress}</div>}
+                {fullSellerAddress ? (
+                  <div className="text-[9px] opacity-95 max-w-sm leading-snug">{fullSellerAddress}</div>
+                ) : missingGstSellerAddr ? (
+                  <div className="text-[8.5px] font-bold bg-rose-900/60 border border-rose-200 rounded px-1.5 py-0.5 mt-0.5 inline-block">
+                    Address missing — CGST Rule 46(a) violation
+                  </div>
+                ) : null}
               </div>
             </div>
             <div className="flex items-start gap-2.5 text-right shrink-0">
@@ -729,7 +748,11 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
                         .join("   ")}
                     </div>
                   )}
-                  {data.sellerAddress && <div className="text-[9px] text-slate-600 max-w-sm">{data.sellerAddress}</div>}
+                  {fullSellerAddress ? (
+                    <div className="text-[9px] text-slate-600 max-w-sm">{fullSellerAddress}</div>
+                  ) : missingGstSellerAddr ? (
+                    <div className="text-[8.5px] font-bold text-rose-700">Address missing — CGST Rule 46(a) violation</div>
+                  ) : null}
                 </div>
               </div>
               <div className="flex items-start gap-2.5 text-right shrink-0">
@@ -799,7 +822,11 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
                 <div className="text-center flex-1">
                   <div className="text-lg font-extrabold" style={{ color: darkCss }}>{data.sellerName}</div>
                   {data.sellerTagline && <div className="text-[9.5px] text-slate-700">{data.sellerTagline}</div>}
-                  {data.sellerAddress && <div className="text-[9px] text-slate-600">{data.sellerAddress}</div>}
+                  {fullSellerAddress ? (
+                    <div className="text-[9px] text-slate-600">{fullSellerAddress}</div>
+                  ) : missingGstSellerAddr ? (
+                    <div className="text-[8.5px] font-bold text-rose-700">Address missing — CGST Rule 46(a) violation</div>
+                  ) : null}
                 </div>
                 {topRightQrs.length > 0 && renderQrCard(topRightQrs[0], true)}
               </div>
@@ -842,7 +869,11 @@ export function InvoiceLivePreview({ data }: { data: PdfInvoiceData }) {
                 <div className="text-[9.5px] font-mono text-slate-700 mt-0.5">
                   {data.isGstActive ? `GSTIN: ${data.sellerGstin || "Active"}` : "Non-GST Business"} • {data.sellerCode}
                 </div>
-                {data.sellerAddress && <div className="text-[9px] text-slate-600 max-w-xs">{data.sellerAddress}</div>}
+                {fullSellerAddress ? (
+                  <div className="text-[9px] text-slate-600 max-w-xs">{fullSellerAddress}</div>
+                ) : missingGstSellerAddr ? (
+                  <div className="text-[8.5px] font-bold text-rose-700">Address missing — CGST Rule 46(a) violation</div>
+                ) : null}
               </div>
             </div>
             <div className="flex items-start gap-2.5 text-right shrink-0">

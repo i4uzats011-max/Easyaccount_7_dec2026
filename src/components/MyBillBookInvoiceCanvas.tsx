@@ -18,7 +18,7 @@ import {
   Edit3,
   Upload,
 } from "lucide-react";
-import { getInvoiceTemplate, hexToRgbTuple, type PdfInvoiceData } from "@/lib/invoice-pdf";
+import { formatFullSellerAddress, getInvoiceTemplate, hexToRgbTuple, type PdfInvoiceData } from "@/lib/invoice-pdf";
 
 export interface CanvasItemDisplayRow {
   id: string;
@@ -319,8 +319,12 @@ export function MyBillBookInvoiceCanvas({
               <div className="text-base font-extrabold tracking-tight leading-snug">
                 {pdfData.sellerName}
               </div>
-              {pdfData.sellerAddress ? (
-                <div className="text-[11px] opacity-90 max-w-md leading-snug">{pdfData.sellerAddress}</div>
+              {formatFullSellerAddress(pdfData) ? (
+                <div className="text-[11px] opacity-95 max-w-md leading-snug">{formatFullSellerAddress(pdfData)}</div>
+              ) : isGstActive ? (
+                <div className="inline-flex items-center rounded border border-rose-300 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-800">
+                  Address Missing (CGST Rule 46(a)) — click Footer to add Company Address
+                </div>
               ) : (
                 <div className="text-[10px] opacity-75 italic">Reg. Office Address: configure in Company / Bill Details</div>
               )}
